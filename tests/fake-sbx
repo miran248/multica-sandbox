@@ -33,6 +33,26 @@ case "$verb" in
                     cat "$SBX_LIST"
                 fi
                 ;;
+            --json)
+                if [ -n "${SBX_LS_ERROR:-}" ]; then
+                    printf '%s\n' "$SBX_LS_ERROR" >&2
+                    exit 1
+                fi
+                printf '['
+                first=1
+                if [ -f "${SBX_LIST:-/dev/null}" ]; then
+                    while IFS= read -r name; do
+                        [ -n "$name" ] || continue
+                        if [ "$first" = "1" ]; then
+                            first=0
+                        else
+                            printf ','
+                        fi
+                        printf '{"name":"%s","status":"running"}' "$name"
+                    done < "$SBX_LIST"
+                fi
+                printf ']\n'
+                ;;
             *)
                 printf '[]\n'
                 ;;

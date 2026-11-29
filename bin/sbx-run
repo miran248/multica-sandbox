@@ -21,6 +21,7 @@ NAME=sbx-run
 IN_IMAGE_CLI=/usr/local/bin/multica
 MAX_NAME=63
 RECORD_TTL=86400
+CHILD_PID=
 
 : "${HOME:?sbx-run: HOME is not set}"
 
@@ -39,6 +40,7 @@ usage: sbx-run [harness args...]
        sbx-run --version | --probe | --list-models
        sbx-run gc [--dry-run]
        sbx-run image show|pin
+       sbx-run bootstrap [--check]   (credential-layout stage)
 
 A run resolves the project, the ticket and the run, creates one Docker Sandbox
 named sbx-<project>-<ticket>-<run8>, runs .multica/preflight when present,
@@ -136,7 +138,7 @@ random8() {
 
 read_pin() {
     PIN_FILE=$(state_root)/image.json
-    [ -f "$PIN_FILE" ] || die "no image pin at $PIN_FILE; build, load and pin the image with \`$NAME image build\`"
+    [ -f "$PIN_FILE" ] || die "no image pin at $PIN_FILE; the image stage builds, loads and pins it with \`$NAME image build\`"
     PIN_IMAGE=$(json_string "$PIN_FILE" image)
     PIN_DIGEST=$(json_string "$PIN_FILE" digest)
     [ -n "$PIN_DIGEST" ] || die "the image pin $PIN_FILE has no digest; rebuild it with \`$NAME image build\`"
@@ -149,7 +151,7 @@ read_pin() {
 require_sbx() {
     command -v sbx >/dev/null 2>&1 || die "sbx is not installed; install Docker Sandboxes (https://docs.docker.com/ai/sandboxes/install/) and run \`sbx login\`"
     err_file=$(make_temp) || die "cannot create a temporary file"
-    if ! sbx ls -q >/dev/null 2>"$err_file"; then
+    if ! sbx ls --json >/dev/null 2>"$err_file"; then
         err=$(cat "$err_file")
         rm -f "$err_file"
         case "$err" in
@@ -166,10 +168,24 @@ require_sbx() {
 
 list_sandboxes() {
     SANDBOX_LIST=$(make_temp) || die "cannot create a temporary file"
-    if ! sbx ls -q >"$SANDBOX_LIST" 2>/dev/null; then
-        rm -f "$SANDBOX_LIST"
+    SANDBOX_JSON=$(make_temp) || die "cannot create a temporary file"
+    if ! sbx ls --json >"$SANDBOX_JSON" 2>/dev/null; then
+        rm -f "$SANDBOX_LIST" "$SANDBOX_JSON"
         die "cannot list sandboxes; run \`sbx daemon start\` or \`sbx login\`"
     fi
+    awk '
+        {
+            line = $0
+            while (match(line, /"name"[[:space:]]*:[[:space:]]*"[^"]*"/)) {
+                value = substr(line, RSTART, RLENGTH)
+                sub(/^"name"[[:space:]]*:[[:space:]]*"/, "", value)
+                sub(/"$/, "", value)
+                print value
+                line = substr(line, RSTART + RLENGTH)
+            }
+        }
+    ' "$SANDBOX_JSON" > "$SANDBOX_LIST"
+    rm -f "$SANDBOX_JSON"
 }
 
 sandbox_exists() {
@@ -265,7 +281,7 @@ resolve_ticket() {
                 out=$("$cli" issue get "$issue_id" --output json 2>/dev/null) || out=
                 ident=$(printf '%s\n' "$out" | sed -n 's/.*"identifier"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1)
                 if [ -n "$ident" ]; then
-                    sanitize "$ident"
+                    printf '%s' "$ident" | LC_ALL=C tr '[:upper:]' '[:lower:]'
                     return 0
                 fi
             fi
@@ -283,7 +299,7 @@ resolve_ticket() {
             ;;
     esac
     if [ -n "${SBX_TICKET:-}" ]; then
-        sanitize "$SBX_TICKET"
+        printf '%s' "$SBX_TICKET"
         return 0
     fi
     if [ -n "$SESSION_ARG" ]; then
@@ -341,6 +357,23 @@ validate_layer() {
     if layer_has_top "$file" lifecycle; then
         die "the credential layer $file declares a host lifecycle command; the launcher refuses it"
     fi
+    if layer_has_top "$file" ports; then
+        die "the credential layer $file publishes ports; the run publishes none"
+    fi
+    if awk '
+        /^[[:space:]]*additionalWorkspaces:/ {
+            if ($0 ~ /[\[{]/) { found = 1 }
+            inws = 1
+            next
+        }
+        inws {
+            if ($0 ~ /^[^[:space:]]/) { exit }
+            if ($0 ~ /[\[{]/) { found = 1 }
+        }
+        END { exit(found ? 0 : 1) }
+    ' "$file"; then
+        die "the credential layer $file uses flow-style additionalWorkspaces; block style is required"
+    fi
     workspace_value=$(layer_top_value "$file" workspace)
     if [ -n "$workspace_value" ]; then
         case "$workspace_value" in
@@ -393,7 +426,12 @@ validate_layer() {
             ws_abs=$(cd "$ws_abs" && pwd -P)
         fi
         case "$ws_abs" in
-            "$workdir"|"$CONFIG_MOUNT"|"$SESSION_DIR"|"$AGENT_DIR") ;;
+            "$workdir"|"$CONFIG_MOUNT"|"$SESSION_DIR"|"$AGENT_DIR")
+                case "$ws_ro" in
+                    false|False) ;;
+                    *) die "the task path $ws_abs must be mounted read-write in $file" ;;
+                esac
+                ;;
             "$CRED_DIR/kube"|"$CRED_DIR/aws"|"$CRED_DIR/gcloud")
                 case "$ws_ro" in
                     true|True) ;;
@@ -414,6 +452,85 @@ emit_env() {
 
 emit_workspace() {
     printf '  - path: %s\n    readOnly: %s\n' "$(yaml_quote "$1")" "$2" >> "$WS_FILE"
+}
+
+extract_block() {
+    file=$1
+    key=$2
+    [ -f "$file" ] || return 0
+    awk -v key="$key" '
+        $0 ~ "^" key ":" { inblock = 1; print; next }
+        inblock {
+            if ($0 ~ /^[^[:space:]]/) { exit }
+            print
+        }
+    ' "$file"
+}
+
+collect_services() {
+    file=$1
+    key=$2
+    [ -f "$file" ] || return 0
+    awk -v key="$key" '
+        $0 ~ "^" key ":" { inblock = 1; next }
+        inblock {
+            if ($0 ~ /^[^[:space:]]/) { exit }
+            if ($0 ~ /^  [A-Za-z0-9_-]+:/) {
+                line = $0
+                sub(/^  /, "", line)
+                sub(/:.*/, "", line)
+                print line
+            }
+        }
+    ' "$file"
+}
+
+secret_has_source() {
+    file=$1
+    wanted=$2
+    [ -f "$file" ] || return 1
+    awk -v wanted="$wanted" '
+        $0 ~ /^secrets:/ { inblock = 1; next }
+        inblock {
+            if ($0 ~ /^[^[:space:]]/) { exit }
+            if ($0 ~ /^  [A-Za-z0-9_-]+:/) {
+                current = $0
+                sub(/^  /, "", current)
+                sub(/:.*/, "", current)
+            }
+            if (current == wanted && $0 ~ /^    (command|ref|value):/) { found = 1 }
+        }
+        END { exit(found ? 0 : 1) }
+    ' "$file"
+}
+
+validate_credentials() {
+    secrets_file=$(make_temp) || die "cannot create a temporary file"
+    bindings_file=$(make_temp) || die "cannot create a temporary file"
+    collect_services "$GLOBAL_LAYER" secrets >> "$secrets_file"
+    collect_services "$REPO_LAYER" secrets >> "$secrets_file"
+    collect_services "$GLOBAL_LAYER" bindings >> "$bindings_file"
+    collect_services "$REPO_LAYER" bindings >> "$bindings_file"
+    sort -u -o "$secrets_file" "$secrets_file"
+    sort -u -o "$bindings_file" "$bindings_file"
+
+    while IFS= read -r service; do
+        [ -n "$service" ] || continue
+        grep -Fxq "$service" "$bindings_file" \
+            || die "the proxy service $service has no binding; add it under bindings: in the credential layer"
+        if ! secret_has_source "$GLOBAL_LAYER" "$service" \
+            && ! secret_has_source "$REPO_LAYER" "$service"; then
+            die "the secret $service declares no value; set command:, ref: or value:"
+        fi
+    done < "$secrets_file"
+
+    while IFS= read -r service; do
+        [ -n "$service" ] || continue
+        grep -Fxq "$service" "$secrets_file" \
+            || die "the binding $service has no secret source; declare it under secrets:"
+    done < "$bindings_file"
+
+    rm -f "$secrets_file" "$bindings_file"
 }
 
 write_overlay() {
@@ -467,6 +584,13 @@ write_overlay() {
         done
     fi
 
+    secrets_block=
+    bindings_block=
+    if [ -n "$REPO_LAYER" ]; then
+        secrets_block=$(extract_block "$REPO_LAYER" secrets)
+        bindings_block=$(extract_block "$REPO_LAYER" bindings)
+    fi
+
     if [ -n "$PIN_IMAGE" ]; then
         TEMPLATE=$PIN_IMAGE@$PIN_DIGEST
     else
@@ -488,6 +612,8 @@ write_overlay() {
         printf '  skills: off\n'
         printf 'env:\n'
         cat "$ENV_FILE"
+        if [ -n "$secrets_block" ]; then printf '%s\n' "$secrets_block"; fi
+        if [ -n "$bindings_block" ]; then printf '%s\n' "$bindings_block"; fi
         printf 'ports: []\n'
     } > "$RUN_OVERLAY"
     chmod 600 "$RUN_OVERLAY"
@@ -522,6 +648,9 @@ remove_sandbox() {
 on_signal() {
     sig=$1
     trap - INT TERM HUP
+    if [ -n "${CHILD_PID:-}" ]; then
+        kill -TERM "$CHILD_PID" 2>/dev/null || true
+    fi
     note "received signal $sig; removing sandbox $SANDBOX"
     remove_sandbox
     exit $((128 + sig))
@@ -541,13 +670,13 @@ create_sandbox() {
 
 exec_pi() {
     if [ -f "$GLOBAL_LAYER" ] && [ -f "$REPO_LAYER" ]; then
-        sbx env exec -i --name "$SANDBOX" "$GLOBAL_LAYER" "$REPO_LAYER" "$RUN_OVERLAY" -- pi "$@"
+        exec sbx env exec -i --name "$SANDBOX" "$GLOBAL_LAYER" "$REPO_LAYER" "$RUN_OVERLAY" -- pi "$@"
     elif [ -f "$GLOBAL_LAYER" ]; then
-        sbx env exec -i --name "$SANDBOX" "$GLOBAL_LAYER" "$RUN_OVERLAY" -- pi "$@"
+        exec sbx env exec -i --name "$SANDBOX" "$GLOBAL_LAYER" "$RUN_OVERLAY" -- pi "$@"
     elif [ -f "$REPO_LAYER" ]; then
-        sbx env exec -i --name "$SANDBOX" "$REPO_LAYER" "$RUN_OVERLAY" -- pi "$@"
+        exec sbx env exec -i --name "$SANDBOX" "$REPO_LAYER" "$RUN_OVERLAY" -- pi "$@"
     else
-        sbx env exec -i --name "$SANDBOX" "$RUN_OVERLAY" -- pi "$@"
+        exec sbx env exec -i --name "$SANDBOX" "$RUN_OVERLAY" -- pi "$@"
     fi
 }
 
@@ -572,7 +701,9 @@ cmd_run() {
     origin=$(git -C "$workdir" config --get remote.origin.url 2>/dev/null) || origin=
     slug=
     if [ -n "${SBX_PROJECT:-}" ]; then
-        project=$(sanitize "$SBX_PROJECT")
+        project=$SBX_PROJECT
+        printf '%s' "$project" | grep -Eq '^[a-z0-9][a-z0-9-]{0,31}$' \
+            || die "SBX_PROJECT=$SBX_PROJECT is not a lowercase key of at most 32 characters"
         if [ -n "$origin" ]; then
             slug=$(origin_slug "$origin")
         fi
@@ -586,9 +717,13 @@ cmd_run() {
     printf '%s' "$project" | grep -Eq '^[a-z0-9][a-z0-9-]{0,31}$' \
         || die "the project key '$project' is invalid; set SBX_PROJECT to a lowercase key of at most 32 characters"
 
+    if [ -n "${SBX_TICKET:-}" ]; then
+        printf '%s' "$SBX_TICKET" | grep -Eq '^[a-z0-9][a-z0-9-]*$' \
+            || die "SBX_TICKET=$SBX_TICKET is not a lowercase key; use e.g. mir-334"
+    fi
     ticket=$(resolve_ticket) || die "cannot resolve the ticket from .multica/daemon_task_context.json, the worktree branch or SBX_TICKET; set SBX_TICKET=mir-<n> and retry"
-    ticket=$(sanitize "$ticket")
-    [ -n "$ticket" ] || die "the resolved ticket is empty; set SBX_TICKET=mir-<n> and retry"
+    printf '%s' "$ticket" | grep -Eq '^[a-z0-9][a-z0-9-]*$' \
+        || die "the resolved ticket '$ticket' is not a lowercase key"
 
     run8=
     if [ -n "${MULTICA_TASK_ID:-}" ]; then
@@ -647,6 +782,7 @@ cmd_run() {
     if [ -n "$REPO_LAYER" ]; then
         validate_layer "$REPO_LAYER"
     fi
+    validate_credentials
     rm -f "$WS_CHECK"
 
     record_dir=$(state_root)/runs
@@ -690,8 +826,13 @@ cmd_run() {
     fi
 
     set +e
-    exec_pi "$@"
+    exec 3<&0
+    exec_pi "$@" <&3 &
+    CHILD_PID=$!
+    wait "$CHILD_PID"
     status=$?
+    CHILD_PID=
+    exec 3<&-
     set -e
 
     if [ "$status" -eq 125 ]; then
@@ -716,7 +857,7 @@ cmd_gc() {
     runs=$(state_root)/runs
     while IFS= read -r sandbox; do
         case "$sandbox" in
-            sbx-*) ;;
+            sbx-*-*-*) ;;
             *) continue ;;
         esac
         run8=${sandbox##*-}
@@ -744,6 +885,10 @@ cmd_gc() {
     else
         sbx prune --force --filter until=24h >/dev/null 2>&1 || true
     fi
+}
+
+cmd_bootstrap() {
+    die "the bootstrap step is delivered by the credential-layout stage; this launcher does not change the host. Run \`sbx login\` and the stage-4 \`sbx-run bootstrap\` before a run"
 }
 
 cmd_image() {
@@ -776,6 +921,10 @@ case "${1:-}" in
     gc)
         shift
         cmd_gc "$@"
+        ;;
+    bootstrap)
+        shift
+        cmd_bootstrap "$@"
         ;;
     image)
         shift
