@@ -1,43 +1,54 @@
 # Glossary
 
-Terms this repository uses in one specific sense.
+Terms this repository uses in one specific sense. The vocabulary changed with
+[spec 0003](docs/specs/0003-docker-sandboxes-harness.md): the harness runs in a
+per-run **sandbox**, and the `msbx` service box is retired.
 
-- **Epic box** — the Compose project, containers, volumes, loopback ports and
-  host names that belong to one epic. A namespace, not a virtual machine.
-- **Namespace** — the flat prefix shared by an epic's container and Compose
-  project names (`signals-mir42-*`). It keeps epics from colliding.
-- **Role** — what a service does in an epic (`pg`, `pg-analytics`, `web`). A
-  second instance is a second role, never a second container port.
-- **Alias** — the dotted host name a role answers to
-  (`pg.mir42.signals.msbx.test`). Aliases, not container names, carry the
-  hierarchy; the same string is the host name and the in-network alias.
-- **Zone** — `msbx.test`, the only local DNS domain the tool maintains, served
-  by the `msbx dns` resolver on `127.0.0.1:5335`.
-- **Block** — the 16 consecutive loopback ports an epic owns. `publish` order
-  maps roles onto it; `gc` releases it.
-- **Manifest** — `<repo>/.multica/compose.yaml`: a standard Compose file plus
-  the `x-msbx` block. `docker compose` reads it unchanged.
-- **Store** — the per-project values outside every checkout
-  (`$XDG_CONFIG_HOME/msbx/projects/<project>/`, default
-  `~/.config/msbx/projects/<project>/`): `env` (`NAME=value` lines) and
-  `secrets/<NAME>` (one value per file). The manifest lists names, never values.
-- **Envelope** — the rendered, per-epic material under
-  `$XDG_STATE_HOME/msbx/<project>/<epic>/`, mode 0600: `env/<role>.env`,
-  `env/harness.env` (the harness envelope) and `secrets/<NAME>`. Materialized,
-  never mounted through the checkout.
-- **Token** — a `{{host:<role>}}`, `{{port:<role>}}`, `{{epic}}` or `{{project}}`
-  placeholder in a store value. `msbx` substitutes it per epic at render time;
-  an unknown token is an error.
-- **Override** — the generated Compose file that carries container names,
-  aliases, loopback ports, env files and tunnel sidecars. Regenerated on every
-  `up`; the only place those decisions live.
-- **Driver** — the backend that creates and addresses containers. Docker
-  Compose is the v1 driver; no other driver is implemented.
-- **Init** — `msbx init`: the idempotent first-run setup on a fresh host. It
-  installs the `msbx.test` resolver and the `msbx dns` unit, then runs the
-  C1–C7 checks ([MIR-178]). `--check` measures without changing the host.
-- **State** — `~/.local/state/msbx/state.json`: the port blocks and epic
-  bookkeeping `msbx` owns on this host. Written atomically under a lock and
-  outside every checkout; `gc` releases idle blocks from it.
+- **Run** — one Multica daemon task. A ticket's retry, follow-up or stage move
+  is a separate run. A chat message is a run with no ticket.
+- **Sandbox** — the Docker Sandbox (`sbx` microVM) created for one run. It
+  carries Pi, the in-image Multica CLI, the project's services and a private
+  Docker daemon; it is removed when the run ends.
+- **Run overlay** — the `sbxenv.yaml` the launcher generates for one run,
+  outside every checkout: the sandbox name, the mount set, the image pin and
+  the run's environment. It is the last layer of the global → per-repository →
+  run merge.
+- **Credential group** — the credentials for one repository: a global file, a
+  per-repository file keyed by the normalized `origin`, and per-repository
+  `kube/`, `aws/` and `gcloud/` directories. A group delivers a credential by
+  the sbx proxy, a read-only directory mount or an environment variable.
+- **Preflight** — the optional `.multica/preflight` at a repository root. It
+  runs inside the sandbox after create and before Pi, from the task workdir,
+  and a non-zero exit fails the run.
+- **Image pin** — the digest of the one locally built image, recorded in
+  `image.json` and named by every run with `pullPolicy: never`. A tag is never
+  the pin.
+- **Task workdir** — the checkout a run works in, mounted at its identical
+  absolute host path. It must be under `$HOME` and never under `~/projects`.
+- **Agent dir** — the persistent per-agent Pi home under
+  `$XDG_STATE_HOME/sbx/agents/<agent-name>`, mounted at its identical host path
+  and the only run data that survives a sandbox removal.
+- **Session dir** — the directory of the run's `--session` file, mounted at its
+  identical host path so a resumed run resolves.
+- **Project** — the repository key the credentials and the sandbox name are
+  grouped by. It comes from `SBX_PROJECT`, else the normalized `origin`, else
+  the checkout basename.
+- **Ticket** — the issue key a run belongs to (`mir-42`), resolved from the
+  daemon's task-context marker, the worktree branch or `SBX_TICKET`.
+- **Epic** — the parent issue that owns a slice. Its integration branch is
+  `spec/<epic-key>`; its release is the final child.
+- **Service** — a process the project runs inside the sandbox's Docker daemon,
+  reached by its Compose name and container port.
+- **Stateful database** — a database whose data must survive a run. It stays
+  outside the sandbox as a cluster or host Compose service and is reached
+  through a port-forward or `host.docker.internal`.
+- **Throwaway database** — a database inside the sandbox, seeded from a tiny
+  fixture and removed with the run. There is no dump store and no promotion.
+- **Probe** — `sbx-run --version`, `--probe` or `--list-models`. A probe answers
+  from the image pin with no project and no sandbox.
+- **Orphan sweep** — `sbx-run gc`: it removes a sandbox whose run record is stale or
+  whose run is gone, and never one with a live run record.
 
-[MIR-178]: https://multica.ai/miran248/issues/MIR-178
+The words *scope*, *lease*, *ticket box*, *block*, *zone*, *store*, *envelope*,
+*tunnels* and *driver* are retired with `msbx` and do not describe the current
+repository.
