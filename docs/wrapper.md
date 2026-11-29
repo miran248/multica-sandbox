@@ -1,5 +1,10 @@
 # The harness wrapper
 
+> **Retired.** This page describes the `msbx-run` wrapper for a host harness,
+> retired by [spec 0003](specs/0003-docker-sandboxes-harness.md). It is kept as
+> history until stage 2 removes the wrapper and this page; the current launcher
+> is `bin/sbx-run`.
+
 Status: delivered by [MIR-261](https://multica.ai/miran248/issues/MIR-261),
 stage 5 of [MIR-178](https://multica.ai/miran248/issues/MIR-178).
 

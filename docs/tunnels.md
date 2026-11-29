@@ -1,5 +1,10 @@
 # Remote services: in-epic tunnels
 
+> **Retired.** This page describes the `msbx` tunnel sidecar, retired by
+> [spec 0003](specs/0003-docker-sandboxes-harness.md). It is kept as history
+> until stage 2 removes the box and this page; the current contract puts
+> services inside the sandbox and a stateful database outside it.
+
 Status: delivered by [MIR-262](https://multica.ai/miran248/issues/MIR-262),
 stage 6 of [MIR-178](https://multica.ai/miran248/issues/MIR-178). A remote
 service is a tunnel sidecar inside the epic's network, addressed exactly like a

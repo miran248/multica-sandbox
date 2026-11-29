@@ -1,5 +1,10 @@
 # Environment and secrets
 
+> **Retired.** This page describes the `msbx` box's environment render pipeline,
+> retired by [spec 0003](specs/0003-docker-sandboxes-harness.md). It is kept as
+> history until stage 2 removes the box and this page; the current credential
+> contract is the spec's credential groups.
+
 Status: delivered by [MIR-260](https://multica.ai/miran248/issues/MIR-260),
 stage 4 of [MIR-178](https://multica.ai/miran248/issues/MIR-178). The manifest
 lists names; `msbx` resolves the values outside every checkout, renders them per
