@@ -13,12 +13,10 @@ decision and the rejected alternatives are
 
 ## Status
 
-Spec 0003 is proposed; the merge of its pull request into `spec/mir-332`
-approves it and the breakdown. The current `main` still carries the `msbx`
-engine. Delivery stage 2 replaces it with `sbx-run` and deletes the box,
-stage 3 builds and pins the image, stage 4 bootstraps the host and the
-credential layout, and the final-stage release cuts over to the Pi profile and
-merges `spec/mir-332` into `main`.
+Spec 0003 is approved on `spec/mir-332`. Delivery stage 2 lands `bin/sbx-run`
+and removes the `msbx` engine; stage 3 builds and pins the image, stage 4
+bootstraps the host and the credential layout, and the final-stage release cuts
+over to the Pi profile and merges `spec/mir-332` into `main`.
 
 ## A run
 
