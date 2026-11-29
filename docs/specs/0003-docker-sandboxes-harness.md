@@ -239,7 +239,7 @@ sandboxOptions:
   template: <pinned digest>
   pullPolicy: never
   skills: off
-env: { <MULTICA_* allowlist>, <model key if env-delivered>, <credential dir pointers> }
+env: { <MULTICA_* allowlist>, <model provider key>, <credential dir pointers> }
 secrets: { <built-in proxy services with command: sources> }
 bindings: { <service>: { apiKey: { domains: [...] } } }
 ports: []

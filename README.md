@@ -73,9 +73,9 @@ command.
 
 | Delivery | For | How |
 | --- | --- | --- |
-| proxy | GitHub, Terraform Cloud, Cloudflare, wrangler, the model provider | `sbx secret`/`set-custom` plus the overlay's `secrets:` and `bindings:`; the sandbox sees a sentinel |
+| proxy | GitHub, Terraform Cloud, Cloudflare, wrangler | `sbx secret`/`set-custom` plus the overlay's `secrets:` and `bindings:`; the sandbox sees a sentinel |
 | read-only directory | kubectl, AWS, gcloud — tools that sign or run an exec plugin | `kube/`, `aws/`, `gcloud/` mounted read-only at their host paths, pointed at by `KUBECONFIG`, `AWS_*` and `CLOUDSDK_CONFIG` |
-| environment | the rest | the explicit `env:` of the run overlay |
+| environment | the model provider key, and any other non-proxied value | the explicit `env:` of the run overlay |
 
 The group lives outside every checkout: `~/.config/sbx/global.yaml`,
 `~/.config/sbx/credentials/<owner>/<repo>.yaml`, and the per-repository
