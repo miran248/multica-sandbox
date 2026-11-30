@@ -1,0 +1,122 @@
+#!/bin/sh
+# fake-sbx — the test double for the sbx CLI.
+#
+# It records every invocation and simulates the verbs the launcher drives:
+# list, create, exec, rm and prune. Environment switches let one test provoke a
+# failure without a microVM:
+#
+#   SBX_LOG, SBX_EXEC_LOG, SBX_RM_LOG, SBX_PRUNE_LOG   invocation logs
+#   SBX_LIST          names printed by `sbx ls -q`
+#   SBX_LS_ERROR      if set, `sbx ls -q` fails with this stderr
+#   SBX_CREATE_FAIL   if 1, `sbx env create` fails
+#   SBX_PREFLIGHT_STATUS / SBX_EXEC_STATUS   preflight / Pi exit status
+#   SBX_EXEC_SLEEP    seconds the Pi exec blocks
+#   SBX_CAPTURE       path to copy the last overlay given to create
+#   SBX_CAPTURE_MODE  path to write that overlay's mode
+
+set -u
+
+log=${SBX_LOG:?SBX_LOG is not set}
+printf '%s\n' "$*" >> "$log"
+
+verb=${1:-}
+shift || true
+case "$verb" in
+    ls)
+        case "${1:-}" in
+            -q)
+                if [ -n "${SBX_LS_ERROR:-}" ]; then
+                    printf '%s\n' "$SBX_LS_ERROR" >&2
+                    exit 1
+                fi
+                if [ -f "${SBX_LIST:-/dev/null}" ]; then
+                    cat "$SBX_LIST"
+                fi
+                ;;
+            --json)
+                if [ -n "${SBX_LS_ERROR:-}" ]; then
+                    printf '%s\n' "$SBX_LS_ERROR" >&2
+                    exit 1
+                fi
+                printf '['
+                first=1
+                if [ -f "${SBX_LIST:-/dev/null}" ]; then
+                    while IFS= read -r name; do
+                        [ -n "$name" ] || continue
+                        if [ "$first" = "1" ]; then
+                            first=0
+                        else
+                            printf ','
+                        fi
+                        printf '{"name":"%s","status":"running"}' "$name"
+                    done < "$SBX_LIST"
+                fi
+                printf ']\n'
+                ;;
+            *)
+                printf '[]\n'
+                ;;
+        esac
+        ;;
+    env)
+        sub=${1:-}
+        shift || true
+        case "$sub" in
+            create)
+                if [ "${SBX_CREATE_FAIL:-0}" = "1" ]; then
+                    printf 'create failed\n' >&2
+                    exit 1
+                fi
+                name=
+                last=
+                prev=
+                for arg in "$@"; do
+                    if [ "$prev" = "--name" ]; then
+                        name=$arg
+                    fi
+                    case "$arg" in
+                        *.yaml) last=$arg ;;
+                    esac
+                    prev=$arg
+                done
+                if [ -n "${SBX_CAPTURE:-}" ] && [ -f "$last" ]; then
+                    cp "$last" "$SBX_CAPTURE"
+                fi
+                if [ -n "${SBX_LIST:-}" ] && [ -n "$name" ]; then
+                    printf '%s\n' "$name" >> "$SBX_LIST"
+                fi
+                ;;
+            exec)
+                printf '%s\n' "$*" >> "${SBX_EXEC_LOG:-/dev/null}"
+                case "$*" in
+                    *".multica/preflight"*)
+                        exit "${SBX_PREFLIGHT_STATUS:-0}"
+                        ;;
+                esac
+                if [ "${SBX_EXEC_SLEEP:-0}" != "0" ]; then
+                    sleep "$SBX_EXEC_SLEEP"
+                fi
+                cat
+                exit "${SBX_EXEC_STATUS:-0}"
+                ;;
+        esac
+        ;;
+    rm)
+        if [ "${SBX_RM_FAIL:-0}" = "1" ]; then
+            exit 1
+        fi
+        for arg in "$@"; do
+            case "$arg" in
+                -*) ;;
+                *) printf 'rm %s\n' "$arg" >> "${SBX_RM_LOG:-/dev/null}" ;;
+            esac
+        done
+        ;;
+    prune)
+        printf 'prune %s\n' "$*" >> "${SBX_PRUNE_LOG:-/dev/null}"
+        ;;
+    secret)
+        printf 'secret %s\n' "$*" >> "${SBX_SECRET_LOG:-/dev/null}"
+        ;;
+esac
+exit 0

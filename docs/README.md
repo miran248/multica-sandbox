@@ -9,10 +9,8 @@
 - Image: `image/` — the one locally built image, loaded with `sbx template load`
   and pinned by digest.
 - Bootstrap: `sbx-run bootstrap` — the host setup and the credential groups.
-- Retired with the `msbx` box (kept as history until stage 2 removes them):
-  [env.md](env.md), [wrapper.md](wrapper.md), [tunnels.md](tunnels.md). They
-  describe the box, its render pipeline and its tunnel sidecar; none of them is
-  the current contract.
+- Tests: [tests/run.sh](../tests/run.sh) — the launcher's external behaviour
+  against a fake `sbx` and a fake `multica`; no Docker and no microVM.
 - Previous records: [adr/0001](adr/0001-per-epic-sandbox.md) and
   [specs/0001](specs/0001-per-epic-sandbox.md) are superseded by 0003. ADR 0002
   and spec 0002 live on the never-released `spec/mir-270` integration branch and

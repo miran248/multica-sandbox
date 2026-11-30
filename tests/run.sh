@@ -1,0 +1,888 @@
+#!/bin/sh
+# tests/run.sh — the launcher's external-behaviour suite.
+#
+# Every case drives bin/sbx-run through its process boundary: a fake sbx and a
+# fake multica on PATH, a temporary HOME, and a tiny git repository fixture.
+# The assertions read the overlay the launcher writes, the sbx invocations, the
+# exit status and the files it leaves behind. No Docker and no microVM.
+#
+# The live checks (a real sandbox, virtiofs ownership, Docker/Compose and the
+# image pin) run on the delivery tickets and the release; see spec 0003.
+
+set -u
+
+HERE=$(cd "$(dirname "$0")" && pwd -P) || exit 1
+LAUNCHER=${SBX_RUN_LAUNCHER:-$HERE/../bin/sbx-run}
+ROOT=$(mktemp -d "${TMPDIR:-/tmp}/sbx-run-tests.XXXXXX") || exit 1
+trap 'rm -rf "$ROOT"' 0
+
+PASS=0
+FAIL=0
+CASE_NAME=
+CASE=
+RUN_PID=
+RUN_STDIN=/dev/null
+
+ok() {
+    PASS=$((PASS + 1))
+    printf 'ok - %s - %s\n' "$CASE_NAME" "$1"
+}
+
+not_ok() {
+    FAIL=$((FAIL + 1))
+    printf 'not ok - %s - %s\n' "$CASE_NAME" "$1"
+}
+
+new_case() {
+    CASE_NAME=$1
+    CASE=$ROOT/$1
+    mkdir -p "$CASE/home" "$CASE/bin"
+    ln -s "$HERE/fake-sbx" "$CASE/bin/sbx"
+    ln -s "$HERE/fake-multica" "$CASE/bin/multica"
+    HOME=$CASE/home
+    export HOME
+    PATH=$CASE/bin:/usr/bin:/bin:/usr/sbin:/sbin
+    export PATH
+    MULTICA_CLI_PATH=$CASE/bin/multica
+    export MULTICA_CLI_PATH
+    MULTICA_LOG=$CASE/multica.log
+    export MULTICA_LOG
+    unset XDG_STATE_HOME XDG_CONFIG_HOME SBX_PROJECT SBX_TICKET MULTICA_TASK_ID
+    unset MULTICA_TASK_CONFIG_ROOT MULTICA_AGENT_NAME SBX_RUN_KEEP
+    unset SBX_LS_ERROR SBX_CREATE_FAIL SBX_PREFLIGHT_STATUS SBX_EXEC_STATUS
+    unset SBX_EXEC_SLEEP SBX_RM_FAIL FAKE_IDENTIFIER
+    : > "$CASE/sbx.log"
+    : > "$CASE/exec.log"
+    : > "$CASE/rm.log"
+    : > "$CASE/multica.log"
+    : > "$CASE/prune.log"
+    : > "$CASE/sandboxes.list"
+    : > "$CASE/status"
+    : > "$CASE/out"
+    : > "$CASE/err"
+    RUN_STDIN=/dev/null
+}
+
+write_pin() {
+    mkdir -p "$HOME/.local/state/sbx"
+    cat > "$HOME/.local/state/sbx/image.json" <<'EOF'
+{
+  "image": "sbx-pi:1.6.0-1",
+  "digest": "sha256:deadbeef",
+  "pi_version": "1.6.0",
+  "models": [
+    "deepseek/deepseek-v4-flash",
+    "deepseek/deepseek-v4"
+  ],
+  "built_at": "2026-11-29T00:00:00Z",
+  "platform": "darwin/arm64"
+}
+EOF
+}
+
+write_layers() {
+    mkdir -p "$HOME/.config/sbx/credentials/miran248"
+    cat > "$HOME/.config/sbx/global.yaml" <<'EOF'
+schemaVersion: "1"
+agent: shell
+env:
+  GLOBAL_FLAG: "one"
+EOF
+    cat > "$HOME/.config/sbx/credentials/miran248/multica-sandbox.yaml" <<'EOF'
+schemaVersion: "1"
+agent: shell
+env:
+  REPO_FLAG: "two"
+secrets:
+  github:
+    command: gh auth token
+bindings:
+  github:
+    apiKey:
+      domains:
+        - api.github.com
+EOF
+}
+
+make_repo() {
+    repo=$1
+    mkdir -p "$repo/.multica"
+    cat > "$repo/.multica/daemon_task_context.json" <<'EOF'
+{"managed_by":"multica-daemon-task","issue_id":"01a2294e-356d-7b73-9258-85053846ccbf"}
+EOF
+    printf 'schemaVersion: "1"\nname: fixture\n' > "$repo/AGENTS.md"
+    git -C "$repo" init -q 2>/dev/null
+    git -C "$repo" remote add origin https://github.com/miran248/multica-sandbox.git
+}
+
+run_in() {
+    run_dir=$1
+    shift
+    : > "$CASE/sbx.log"
+    : > "$CASE/exec.log"
+    : > "$CASE/rm.log"
+    : > "$CASE/multica.log"
+    : > "$CASE/prune.log"
+    : > "$CASE/out"
+    : > "$CASE/err"
+    rm -f "$CASE/overlay.yaml"
+    (
+        cd "$run_dir" || exit 99
+        SBX_LOG="$CASE/sbx.log" \
+        SBX_EXEC_LOG="$CASE/exec.log" \
+        SBX_RM_LOG="$CASE/rm.log" \
+        SBX_PRUNE_LOG="$CASE/prune.log" \
+        SBX_SECRET_LOG="$CASE/secret.log" \
+        SBX_LIST="$CASE/sandboxes.list" \
+        SBX_CAPTURE="$CASE/overlay.yaml" \
+        SBX_LS_ERROR="${SBX_LS_ERROR:-}" \
+        SBX_CREATE_FAIL="${SBX_CREATE_FAIL:-0}" \
+        SBX_PREFLIGHT_STATUS="${SBX_PREFLIGHT_STATUS:-0}" \
+        SBX_EXEC_STATUS="${SBX_EXEC_STATUS:-0}" \
+        SBX_EXEC_SLEEP="${SBX_EXEC_SLEEP:-0}" \
+        SBX_RM_FAIL="${SBX_RM_FAIL:-0}" \
+        SBX_RUN_KEEP="${SBX_RUN_KEEP:-0}" \
+            "$LAUNCHER" "$@" > "$CASE/out" 2> "$CASE/err" < "$RUN_STDIN"
+    )
+    printf '%s' "$?" > "$CASE/status"
+}
+
+run_signal() {
+    run_dir=$1
+    shift
+    : > "$CASE/sbx.log"
+    : > "$CASE/exec.log"
+    : > "$CASE/rm.log"
+    : > "$CASE/err"
+    (
+        cd "$run_dir" || exit 99
+        export SBX_LOG="$CASE/sbx.log"
+        export SBX_EXEC_LOG="$CASE/exec.log"
+        export SBX_RM_LOG="$CASE/rm.log"
+        export SBX_LIST="$CASE/sandboxes.list"
+        export SBX_EXEC_SLEEP="${SBX_EXEC_SLEEP:-2}"
+        exec "$LAUNCHER" "$@" > "$CASE/out" 2> "$CASE/err" < /dev/null
+    ) &
+    RUN_PID=$!
+}
+
+status_of() {
+    cat "$CASE/status" 2>/dev/null || printf 'missing'
+}
+
+assert_status() {
+    got=$(status_of)
+    if [ "$got" = "$1" ]; then
+        ok "exit $1"
+    else
+        not_ok "exit (want $1, got $got)"
+    fi
+}
+
+assert_out_eq() {
+    got=$(cat "$CASE/out")
+    if [ "$got" = "$1" ]; then
+        ok "stdout is $1"
+    else
+        not_ok "stdout (want [$1], got [$got])"
+    fi
+}
+
+assert_out_contains() {
+    if grep -Fq -e "$1" "$CASE/out"; then
+        ok "stdout contains $1"
+    else
+        not_ok "stdout missing [$1]: $(cat "$CASE/out")"
+    fi
+}
+
+assert_err_contains() {
+    if grep -Fq -e "$1" "$CASE/err"; then
+        ok "stderr contains $1"
+    else
+        not_ok "stderr missing [$1]: $(cat "$CASE/err")"
+    fi
+}
+
+assert_file_exists() {
+    if [ -f "$1" ]; then
+        ok "exists $1"
+    else
+        not_ok "missing $1"
+    fi
+}
+
+assert_dir_exists() {
+    if [ -d "$1" ]; then
+        ok "exists $1"
+    else
+        not_ok "missing $1"
+    fi
+}
+
+assert_file_absent() {
+    if [ -e "$1" ]; then
+        not_ok "still present $1"
+    else
+        ok "absent $1"
+    fi
+}
+
+assert_file_empty() {
+    if [ -s "$1" ]; then
+        not_ok "$1 is not empty"
+    else
+        ok "$1 is empty"
+    fi
+}
+
+assert_file_contains() {
+    if grep -Fq -e "$2" "$1" 2>/dev/null; then
+        ok "$1 contains $2"
+    else
+        not_ok "$1 missing [$2]"
+    fi
+}
+
+assert_sbx_contains() {
+    if grep -Fq -e "$1" "$CASE/sbx.log"; then
+        ok "sbx: $1"
+    else
+        not_ok "sbx log missing [$1]: $(cat "$CASE/sbx.log")"
+    fi
+}
+
+assert_sbx_not_contains() {
+    if grep -Fq -e "$1" "$CASE/sbx.log"; then
+        not_ok "sbx log has [$1]"
+    else
+        ok "sbx log lacks [$1]"
+    fi
+}
+
+assert_exec_contains() {
+    if grep -Fq -e "$1" "$CASE/exec.log"; then
+        ok "exec: $1"
+    else
+        not_ok "exec log missing [$1]: $(cat "$CASE/exec.log")"
+    fi
+}
+
+assert_exec_not_contains() {
+    if grep -Fq -e "$1" "$CASE/exec.log"; then
+        not_ok "exec log has [$1]"
+    else
+        ok "exec log lacks [$1]"
+    fi
+}
+
+file_mode() {
+    if stat -c '%a' "$1" >/dev/null 2>&1; then
+        stat -c '%a' "$1"
+    else
+        stat -f '%Lp' "$1"
+    fi
+}
+
+assert_mode() {
+    got=$(file_mode "$1" 2>/dev/null || printf 'missing')
+    if [ "$got" = "$2" ]; then
+        ok "mode $2"
+    else
+        not_ok "mode (want $2, got $got)"
+    fi
+}
+
+assert_create_order() {
+    line=$(grep -F -e 'env create' "$CASE/sbx.log" | head -n 1)
+    case "$line" in
+        *global.yaml*multica-sandbox.yaml*runs/"$1"/sbxenv.yaml)
+            ok "the three layers are passed in merge order"
+            ;;
+        *)
+            not_ok "create order: $line"
+            ;;
+    esac
+}
+
+# ---------------------------------------------------------------- cases ----
+
+case_probes() {
+    new_case probes
+    write_pin
+    run_in "$HOME" --version
+    assert_status 0
+    assert_out_eq "1.6.0"
+    assert_file_empty "$CASE/sbx.log"
+
+    run_in "$HOME" --probe
+    assert_status 0
+    assert_out_eq "1.6.0"
+
+    run_in "$HOME" --list-models
+    assert_status 0
+    assert_out_contains "deepseek/deepseek-v4-flash"
+    assert_out_contains "deepseek/deepseek-v4"
+
+    cat > "$HOME/.local/state/sbx/image.json" <<'EOF'
+{"image":"sbx-pi:1.6.0-1","digest":"sha256:deadbeef","pi_version":"1.6.0","models":["one/model","two/model"]}
+EOF
+    run_in "$HOME" --list-models
+    assert_status 0
+    assert_out_contains "one/model"
+    assert_out_contains "two/model"
+}
+
+case_missing_pin() {
+    new_case missing_pin
+    run_in "$HOME" --version
+    assert_status 1
+    assert_err_contains "image build"
+}
+
+case_run() {
+    new_case run
+    make_repo "$HOME/work/repo"
+    write_pin
+    write_layers
+    SBX_RUN_KEEP=1 MULTICA_TASK_ID=abcd1234-0000-1111 \
+        run_in "$HOME/work/repo" --model deepseek/deepseek-v4-flash
+    assert_status 0
+    assert_sbx_contains "env create --name sbx-multica-sandbox-mir-334-abcd1234 --force"
+    assert_create_order abcd1234
+    assert_sbx_contains "env exec -i --name sbx-multica-sandbox-mir-334-abcd1234"
+    assert_sbx_not_contains "rm --force sbx-multica-sandbox-mir-334-abcd1234"
+    assert_err_contains "keeping sandbox sbx-multica-sandbox-mir-334-abcd1234"
+    assert_file_exists "$CASE/overlay.yaml"
+    assert_file_contains "$CASE/overlay.yaml" 'name: "sbx-multica-sandbox-mir-334-abcd1234"'
+    repo_real=$(cd "$HOME/work/repo" && pwd -P)
+    assert_file_contains "$CASE/overlay.yaml" "workspace: \"$repo_real\""
+    assert_file_contains "$CASE/overlay.yaml" 'template: "sbx-pi:1.6.0-1@sha256:deadbeef"'
+    assert_file_contains "$CASE/overlay.yaml" 'pullPolicy: never'
+    assert_file_contains "$CASE/overlay.yaml" "MULTICA_TASK_ID"
+    assert_file_contains "$CASE/overlay.yaml" 'MULTICA_CLI_PATH: "/usr/local/bin/multica"'
+    assert_file_contains "$CASE/overlay.yaml" "secrets:"
+    assert_file_contains "$CASE/overlay.yaml" "bindings:"
+    assert_file_contains "$CASE/overlay.yaml" "github:"
+    assert_dir_exists "$HOME/.local/state/sbx/agents/general"
+    assert_file_exists "$HOME/.local/state/sbx/runs/abcd1234.json"
+    assert_file_exists "$HOME/.local/state/sbx/runs/abcd1234/sbxenv.yaml"
+    assert_mode "$HOME/.local/state/sbx/runs/abcd1234/sbxenv.yaml" 600
+
+    MULTICA_TASK_ID=abcd1234-0000-1111 run_in "$HOME/work/repo"
+    assert_status 0
+    assert_err_contains "removing the orphan sandbox sbx-multica-sandbox-mir-334-abcd1234"
+    assert_sbx_contains "rm --force sbx-multica-sandbox-mir-334-abcd1234"
+    assert_file_absent "$HOME/.local/state/sbx/runs/abcd1234.json"
+    assert_file_absent "$HOME/.local/state/sbx/runs/abcd1234/sbxenv.yaml"
+}
+
+case_live_name() {
+    new_case live_name
+    make_repo "$HOME/work/repo"
+    write_pin
+    write_layers
+    mkdir -p "$HOME/.local/state/sbx/runs"
+    printf '{"name":"sbx-multica-sandbox-mir-334-12121212","pid":%s,"started_at":%s,"overlay":""}\n' \
+        "$$" "$(date +%s)" > "$HOME/.local/state/sbx/runs/12121212.json"
+    printf 'sbx-multica-sandbox-mir-334-12121212\n' > "$CASE/sandboxes.list"
+    MULTICA_TASK_ID=12121212 run_in "$HOME/work/repo"
+    assert_status 1
+    assert_err_contains "already belongs to a live run"
+    assert_sbx_not_contains "env create"
+}
+
+case_create_failure() {
+    new_case create_failure
+    make_repo "$HOME/work/repo"
+    write_pin
+    write_layers
+    SBX_CREATE_FAIL=1 MULTICA_TASK_ID=13131313 run_in "$HOME/work/repo"
+    assert_status 1
+    assert_err_contains "sbx env create failed"
+    assert_sbx_contains "rm --force sbx-multica-sandbox-mir-334-13131313"
+    assert_file_absent "$HOME/.local/state/sbx/runs/13131313.json"
+    assert_file_absent "$HOME/.local/state/sbx/runs/13131313/sbxenv.yaml"
+}
+
+case_ticket_sources() {
+    new_case ticket_branch
+    make_repo "$HOME/work/repo"
+    rm -f "$HOME/work/repo/.multica/daemon_task_context.json"
+    git -C "$HOME/work/repo" checkout -q -b agent/implementer/mir-777-deadbeef
+    write_pin
+    write_layers
+    MULTICA_TASK_ID=22222222 run_in "$HOME/work/repo"
+    assert_status 0
+    assert_sbx_contains "sbx-multica-sandbox-mir-777-22222222"
+
+    new_case ticket_env
+    make_repo "$HOME/work/repo"
+    rm -f "$HOME/work/repo/.multica/daemon_task_context.json"
+    write_pin
+    write_layers
+    SBX_TICKET=mir-888 MULTICA_TASK_ID=33333333 run_in "$HOME/work/repo"
+    assert_status 0
+    assert_sbx_contains "sbx-multica-sandbox-mir-888-33333333"
+
+    new_case ticket_missing
+    make_repo "$HOME/work/repo"
+    rm -f "$HOME/work/repo/.multica/daemon_task_context.json"
+    write_pin
+    MULTICA_TASK_ID=44444444 run_in "$HOME/work/repo"
+    assert_status 1
+    assert_err_contains "cannot resolve the ticket"
+    assert_err_contains "SBX_TICKET"
+    assert_sbx_not_contains "env create"
+}
+
+case_workdir() {
+    new_case workdir_outside
+    write_pin
+    mkdir -p "$CASE/outside"
+    outside=$CASE/outside
+    run_in "$outside"
+    assert_status 1
+    assert_err_contains "outside \$HOME"
+    assert_sbx_not_contains "env create"
+
+    new_case workdir_projects
+    write_pin
+    mkdir -p "$HOME/projects/x"
+    run_in "$HOME/projects/x"
+    assert_status 1
+    assert_err_contains "off limits"
+    assert_sbx_not_contains "env create"
+}
+
+case_mount_refusal() {
+    new_case mount_outside
+    make_repo "$HOME/work/repo"
+    write_pin
+    mkdir -p "$HOME/.config/sbx"
+    cat > "$HOME/.config/sbx/global.yaml" <<'EOF'
+schemaVersion: "1"
+agent: shell
+additionalWorkspaces:
+  - path: /etc
+EOF
+    MULTICA_TASK_ID=55555555 run_in "$HOME/work/repo"
+    assert_status 1
+    assert_err_contains "outside the closed set"
+    assert_sbx_not_contains "env create"
+
+    new_case mount_cred_rw
+    make_repo "$HOME/work/repo"
+    write_pin
+    cred=$HOME/.config/sbx/credentials/miran248
+    mkdir -p "$cred/multica-sandbox/kube"
+    cat > "$cred/multica-sandbox.yaml" <<EOF
+schemaVersion: "1"
+agent: shell
+additionalWorkspaces:
+  - path: $cred/multica-sandbox/kube
+    readOnly: false
+EOF
+    MULTICA_TASK_ID=56565656 run_in "$HOME/work/repo"
+    assert_status 1
+    assert_err_contains "readOnly: true"
+    assert_sbx_not_contains "env create"
+
+    new_case lifecycle
+    make_repo "$HOME/work/repo"
+    write_pin
+    mkdir -p "$HOME/.config/sbx"
+    cat > "$HOME/.config/sbx/global.yaml" <<'EOF'
+schemaVersion: "1"
+agent: shell
+lifecycle:
+  initialize:
+    - command: echo no
+EOF
+    MULTICA_TASK_ID=57575757 run_in "$HOME/work/repo"
+    assert_status 1
+    assert_err_contains "lifecycle"
+    assert_sbx_not_contains "env create"
+}
+
+case_mount_refusal_more() {
+    new_case mount_flow
+    make_repo "$HOME/work/repo"
+    write_pin
+    mkdir -p "$HOME/.config/sbx"
+    cat > "$HOME/.config/sbx/global.yaml" <<'EOF'
+schemaVersion: "1"
+agent: shell
+additionalWorkspaces: [{path: /etc}]
+EOF
+    MULTICA_TASK_ID=58585858 run_in "$HOME/work/repo"
+    assert_status 1
+    assert_err_contains "flow-style"
+    assert_sbx_not_contains "env create"
+
+    new_case mount_flow_multiline
+    make_repo "$HOME/work/repo"
+    write_pin
+    mkdir -p "$HOME/.config/sbx"
+    cat > "$HOME/.config/sbx/global.yaml" <<'EOF'
+schemaVersion: "1"
+agent: shell
+additionalWorkspaces:
+  [{path: /etc}]
+EOF
+    MULTICA_TASK_ID=58595959 run_in "$HOME/work/repo"
+    assert_status 1
+    assert_err_contains "flow-style"
+    assert_sbx_not_contains "env create"
+
+    new_case ports_refused
+    make_repo "$HOME/work/repo"
+    write_pin
+    mkdir -p "$HOME/.config/sbx"
+    cat > "$HOME/.config/sbx/global.yaml" <<'EOF'
+schemaVersion: "1"
+agent: shell
+ports: ["8080:80"]
+EOF
+    MULTICA_TASK_ID=59595959 run_in "$HOME/work/repo"
+    assert_status 1
+    assert_err_contains "publishes ports"
+    assert_sbx_not_contains "env create"
+
+    new_case task_path_ro
+    make_repo "$HOME/work/repo"
+    write_pin
+    mkdir -p "$HOME/.config/sbx"
+    cat > "$HOME/.config/sbx/global.yaml" <<EOF
+schemaVersion: "1"
+agent: shell
+additionalWorkspaces:
+  - path: $HOME/work/repo
+    readOnly: true
+EOF
+    MULTICA_TASK_ID=60606060 run_in "$HOME/work/repo"
+    assert_status 1
+    assert_err_contains "read-write"
+    assert_sbx_not_contains "env create"
+}
+
+case_keys() {
+    new_case key_project
+    make_repo "$HOME/work/repo"
+    write_pin
+    write_layers
+    SBX_PROJECT=Bad_Project MULTICA_TASK_ID=61616161 run_in "$HOME/work/repo"
+    assert_status 1
+    assert_err_contains "SBX_PROJECT"
+    assert_sbx_not_contains "env create"
+
+    new_case key_ticket
+    make_repo "$HOME/work/repo"
+    write_pin
+    write_layers
+    SBX_TICKET=Bad_Ticket MULTICA_TASK_ID=62626262 run_in "$HOME/work/repo"
+    assert_status 1
+    assert_err_contains "SBX_TICKET"
+    assert_sbx_not_contains "env create"
+}
+
+case_bootstrap() {
+    new_case bootstrap
+    write_pin
+    run_in "$HOME" bootstrap --check
+    assert_status 1
+    assert_err_contains "bootstrap"
+    assert_sbx_not_contains "env create"
+}
+
+case_proxy_validation() {
+    new_case proxy_no_binding
+    make_repo "$HOME/work/repo"
+    write_pin
+    mkdir -p "$HOME/.config/sbx"
+    cat > "$HOME/.config/sbx/global.yaml" <<'EOF'
+schemaVersion: "1"
+agent: shell
+secrets:
+  github:
+    command: gh auth token
+EOF
+    MULTICA_TASK_ID=63636363 run_in "$HOME/work/repo"
+    assert_status 1
+    assert_err_contains "has no binding"
+    assert_sbx_not_contains "env create"
+
+    new_case proxy_no_secret
+    make_repo "$HOME/work/repo"
+    write_pin
+    mkdir -p "$HOME/.config/sbx"
+    cat > "$HOME/.config/sbx/global.yaml" <<'EOF'
+schemaVersion: "1"
+agent: shell
+bindings:
+  github:
+    apiKey:
+      domains:
+        - api.github.com
+EOF
+    MULTICA_TASK_ID=64646464 run_in "$HOME/work/repo"
+    assert_status 1
+    assert_err_contains "has no secret source"
+    assert_sbx_not_contains "env create"
+
+    new_case proxy_no_value
+    make_repo "$HOME/work/repo"
+    write_pin
+    mkdir -p "$HOME/.config/sbx"
+    cat > "$HOME/.config/sbx/global.yaml" <<'EOF'
+schemaVersion: "1"
+agent: shell
+secrets:
+  github:
+    refresh: 55m
+bindings:
+  github:
+    apiKey:
+      domains:
+        - api.github.com
+EOF
+    MULTICA_TASK_ID=65656565 run_in "$HOME/work/repo"
+    assert_status 1
+    assert_err_contains "declares no value"
+    assert_sbx_not_contains "env create"
+}
+
+case_name_truncation() {
+    new_case name_truncation
+    make_repo "$HOME/work/repo"
+    write_pin
+    write_layers
+    SBX_PROJECT=abcdefghijklmnopqrstuvwxyzabcdef \
+    SBX_TICKET=mir-1234567890123456789012345678901234567890 \
+    MULTICA_TASK_ID=abcdef12 \
+        run_in "$HOME/work/repo"
+    assert_status 0
+    name=$(sed -n 's/.*env create --name \([^ ]*\) --force.*/\1/p' "$CASE/sbx.log" | head -n 1)
+    if [ ${#name} -le 63 ]; then
+        ok "the sandbox name is at most 63 characters (${#name})"
+    else
+        not_ok "the sandbox name is ${#name} characters"
+    fi
+    case "$name" in
+        sbx-*-abcdef12) ok "the run suffix survives truncation ($name)" ;;
+        *) not_ok "run suffix missing from $name" ;;
+    esac
+}
+
+case_preflight() {
+    new_case preflight_fail
+    make_repo "$HOME/work/repo"
+    write_pin
+    write_layers
+    printf '#!/bin/sh\nexit 3\n' > "$HOME/work/repo/.multica/preflight"
+    SBX_PREFLIGHT_STATUS=3 MULTICA_TASK_ID=66666666 run_in "$HOME/work/repo"
+    assert_status 1
+    assert_exec_contains ".multica/preflight"
+    assert_exec_not_contains " -- pi"
+    assert_sbx_contains "rm --force sbx-multica-sandbox-mir-334-66666666"
+    assert_file_absent "$HOME/.local/state/sbx/runs/66666666.json"
+
+    new_case preflight_ok
+    make_repo "$HOME/work/repo"
+    write_pin
+    write_layers
+    printf '#!/bin/sh\nexit 0\n' > "$HOME/work/repo/.multica/preflight"
+    SBX_PREFLIGHT_STATUS=0 MULTICA_TASK_ID=77777777 run_in "$HOME/work/repo"
+    assert_status 0
+    assert_exec_contains ".multica/preflight"
+    assert_exec_contains " -- pi"
+}
+
+case_exec_status() {
+    new_case exec42
+    make_repo "$HOME/work/repo"
+    write_pin
+    write_layers
+    SBX_EXEC_STATUS=42 MULTICA_TASK_ID=88888888 run_in "$HOME/work/repo"
+    assert_status 42
+    assert_sbx_contains "rm --force sbx-multica-sandbox-mir-334-88888888"
+
+    new_case exec125
+    make_repo "$HOME/work/repo"
+    write_pin
+    write_layers
+    SBX_EXEC_STATUS=125 MULTICA_TASK_ID=99999999 run_in "$HOME/work/repo"
+    assert_status 1
+    assert_err_contains "125"
+    assert_sbx_contains "rm --force sbx-multica-sandbox-mir-334-99999999"
+}
+
+case_stream() {
+    new_case stream
+    make_repo "$HOME/work/repo"
+    write_pin
+    write_layers
+    printf 'hello-stdin\n' > "$CASE/stdin"
+    RUN_STDIN=$CASE/stdin MULTICA_TASK_ID=aaaaaaaa run_in "$HOME/work/repo"
+    assert_status 0
+    assert_out_contains "hello-stdin"
+}
+
+case_signal() {
+    new_case signal
+    make_repo "$HOME/work/repo"
+    write_pin
+    write_layers
+    start=$(date +%s)
+    SBX_EXEC_SLEEP=5 run_signal "$HOME/work/repo"
+    sleep 1
+    kill -TERM "$RUN_PID" 2>/dev/null || true
+    wait "$RUN_PID"
+    got=$?
+    elapsed=$(( $(date +%s) - start ))
+    if [ "$got" = "143" ]; then
+        ok "signal exit 143"
+    else
+        not_ok "signal exit (want 143, got $got)"
+    fi
+    if [ "$elapsed" -lt 4 ]; then
+        ok "cleanup happens on the signal, not the child's natural exit"
+    else
+        not_ok "cleanup was deferred ($elapsed s for a 5 s exec)"
+    fi
+    assert_sbx_contains "rm --force sbx-multica-sandbox-mir-334-"
+    assert_err_contains "received signal"
+}
+
+case_gc() {
+    new_case gc
+    write_pin
+    mkdir -p "$HOME/.local/state/sbx/runs"
+    printf 'sbx-proj-mir-334-deadbeef\n' > "$CASE/sandboxes.list"
+    run_in "$HOME" gc --dry-run
+    assert_status 0
+    assert_out_contains "would remove sbx-proj-mir-334-deadbeef"
+    assert_sbx_not_contains "rm --force sbx-proj-mir-334-deadbeef"
+
+    run_in "$HOME" gc
+    assert_status 0
+    assert_sbx_contains "rm --force sbx-proj-mir-334-deadbeef"
+
+    new_case gc_live
+    write_pin
+    mkdir -p "$HOME/.local/state/sbx/runs"
+    printf '{"name":"sbx-proj-mir-334-1a5ebeef","pid":%s,"started_at":%s,"overlay":""}\n' \
+        "$$" "$(date +%s)" > "$HOME/.local/state/sbx/runs/1a5ebeef.json"
+    printf 'sbx-proj-mir-334-1a5ebeef\n' > "$CASE/sandboxes.list"
+    run_in "$HOME" gc
+    assert_status 0
+    assert_sbx_not_contains "rm --force sbx-proj-mir-334-1a5ebeef"
+
+    new_case gc_stale
+    write_pin
+    mkdir -p "$HOME/.local/state/sbx/runs"
+    printf '{"name":"sbx-proj-mir-334-5a1e9999","pid":999999,"started_at":0,"overlay":""}\n' \
+        > "$HOME/.local/state/sbx/runs/5a1e9999.json"
+    printf 'sbx-proj-mir-334-5a1e9999\n' > "$CASE/sandboxes.list"
+    run_in "$HOME" gc
+    assert_status 0
+    assert_sbx_contains "rm --force sbx-proj-mir-334-5a1e9999"
+    assert_file_absent "$HOME/.local/state/sbx/runs/5a1e9999.json"
+
+    new_case gc_foreign
+    write_pin
+    mkdir -p "$HOME/.local/state/sbx/runs"
+    printf 'sbx-template-abcdefgh\n' > "$CASE/sandboxes.list"
+    run_in "$HOME" gc
+    assert_status 0
+    assert_sbx_not_contains "rm --force sbx-template-abcdefgh"
+}
+
+case_environment_failures() {
+    new_case no_sbx
+    make_repo "$HOME/work/repo"
+    write_pin
+    PATH=/usr/bin:/bin:/usr/sbin:/sbin MULTICA_TASK_ID=bbbbbbbb run_in "$HOME/work/repo"
+    assert_status 1
+    assert_err_contains "sbx is not installed"
+    assert_sbx_not_contains "env create"
+
+    new_case expired_login
+    make_repo "$HOME/work/repo"
+    write_pin
+    SBX_LS_ERROR="sbx login required" MULTICA_TASK_ID=cccccccc run_in "$HOME/work/repo"
+    assert_status 1
+    assert_err_contains "sbx login"
+
+    new_case daemon_stopped
+    make_repo "$HOME/work/repo"
+    write_pin
+    SBX_LS_ERROR="cannot connect to the sbx daemon" MULTICA_TASK_ID=cdcdcdcd run_in "$HOME/work/repo"
+    assert_status 1
+    assert_err_contains "daemon is not reachable"
+}
+
+case_credentials() {
+    new_case credentials
+    make_repo "$HOME/work/repo"
+    write_pin
+    write_layers
+    cred=$HOME/.config/sbx/credentials/miran248/multica-sandbox
+    mkdir -p "$cred/kube" "$cred/aws" "$cred/gcloud"
+    : > "$cred/kube/config"
+    : > "$cred/aws/config"
+    : > "$cred/aws/credentials"
+    MULTICA_TASK_ID=dddddddd run_in "$HOME/work/repo"
+    assert_status 0
+    assert_file_contains "$CASE/overlay.yaml" "$cred/kube"
+    assert_file_contains "$CASE/overlay.yaml" "$cred/aws"
+    assert_file_contains "$CASE/overlay.yaml" "$cred/gcloud"
+    assert_file_contains "$CASE/overlay.yaml" "readOnly: true"
+    assert_file_contains "$CASE/overlay.yaml" "KUBECONFIG"
+    assert_file_contains "$CASE/overlay.yaml" "AWS_CONFIG_FILE"
+    assert_file_contains "$CASE/overlay.yaml" "AWS_SHARED_CREDENTIALS_FILE"
+    assert_file_contains "$CASE/overlay.yaml" "CLOUDSDK_CONFIG"
+}
+
+case_mounts() {
+    new_case mounts
+    make_repo "$HOME/work/repo"
+    write_pin
+    write_layers
+    mkdir -p "$CASE/configroot" "$CASE/sessions"
+    : > "$CASE/sessions/s.json"
+    MULTICA_TASK_CONFIG_ROOT=$CASE/configroot \
+    MULTICA_TASK_ID=eeeeeeee \
+        run_in "$HOME/work/repo" --session "$CASE/sessions/s.json"
+    assert_status 0
+    assert_file_contains "$CASE/overlay.yaml" "$CASE/configroot"
+    assert_file_contains "$CASE/overlay.yaml" "$CASE/sessions"
+    assert_file_contains "$CASE/overlay.yaml" "$HOME/.local/state/sbx/agents/general"
+}
+
+# ---------------------------------------------------------------- dispatch --
+
+case_probes
+case_missing_pin
+case_run
+case_live_name
+case_create_failure
+case_ticket_sources
+case_workdir
+case_mount_refusal
+case_mount_refusal_more
+case_keys
+case_bootstrap
+case_proxy_validation
+case_name_truncation
+case_preflight
+case_exec_status
+case_stream
+case_signal
+case_gc
+case_environment_failures
+case_credentials
+case_mounts
+
+printf '# %s passed, %s failed\n' "$PASS" "$FAIL"
+[ "$FAIL" -eq 0 ]

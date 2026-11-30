@@ -1,0 +1,16 @@
+#!/bin/sh
+# fake-multica — the test double for the multica CLI.
+#
+# The launcher uses it for one thing: resolving the issue identifier from the
+# daemon marker. FAKE_IDENTIFIER sets the answer.
+
+set -u
+
+printf '%s\n' "$*" >> "${MULTICA_LOG:-/dev/null}"
+
+case "${1:-}:${2:-}" in
+    issue:get)
+        printf '{"identifier":"%s"}\n' "${FAKE_IDENTIFIER:-MIR-334}"
+        ;;
+esac
+exit 0
