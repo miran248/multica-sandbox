@@ -1,0 +1,95 @@
+#!/bin/sh
+# fake-docker — the test double for the docker CLI's image verbs.
+#
+# The image tests never build a real image or reach a daemon. This double
+# records each invocation and simulates exactly what `bin/sbx-run image` uses:
+#
+#   docker version [--format ...]
+#   docker image ls --format ...
+#   docker buildx build ... --tag TAG
+#   docker image save TAG -o FILE
+#   docker image inspect --format '{{json .RepoDigests}}' TAG
+#
+# Switches:
+#   DOCKER_LOG            invocation log (required)
+#   SBX_DOCKER_IMAGES     file of `repository:tag` lines for `image ls`
+#   SBX_DOCKER_PLATFORM   `os/arch` for `docker version --format`
+#   SBX_BUILD_DIGEST      digest `image inspect` reports for the tag
+#   SBX_BUILD_FAIL        if 1, `buildx build` fails
+#   SBX_BUILD_TAG_FILE    written with the tag of the last build
+
+set -u
+
+log=${DOCKER_LOG:?DOCKER_LOG is not set}
+printf '%s\n' "$*" >> "$log"
+
+verb=${1:-}
+shift || true
+case "$verb" in
+    version)
+        case "${1:-}" in
+            --format)
+                printf '%s\n' "${SBX_DOCKER_PLATFORM:-linux/arm64}"
+                ;;
+            *)
+                printf 'Docker version 29.10.1, build fake\n'
+                ;;
+        esac
+        ;;
+    image)
+        sub=${1:-}
+        shift || true
+        case "$sub" in
+            ls)
+                if [ -f "${SBX_DOCKER_IMAGES:-/dev/null}" ]; then
+                    cat "$SBX_DOCKER_IMAGES"
+                fi
+                ;;
+            save)
+                tag=${1:-}
+                output=
+                prev=
+                for arg in "$@"; do
+                    if [ "$prev" = "-o" ]; then
+                        output=$arg
+                    fi
+                    prev=$arg
+                done
+                [ -n "$output" ] || exit 1
+                dir=$(mktemp -d "${TMPDIR:-/tmp}/fake-docker-save.XXXXXX") || exit 1
+                printf '[{"Config":"config.json","RepoTags":["%s"],"Layers":[]}]\n' "$tag" \
+                    > "$dir/manifest.json"
+                tar -cf "$output" -C "$dir" manifest.json
+                rm -rf "$dir"
+                ;;
+            inspect)
+                tag=
+                for arg in "$@"; do
+                    case "$arg" in
+                        -*) ;;
+                        *) tag=$arg ;;
+                    esac
+                done
+                printf '["%s@%s"]\n' "$tag" "${SBX_BUILD_DIGEST:-sha256:1111111111111111111111111111111111111111111111111111111111111111}"
+                ;;
+        esac
+        ;;
+    buildx)
+        if [ "${SBX_BUILD_FAIL:-0}" = "1" ]; then
+            printf 'build failed\n' >&2
+            exit 1
+        fi
+        tag=
+        prev=
+        for arg in "$@"; do
+            if [ "$prev" = "--tag" ]; then
+                tag=$arg
+            fi
+            prev=$arg
+        done
+        if [ -n "${SBX_BUILD_TAG_FILE:-}" ] && [ -n "$tag" ]; then
+            printf '%s\n' "$tag" > "$SBX_BUILD_TAG_FILE"
+        fi
+        ;;
+esac
+exit 0

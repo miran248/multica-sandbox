@@ -39,6 +39,7 @@ new_case() {
     mkdir -p "$CASE/home" "$CASE/bin"
     ln -s "$HERE/fake-sbx" "$CASE/bin/sbx"
     ln -s "$HERE/fake-multica" "$CASE/bin/multica"
+    ln -s "$HERE/fake-docker" "$CASE/bin/docker"
     HOME=$CASE/home
     export HOME
     PATH=$CASE/bin:/usr/bin:/bin:/usr/sbin:/sbin
@@ -47,15 +48,30 @@ new_case() {
     export MULTICA_CLI_PATH
     MULTICA_LOG=$CASE/multica.log
     export MULTICA_LOG
+    DOCKER_LOG=$CASE/docker.log
+    export DOCKER_LOG
+    SBX_TEMPLATE_LIST=$CASE/templates.list
+    export SBX_TEMPLATE_LIST
+    SBX_DOCKER_IMAGES=$CASE/docker-images.list
+    export SBX_DOCKER_IMAGES
+    SBX_BUILD_TAG_FILE=$CASE/build-tag
+    export SBX_BUILD_TAG_FILE
     unset XDG_STATE_HOME XDG_CONFIG_HOME SBX_PROJECT SBX_TICKET MULTICA_TASK_ID
     unset MULTICA_TASK_CONFIG_ROOT MULTICA_AGENT_NAME SBX_RUN_KEEP
     unset SBX_LS_ERROR SBX_CREATE_FAIL SBX_PREFLIGHT_STATUS SBX_EXEC_STATUS
     unset SBX_EXEC_SLEEP SBX_RM_FAIL FAKE_IDENTIFIER
+    unset SBX_IMAGE_DIR SBX_TEMPLATE_TAG SBX_TEMPLATE_DIGEST
+    unset SBX_PI_VERSION SBX_PI_MODELS SBX_DOCKER_PLATFORM
+    unset SBX_BUILD_DIGEST SBX_BUILD_FAIL
     : > "$CASE/sbx.log"
     : > "$CASE/exec.log"
     : > "$CASE/rm.log"
     : > "$CASE/multica.log"
     : > "$CASE/prune.log"
+    : > "$CASE/docker.log"
+    : > "$CASE/templates.list"
+    : > "$CASE/docker-images.list"
+    : > "$CASE/build-tag"
     : > "$CASE/sandboxes.list"
     : > "$CASE/status"
     : > "$CASE/out"
@@ -123,6 +139,7 @@ run_in() {
     : > "$CASE/rm.log"
     : > "$CASE/multica.log"
     : > "$CASE/prune.log"
+    : > "$CASE/docker.log"
     : > "$CASE/out"
     : > "$CASE/err"
     rm -f "$CASE/overlay.yaml"
@@ -142,6 +159,14 @@ run_in() {
         SBX_EXEC_SLEEP="${SBX_EXEC_SLEEP:-0}" \
         SBX_RM_FAIL="${SBX_RM_FAIL:-0}" \
         SBX_RUN_KEEP="${SBX_RUN_KEEP:-0}" \
+        SBX_IMAGE_DIR="${SBX_IMAGE_DIR:-}" \
+        SBX_TEMPLATE_TAG="${SBX_TEMPLATE_TAG:-}" \
+        SBX_TEMPLATE_DIGEST="${SBX_TEMPLATE_DIGEST:-}" \
+        SBX_PI_VERSION="${SBX_PI_VERSION:-}" \
+        SBX_PI_MODELS="${SBX_PI_MODELS:-}" \
+        SBX_DOCKER_PLATFORM="${SBX_DOCKER_PLATFORM:-}" \
+        SBX_BUILD_DIGEST="${SBX_BUILD_DIGEST:-}" \
+        SBX_BUILD_FAIL="${SBX_BUILD_FAIL:-0}" \
             "$LAUNCHER" "$@" > "$CASE/out" 2> "$CASE/err" < "$RUN_STDIN"
     )
     printf '%s' "$?" > "$CASE/status"
@@ -357,10 +382,12 @@ case_run() {
     assert_file_contains "$CASE/overlay.yaml" 'name: "sbx-multica-sandbox-mir-334-abcd1234"'
     repo_real=$(cd "$HOME/work/repo" && pwd -P)
     assert_file_contains "$CASE/overlay.yaml" "workspace: \"$repo_real\""
-    assert_file_contains "$CASE/overlay.yaml" 'template: "sbx-pi:1.6.0-1@sha256:deadbeef"'
+    assert_file_contains "$CASE/overlay.yaml" 'template: "sha256:deadbeef"'
     assert_file_contains "$CASE/overlay.yaml" 'pullPolicy: never'
     assert_file_contains "$CASE/overlay.yaml" "MULTICA_TASK_ID"
     assert_file_contains "$CASE/overlay.yaml" 'MULTICA_CLI_PATH: "/usr/local/bin/multica"'
+    assert_file_contains "$CASE/overlay.yaml" "SBX_AGENT_DIR"
+    assert_file_contains "$CASE/overlay.yaml" "SBX_IMAGE_DIGEST"
     assert_file_contains "$CASE/overlay.yaml" "secrets:"
     assert_file_contains "$CASE/overlay.yaml" "bindings:"
     assert_file_contains "$CASE/overlay.yaml" "github:"
@@ -733,13 +760,23 @@ case_signal() {
     make_repo "$HOME/work/repo"
     write_pin
     write_layers
-    start=$(date +%s)
     SBX_EXEC_SLEEP=5 run_signal "$HOME/work/repo"
-    sleep 1
+    # Wait for the sandbox and the traps instead of assuming the launcher
+    # reaches create within a fixed second: a loaded host would otherwise
+    # signal the launcher during its setup and test the wrong thing.
+    n=0
+    while [ "$n" -lt 100 ]; do
+        if grep -Fq 'env create' "$CASE/sbx.log" 2>/dev/null; then
+            break
+        fi
+        sleep 0.1
+        n=$((n + 1))
+    done
+    killed_at=$(date +%s)
     kill -TERM "$RUN_PID" 2>/dev/null || true
     wait "$RUN_PID"
     got=$?
-    elapsed=$(( $(date +%s) - start ))
+    elapsed=$(( $(date +%s) - killed_at ))
     if [ "$got" = "143" ]; then
         ok "signal exit 143"
     else
@@ -748,7 +785,7 @@ case_signal() {
     if [ "$elapsed" -lt 4 ]; then
         ok "cleanup happens on the signal, not the child's natural exit"
     else
-        not_ok "cleanup was deferred ($elapsed s for a 5 s exec)"
+        not_ok "cleanup was deferred ($elapsed s after the signal for a 5 s exec)"
     fi
     assert_sbx_contains "rm --force sbx-multica-sandbox-mir-334-"
     assert_err_contains "received signal"
@@ -796,6 +833,29 @@ case_gc() {
     run_in "$HOME" gc
     assert_status 0
     assert_sbx_not_contains "rm --force sbx-template-abcdefgh"
+
+    # An image probe is not a run, but it carries a live record for its own
+    # lifetime: a concurrent gc must leave it alone, and a crashed probe's
+    # stale record must still let gc sweep it.
+    new_case gc_probe_live
+    write_pin
+    mkdir -p "$HOME/.local/state/sbx/runs"
+    printf '{"name":"sbx-pi-probe-1a2b3c4d","pid":%s,"started_at":%s,"overlay":""}\n' \
+        "$$" "$(date +%s)" > "$HOME/.local/state/sbx/runs/1a2b3c4d.json"
+    printf 'sbx-pi-probe-1a2b3c4d\n' > "$CASE/sandboxes.list"
+    run_in "$HOME" gc
+    assert_status 0
+    assert_sbx_not_contains "rm --force sbx-pi-probe-1a2b3c4d"
+
+    new_case gc_probe_stale
+    write_pin
+    mkdir -p "$HOME/.local/state/sbx/runs"
+    printf '{"name":"sbx-pi-probe-1a2b3c4d","pid":999999,"started_at":0,"overlay":""}\n' \
+        > "$HOME/.local/state/sbx/runs/1a2b3c4d.json"
+    printf 'sbx-pi-probe-1a2b3c4d\n' > "$CASE/sandboxes.list"
+    run_in "$HOME" gc
+    assert_status 0
+    assert_sbx_contains "rm --force sbx-pi-probe-1a2b3c4d"
 }
 
 case_environment_failures() {
@@ -860,6 +920,201 @@ case_mounts() {
     assert_file_contains "$CASE/overlay.yaml" "$HOME/.local/state/sbx/agents/general"
 }
 
+# ---------------------------------------------------------------- image ----
+
+DIGEST_A=sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+DIGEST_B=sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+MODELS_TABLE="provider  model             context  max-out  thinking  images
+deepseek  deepseek-flash    1M       384K     yes       yes
+deepseek  deepseek-v4-pro   1M       384K     yes       no"
+
+write_image_pin() {
+    mkdir -p "$HOME/.local/state/sbx"
+    printf '{"image":"%s","digest":"%s","pi_version":"%s","models":["deepseek/deepseek-flash","deepseek/deepseek-v4-pro"],"built_at":"2026-11-30T00:00:00Z","platform":"linux/arm64","probe_provider":"deepseek","probe_api_key_env":"DEEPSEEK_API_KEY","probe_api_key":"image-probe"}\n' \
+        "$1" "$2" "${3:-1.6.0}" > "$HOME/.local/state/sbx/image.json"
+}
+
+case_image_check() {
+    new_case image_check
+    run_in "$HOME" image check
+    assert_status 0
+    assert_out_contains "image manifest ok"
+
+    mkdir -p "$CASE/bad-image"
+    sed 's#"base": *"[^"]*"#"base": "debian:bookworm-slim"#' \
+        "$HERE/../image/manifest.json" > "$CASE/bad-image/manifest.json"
+    SBX_IMAGE_DIR=$CASE/bad-image run_in "$HOME" image check
+    assert_status 1
+    assert_err_contains "not pinned by digest"
+
+    sed 's#"base": *"[^"]*"#"base": "debian:bookworm-slim@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"#' \
+        "$HERE/../image/manifest.json" > "$CASE/bad-image/manifest.json"
+    SBX_IMAGE_DIR=$CASE/bad-image run_in "$HOME" image check
+    assert_status 1
+    assert_err_contains "engine-enabled shell-docker"
+}
+
+case_image_build() {
+    new_case image_build
+    printf 'sbx-pi:1.6.0-3\n' > "$CASE/docker-images.list"
+    SBX_TEMPLATE_TAG=sbx-pi:1.6.0-4 \
+    SBX_TEMPLATE_DIGEST=$DIGEST_A \
+    SBX_PI_VERSION=1.6.0 \
+    SBX_PI_MODELS="$MODELS_TABLE" \
+        run_in "$HOME" image build
+    assert_status 0
+    assert_out_eq "$DIGEST_A"
+    assert_file_exists "$HOME/.local/state/sbx/image.json"
+    assert_file_contains "$HOME/.local/state/sbx/image.json" "$DIGEST_A"
+    assert_file_contains "$HOME/.local/state/sbx/image.json" '"pi_version": "1.6.0"'
+    assert_file_contains "$HOME/.local/state/sbx/image.json" '"deepseek/deepseek-flash"'
+    assert_file_contains "$HOME/.local/state/sbx/image.json" '"probe_api_key_env": "DEEPSEEK_API_KEY"'
+    assert_file_contains "$HOME/.local/state/sbx/image.json" '"platform": "linux/arm64"'
+    assert_mode "$HOME/.local/state/sbx/image.json" 600
+    assert_file_contains "$CASE/build-tag" "sbx-pi:1.6.0-4"
+    assert_file_contains "$CASE/docker.log" "buildx build --load --platform linux/arm64"
+    assert_file_contains "$CASE/docker.log" "--build-arg BASE_IMAGE=docker/sandbox-templates:shell-docker@sha256:b178ca62"
+    assert_file_contains "$CASE/docker.log" "--build-arg NODE_VERSION=22.22.1"
+    assert_file_contains "$CASE/docker.log" "--build-arg PI_VERSION=1.6.0"
+    assert_file_contains "$CASE/docker.log" "--tag sbx-pi:1.6.0-4"
+    assert_file_contains "$CASE/docker.log" "image save sbx-pi:1.6.0-4 -o"
+    if grep -Fq 'NODE_IMAGE' "$CASE/docker.log"; then
+        not_ok "the build still passes a separate Node image"
+    else
+        ok "the build takes Node from the template"
+    fi
+    build_line=$(grep -F 'buildx build' "$CASE/docker.log" | head -n 1)
+    image_dir=$(cd "$HERE/../image" && pwd -P)
+    case "$build_line" in
+        *" $image_dir") ok "the build context is $image_dir" ;;
+        *) not_ok "the build context is not $image_dir: $build_line" ;;
+    esac
+    assert_sbx_contains "template load"
+    assert_sbx_contains "env create --name sbx-pi-probe-"
+    assert_file_contains "$CASE/overlay.yaml" "template: \"$DIGEST_A\""
+    assert_file_contains "$CASE/overlay.yaml" "pullPolicy: never"
+    assert_file_contains "$CASE/overlay.yaml" "DEEPSEEK_API_KEY"
+    assert_exec_contains " -- pi --version"
+    assert_exec_contains " -- pi --list-models"
+    assert_sbx_contains "rm --force sbx-pi-probe-"
+    assert_file_absent "$HOME/.local/state/sbx/image-probe"
+    if [ -z "$(ls -A "$HOME/.local/state/sbx/runs" 2>/dev/null)" ]; then
+        ok "the probe removes its run record"
+    else
+        not_ok "the probe left a run record: $(ls -A "$HOME/.local/state/sbx/runs")"
+    fi
+}
+
+case_image_no_models() {
+    new_case image_no_models
+    SBX_PI_VERSION=1.6.0 \
+    SBX_PI_MODELS="No models available. Use /login to log into a provider via OAuth or API key." \
+        run_in "$HOME" image build
+    assert_status 1
+    assert_err_contains "listed no models"
+    assert_file_absent "$HOME/.local/state/sbx/image.json"
+}
+
+case_image_moved_tag() {
+    new_case image_moved_tag
+    write_image_pin sbx-pi:1.6.0-1 "$DIGEST_A"
+    printf 'sbx-pi:1.6.0-1\n' > "$CASE/docker-images.list"
+    SBX_TEMPLATE_TAG=sbx-pi:1.6.0-2 \
+    SBX_TEMPLATE_DIGEST=$DIGEST_B \
+    SBX_PI_VERSION=1.6.0 \
+    SBX_PI_MODELS="$MODELS_TABLE" \
+        run_in "$HOME" image build
+    assert_status 1
+    assert_err_contains "--force"
+    assert_file_contains "$HOME/.local/state/sbx/image.json" "$DIGEST_A"
+    assert_sbx_contains "template load"
+
+    SBX_TEMPLATE_TAG=sbx-pi:1.6.0-2 \
+    SBX_TEMPLATE_DIGEST=$DIGEST_B \
+    SBX_PI_VERSION=1.6.0 \
+    SBX_PI_MODELS="$MODELS_TABLE" \
+        run_in "$HOME" image build --force
+    assert_status 0
+    assert_out_eq "$DIGEST_B"
+    assert_file_contains "$HOME/.local/state/sbx/image.json" "$DIGEST_B"
+    assert_file_contains "$HOME/.config/sbx/rollback/image.json" "$DIGEST_A"
+}
+
+case_image_load() {
+    new_case image_load
+    mkdir -p "$CASE/tar"
+    printf '[{"Config":"config.json","RepoTags":["sbx-pi:1.6.0-9"],"Layers":[]}]\n' \
+        > "$CASE/tar/manifest.json"
+    tar -cf "$CASE/template.tar" -C "$CASE/tar" manifest.json
+    SBX_TEMPLATE_TAG=sbx-pi:1.6.0-9 \
+    SBX_TEMPLATE_DIGEST=$DIGEST_A \
+    SBX_PI_VERSION=1.6.0 \
+    SBX_PI_MODELS="$MODELS_TABLE" \
+        run_in "$HOME" image load "$CASE/template.tar"
+    assert_status 0
+    assert_out_eq "$DIGEST_A"
+    assert_file_contains "$HOME/.local/state/sbx/image.json" "$DIGEST_A"
+
+    # `sbx template load` stores the tar's RepoTags and takes no tag argument,
+    # so a tar without one cannot be pinned under a name the runtime never
+    # stored; the load is refused before it touches the runtime.
+    mkdir -p "$CASE/untagged"
+    printf '[{"Config":"config.json","RepoTags":[],"Layers":[]}]\n' \
+        > "$CASE/untagged/manifest.json"
+    tar -cf "$CASE/untagged.tar" -C "$CASE/untagged" manifest.json
+    SBX_PI_VERSION=1.6.0 \
+    SBX_PI_MODELS="$MODELS_TABLE" \
+        run_in "$HOME" image load "$CASE/untagged.tar"
+    assert_status 1
+    assert_err_contains "cannot read an image tag"
+    assert_sbx_not_contains "template load"
+
+    SBX_TEMPLATE_TAG=sbx-pi:1.6.0-9 \
+    SBX_TEMPLATE_DIGEST=$DIGEST_B \
+    SBX_PI_VERSION=1.6.0 \
+    SBX_PI_MODELS="$MODELS_TABLE" \
+        run_in "$HOME" image load "$CASE/template.tar"
+    assert_status 1
+    assert_err_contains "--force"
+    assert_sbx_not_contains "template load"
+    assert_file_contains "$HOME/.local/state/sbx/image.json" "$DIGEST_A"
+
+    SBX_TEMPLATE_TAG=sbx-pi:1.6.0-9 \
+    SBX_TEMPLATE_DIGEST=$DIGEST_B \
+    SBX_PI_VERSION=1.6.0 \
+    SBX_PI_MODELS="$MODELS_TABLE" \
+        run_in "$HOME" image load "$CASE/template.tar" --force
+    assert_status 0
+    assert_out_eq "$DIGEST_B"
+    assert_file_contains "$HOME/.local/state/sbx/image.json" "$DIGEST_B"
+    assert_file_contains "$HOME/.config/sbx/rollback/image.json" "$DIGEST_A"
+}
+
+case_image_verify() {
+    new_case image_verify
+    write_image_pin sbx-pi:1.6.0-1 "$DIGEST_A"
+    SBX_PI_VERSION=1.6.0 \
+    SBX_PI_MODELS="$MODELS_TABLE" \
+        run_in "$HOME" image verify
+    assert_status 0
+    assert_out_contains "image verify ok"
+    assert_sbx_contains "env create --name sbx-pi-probe-"
+    assert_sbx_contains "rm --force sbx-pi-probe-"
+
+    SBX_PI_VERSION=9.9.9 \
+    SBX_PI_MODELS="$MODELS_TABLE" \
+        run_in "$HOME" image verify
+    assert_status 1
+    assert_err_contains "pin records"
+
+    SBX_PI_VERSION=1.6.0 \
+    SBX_PI_MODELS="provider  model       context  max-out  thinking  images
+deepseek  other-model  1M       384K     yes       no" \
+        run_in "$HOME" image verify
+    assert_status 1
+    assert_err_contains "model list"
+}
+
 # ---------------------------------------------------------------- dispatch --
 
 case_probes
@@ -883,6 +1138,12 @@ case_gc
 case_environment_failures
 case_credentials
 case_mounts
+case_image_check
+case_image_build
+case_image_no_models
+case_image_moved_tag
+case_image_load
+case_image_verify
 
 printf '# %s passed, %s failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]

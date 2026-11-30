@@ -6,11 +6,14 @@
   decision: [adr/0003-docker-sandboxes-harness.md](adr/0003-docker-sandboxes-harness.md)
 - Launcher: `bin/sbx-run` — the overlay merge, the mount set, the preflight, the
   probes and the orphan sweep. It is the runtime profile's command.
-- Image: `image/` — the one locally built image, loaded with `sbx template load`
-  and pinned by digest.
+- Image: [image/README.md](../image/README.md) — the one locally built image
+  and `image/manifest.json`, its only version source. `sbx-run image build`
+  builds, `sbx template load`s and pins it by digest; `image check` validates the
+  manifest and `image verify` re-runs Pi from the pin.
 - Bootstrap: `sbx-run bootstrap` — the host setup and the credential groups.
 - Tests: [tests/run.sh](../tests/run.sh) — the launcher's external behaviour
-  against a fake `sbx` and a fake `multica`; no Docker and no microVM.
+  against a fake `sbx`, `multica` and `docker`; [tests/image.sh](../tests/image.sh)
+  — the manifest and Dockerfile checks; no Docker and no microVM.
 - Previous records: [adr/0001](adr/0001-per-epic-sandbox.md) and
   [specs/0001](specs/0001-per-epic-sandbox.md) are superseded by 0003. ADR 0002
   and spec 0002 live on the never-released `spec/mir-270` integration branch and

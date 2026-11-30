@@ -14,6 +14,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: shellcheck
-        run: shellcheck bin/sbx-run tests/run.sh tests/fake-sbx tests/fake-multica
+        run: shellcheck bin/sbx-run tests/run.sh tests/image.sh tests/fake-sbx tests/fake-multica tests/fake-docker image/entrypoint.sh
       - name: tests/run.sh
         run: tests/run.sh
+      - name: tests/image.sh
+        run: tests/image.sh

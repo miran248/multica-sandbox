@@ -6,13 +6,17 @@
 # failure without a microVM:
 #
 #   SBX_LOG, SBX_EXEC_LOG, SBX_RM_LOG, SBX_PRUNE_LOG   invocation logs
-#   SBX_LIST          names printed by `sbx ls -q`
-#   SBX_LS_ERROR      if set, `sbx ls -q` fails with this stderr
+#   SBX_LIST          names printed by `sbx ls`
+#   SBX_LS_ERROR      if set, `sbx ls` fails with this stderr
 #   SBX_CREATE_FAIL   if 1, `sbx env create` fails
 #   SBX_PREFLIGHT_STATUS / SBX_EXEC_STATUS   preflight / Pi exit status
 #   SBX_EXEC_SLEEP    seconds the Pi exec blocks
 #   SBX_CAPTURE       path to copy the last overlay given to create
 #   SBX_CAPTURE_MODE  path to write that overlay's mode
+#   SBX_TEMPLATE_LIST     tag/digest pairs the template store records
+#   SBX_TEMPLATE_TAG      tag `sbx template load` stores
+#   SBX_TEMPLATE_DIGEST   digest `sbx template load` stores
+#   SBX_PI_VERSION / SBX_PI_MODELS   answers to `pi --version` / `--list-models`
 
 set -u
 
@@ -92,12 +96,60 @@ case "$verb" in
                     *".multica/preflight"*)
                         exit "${SBX_PREFLIGHT_STATUS:-0}"
                         ;;
+                    *" -- pi --version"*)
+                        printf '%s\n' "${SBX_PI_VERSION:-1.6.0}"
+                        exit 0
+                        ;;
+                    *" -- pi --list-models"*)
+                        if [ -n "${SBX_PI_MODELS:-}" ]; then
+                            printf '%s\n' "$SBX_PI_MODELS"
+                        else
+                            printf '%s\n' \
+                                "provider  model             context  max-out  thinking  images" \
+                                "deepseek  deepseek-flash    1M       384K     yes       yes" \
+                                "deepseek  deepseek-v4-pro   1M       384K     yes       no"
+                        fi
+                        exit 0
+                        ;;
                 esac
                 if [ "${SBX_EXEC_SLEEP:-0}" != "0" ]; then
                     sleep "$SBX_EXEC_SLEEP"
                 fi
                 cat
                 exit "${SBX_EXEC_STATUS:-0}"
+                ;;
+        esac
+        ;;
+    template)
+        sub=${1:-}
+        shift || true
+        case "$sub" in
+            load)
+                tag=${SBX_TEMPLATE_TAG:-sbx-pi:1.6.0-1}
+                digest=${SBX_TEMPLATE_DIGEST:-sha256:1111111111111111111111111111111111111111111111111111111111111111}
+                if [ -n "${SBX_TEMPLATE_LIST:-}" ]; then
+                    if [ -f "$SBX_TEMPLATE_LIST" ]; then
+                        awk -v tag="$tag" '$1 != tag' "$SBX_TEMPLATE_LIST" > "$SBX_TEMPLATE_LIST.tmp"
+                        mv "$SBX_TEMPLATE_LIST.tmp" "$SBX_TEMPLATE_LIST"
+                    fi
+                    printf '%s %s\n' "$tag" "$digest" >> "$SBX_TEMPLATE_LIST"
+                fi
+                printf 'Template ready (%s).\n' "${digest#sha256:}"
+                ;;
+            ls)
+                printf '['
+                sep=
+                if [ -f "${SBX_TEMPLATE_LIST:-/dev/null}" ]; then
+                    while read -r tag digest; do
+                        [ -n "$tag" ] || continue
+                        repo=${tag%:*}
+                        tagpart=${tag##*:}
+                        printf '%s{"repository":"docker.io/library/%s","tag":"%s","digest":"%s","id":"%s"}' \
+                            "$sep" "$repo" "$tagpart" "$digest" "$digest"
+                        sep=,
+                    done < "$SBX_TEMPLATE_LIST"
+                fi
+                printf ']\n'
                 ;;
         esac
         ;;
