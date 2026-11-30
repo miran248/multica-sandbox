@@ -1,0 +1,105 @@
+#!/bin/sh
+# shellcheck disable=SC2016  # the patterns below contain Dockerfile shell text
+# tests/image.sh — the image source's static checks.
+#
+# These run without Docker, without sbx and without a sandbox: they validate the
+# manifest through the launcher, and assert that the Dockerfile still declares
+# every tool the ticket names and still asserts each version at build time. The
+# real build, load and in-sandbox checks run on the delivery ticket and the
+# release; see spec 0003.
+
+set -u
+
+HERE=$(cd "$(dirname "$0")" && pwd -P) || exit 1
+REPO=$(cd "$HERE/.." && pwd -P) || exit 1
+LAUNCHER=${SBX_RUN_LAUNCHER:-$REPO/bin/sbx-run}
+MANIFEST=$REPO/image/manifest.json
+DOCKERFILE=$REPO/image/Dockerfile
+ENTRYPOINT=$REPO/image/entrypoint.sh
+
+PASS=0
+FAIL=0
+
+ok() {
+    PASS=$((PASS + 1))
+    printf 'ok - %s\n' "$1"
+}
+
+not_ok() {
+    FAIL=$((FAIL + 1))
+    printf 'not ok - %s\n' "$1"
+}
+
+check() {
+    label=$1
+    shift
+    if "$@"; then
+        ok "$label"
+    else
+        not_ok "$label"
+    fi
+}
+
+contains() {
+    grep -Fq -e "$1" "$2"
+}
+
+# The manifest refuses an unpinned reference before the build starts.
+if "$LAUNCHER" image check > /dev/null 2>&1; then
+    ok "image check accepts the manifest"
+else
+    not_ok "image check rejects the manifest"
+fi
+
+check "the manifest is JSON with a schema" contains '"schema": 1' "$MANIFEST"
+check "the base is the pinned Debian slim image" contains '"base": "debian:bookworm-slim@sha256:' "$MANIFEST"
+check "Pi is pinned by version" contains '"pi_version":' "$MANIFEST"
+check "the in-image CLI is pinned by version" contains '"multica_version":' "$MANIFEST"
+
+# Every version the ticket names has a build arg in the Dockerfile, and every
+# tool is installed by the build rather than at run time.
+for tool in \
+    'ARG PI_VERSION' \
+    'ARG MULTICA_VERSION' \
+    'ARG TERRAFORM_VERSION' \
+    'ARG WRANGLER_VERSION' \
+    'ARG HCLOUD_VERSION' \
+    'ARG SCW_VERSION' \
+    'ARG KUBECTL_VERSION' \
+    'ARG DOCKER_VERSION' \
+    'ARG COMPOSE_VERSION' \
+    'PACKAGE_SUDO' \
+    'PACKAGE_JQ' \
+    'PACKAGE_RIPGREP' \
+    'ARG PNPM_VERSION' \
+    'ARG NODE_VERSION' \
+    'ARG RUST_VERSION' \
+    'ARG GO_VERSION' \
+    'ARG PYTHON_VERSION' \
+    '/usr/local/bin/multica' \
+    '/usr/local/bin/pi' \
+    '/opt/sbx/pi-packages' \
+    '/opt/sbx/agent/baseline'; do
+    check "Dockerfile carries $tool" contains "$tool" "$DOCKERFILE"
+done
+
+check "the build asserts Pi's version" contains 'test "$(pi --version)" = "$PI_VERSION"' "$DOCKERFILE"
+check "the build asserts terraform" contains 'terraform version | grep -F "Terraform v$TERRAFORM_VERSION"' "$DOCKERFILE"
+check "the build asserts Docker Compose" contains 'docker compose version | grep -F "$COMPOSE_VERSION"' "$DOCKERFILE"
+check "the image creates the agent user with sudo" contains 'agent ALL=(ALL) NOPASSWD:ALL' "$DOCKERFILE"
+check "Pi's assets are read-only" contains 'chmod -R a-w /opt/sbx/pi /opt/sbx/pi-packages' "$DOCKERFILE"
+
+# The entrypoint is what `sbx env exec -- pi` runs: it must seed the mounted
+# agent dir and start the daemon forwarder before exec'ing the real Pi.
+check "the entrypoint seeds the agent dir" contains 'SBX_AGENT_DIR' "$ENTRYPOINT"
+check "the entrypoint points ~/.pi at the agent dir" contains 'ln -sfn "$SBX_AGENT_DIR"' "$ENTRYPOINT"
+check "the entrypoint forwards the daemon port" contains 'socat' "$ENTRYPOINT"
+check "the entrypoint execs the real Pi" contains 'exec "$PI_BIN" "$@"' "$ENTRYPOINT"
+
+check "the baseline settings load the pinned package" contains '/opt/sbx/pi-packages/node_modules/pi-subagents' "$REPO/image/agent/baseline/agent/settings.json"
+for role in general planner implementer reviewer release; do
+    check "the $role role overlay exists" test -f "$REPO/image/agent/roles/$role/agent/APPEND_SYSTEM.md"
+done
+
+printf '# %s passed, %s failed\n' "$PASS" "$FAIL"
+[ "$FAIL" -eq 0 ]

@@ -14,9 +14,10 @@ decision and the rejected alternatives are
 ## Status
 
 Spec 0003 is approved on `spec/mir-332`. Delivery stage 2 lands `bin/sbx-run`
-and removes the `msbx` engine; stage 3 builds and pins the image, stage 4
-bootstraps the host and the credential layout, and the final-stage release cuts
-over to the Pi profile and merges `spec/mir-332` into `main`.
+and removes the `msbx` engine; stage 3 lands the pinned image (`image/` and
+`sbx-run image`), stage 4 bootstraps the host and the credential layout, and the
+final-stage release cuts over to the Pi profile and merges `spec/mir-332` into
+`main`.
 
 ## A run
 
@@ -105,12 +106,16 @@ launcher never does.
 
 One locally built image for every repository: Pi, the in-image `multica` CLI,
 git/gh, terraform, wrangler, hcloud, scw, kubectl, Docker CLI and Compose,
-`sudo`, jq, ripgrep and the language toolchains. `sbx-run image build` builds
-it, saves it, loads it with `sbx template load`, resolves the digest and records
-`pi --version` and `pi --list-models` in
+`sudo`, jq, ripgrep and the language toolchains. Its source, versions and
+checksums are in `image/`; `image/manifest.json` is the only version source.
+
+`sbx-run image build` builds it, saves it, loads it with `sbx template load`,
+resolves the digest and records `pi --version` and `pi --list-models` in
 `$XDG_STATE_HOME/sbx/image.json`. Every run names the digest with
-`pullPolicy: never`; a moved tag is refused. There is no registry and no
-per-repository image.
+`pullPolicy: never`; a moved tag is refused. `image check` validates the
+manifest without Docker, and `image verify` re-runs Pi in a throwaway sandbox
+from the pin and compares the version and model list. There is no registry and
+no per-repository image.
 
 ## Preflight
 
@@ -131,7 +136,9 @@ build/load instruction. Any other argv is a task run.
 ```sh
 sbx-run [harness args...]          # create, preflight, exec Pi, remove
 sbx-run --version | --probe | --list-models
-sbx-run image build|load|pin|show  # build, load, pin, print the image pin
+sbx-run image build [--force] [--platform OS/ARCH]
+sbx-run image load TAR [--tag TAG] [--force]
+sbx-run image check | verify | show | pin
 sbx-run bootstrap [--check]        # host setup and the credential groups
 sbx-run gc [--dry-run]             # sweep orphaned sandboxes
 ```
