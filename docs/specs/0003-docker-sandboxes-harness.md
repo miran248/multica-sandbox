@@ -364,7 +364,13 @@ launcher never does.
 
 One locally built image for every repository, pinned by digest.
 
-- **Contents.** A pinned Debian slim base; Pi at a pinned version and its
+- **Base.** The pinned `docker/sandbox-templates:shell-docker` template:
+  Ubuntu with the non-root `agent` user and passwordless `sudo`, the
+  in-sandbox Docker Engine (`dockerd`, containerd, runc), Docker CLI and
+  Compose, and the common toolchains. The engine exists only in the
+  engine-enabled `-docker` template variants; a plain Debian base has no
+  daemon and cannot run the project's Compose services.
+- **Contents.** Pi at a pinned version and its
   pinned packages (including `pi-subagents`); the in-image `multica` CLI at the
   workspace version; git, gh, jq, ripgrep, socat, ca-certificates; terraform,
   wrangler, hcloud, scw, kubectl; Docker CLI and Compose; `sudo`; the

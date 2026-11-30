@@ -104,7 +104,10 @@ case "$verb" in
                         if [ -n "${SBX_PI_MODELS:-}" ]; then
                             printf '%s\n' "$SBX_PI_MODELS"
                         else
-                            printf '%s\n' "deepseek/deepseek-v4-flash" "deepseek/deepseek-v4"
+                            printf '%s\n' \
+                                "provider  model             context  max-out  thinking  images" \
+                                "deepseek  deepseek-flash    1M       384K     yes       yes" \
+                                "deepseek  deepseek-v4-pro   1M       384K     yes       no"
                         fi
                         exit 0
                         ;;
@@ -139,7 +142,10 @@ case "$verb" in
                 if [ -f "${SBX_TEMPLATE_LIST:-/dev/null}" ]; then
                     while read -r tag digest; do
                         [ -n "$tag" ] || continue
-                        printf '%s{"name":"%s","digest":"%s","id":"%s"}' "$sep" "$tag" "$digest" "$digest"
+                        repo=${tag%:*}
+                        tagpart=${tag##*:}
+                        printf '%s{"repository":"docker.io/library/%s","tag":"%s","digest":"%s","id":"%s"}' \
+                            "$sep" "$repo" "$tagpart" "$digest" "$digest"
                         sep=,
                     done < "$SBX_TEMPLATE_LIST"
                 fi

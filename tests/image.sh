@@ -52,9 +52,11 @@ else
 fi
 
 check "the manifest is JSON with a schema" contains '"schema": 1' "$MANIFEST"
-check "the base is the pinned Debian slim image" contains '"base": "debian:bookworm-slim@sha256:' "$MANIFEST"
+check "the base is the engine-enabled pinned template" contains '"base": "docker/sandbox-templates:shell-docker@sha256:' "$MANIFEST"
 check "Pi is pinned by version" contains '"pi_version":' "$MANIFEST"
 check "the in-image CLI is pinned by version" contains '"multica_version":' "$MANIFEST"
+check "the probe records a provider key" contains '"probe_api_key_env":' "$MANIFEST"
+check "the probe key is a placeholder" contains '"probe_api_key": "image-probe"' "$MANIFEST"
 
 # Every version the ticket names has a build arg in the Dockerfile, and every
 # tool is installed by the build rather than at run time.
@@ -68,9 +70,11 @@ for tool in \
     'ARG KUBECTL_VERSION' \
     'ARG DOCKER_VERSION' \
     'ARG COMPOSE_VERSION' \
-    'PACKAGE_SUDO' \
-    'PACKAGE_JQ' \
-    'PACKAGE_RIPGREP' \
+    'ARG SUDO_VERSION' \
+    'ARG GIT_VERSION' \
+    'ARG GH_VERSION' \
+    'ARG JQ_VERSION' \
+    'ARG RIPGREP_VERSION' \
     'ARG PNPM_VERSION' \
     'ARG NODE_VERSION' \
     'ARG RUST_VERSION' \
@@ -86,7 +90,12 @@ done
 check "the build asserts Pi's version" contains 'test "$(pi --version)" = "$PI_VERSION"' "$DOCKERFILE"
 check "the build asserts terraform" contains 'terraform version | grep -F "Terraform v$TERRAFORM_VERSION"' "$DOCKERFILE"
 check "the build asserts Docker Compose" contains 'docker compose version | grep -F "$COMPOSE_VERSION"' "$DOCKERFILE"
-check "the image creates the agent user with sudo" contains 'agent ALL=(ALL) NOPASSWD:ALL' "$DOCKERFILE"
+check "the build asserts the in-sandbox engine" contains 'dockerd --version | grep -F "$DOCKER_VERSION"' "$DOCKERFILE"
+check "the build asserts the agent user and sudo" contains 'sudo -n true' "$DOCKERFILE"
+check "the image keeps the agent user" contains 'USER agent' "$DOCKERFILE"
+check "the agent home is writable by the agent" contains 'chown -R agent:agent /home/agent' "$DOCKERFILE"
+check "the build runs the tools as the agent" contains 'wrangler --version >/dev/null' "$DOCKERFILE"
+check "the image wraps the entrypoint in tini" contains '/usr/bin/tini' "$DOCKERFILE"
 check "Pi's assets are read-only" contains 'chmod -R a-w /opt/sbx/pi /opt/sbx/pi-packages' "$DOCKERFILE"
 
 # The entrypoint is what `sbx env exec -- pi` runs: it must seed the mounted
@@ -95,6 +104,12 @@ check "the entrypoint seeds the agent dir" contains 'SBX_AGENT_DIR' "$ENTRYPOINT
 check "the entrypoint points ~/.pi at the agent dir" contains 'ln -sfn "$SBX_AGENT_DIR"' "$ENTRYPOINT"
 check "the entrypoint forwards the daemon port" contains 'socat' "$ENTRYPOINT"
 check "the entrypoint execs the real Pi" contains 'exec "$PI_BIN" "$@"' "$ENTRYPOINT"
+
+# The run names the digest alone, and a load of the pinned tag is refused
+# before it can retag the runtime.
+check "the run overlay names the digest alone" contains 'TEMPLATE=$PIN_DIGEST' "$LAUNCHER"
+check "the digest lookup reads repository and tag" contains 'template_lookup' "$LAUNCHER"
+check "the image load refuses the pinned tag before loading" contains 'it retags' "$LAUNCHER"
 
 check "the baseline settings load the pinned package" contains '/opt/sbx/pi-packages/node_modules/pi-subagents' "$REPO/image/agent/baseline/agent/settings.json"
 for role in general planner implementer reviewer release; do

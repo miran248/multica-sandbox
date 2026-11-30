@@ -41,6 +41,7 @@ usage: sbx-run [harness args...]
        sbx-run gc [--dry-run]
        sbx-run image build [--force] [--platform OS/ARCH]
        sbx-run image load TAR [--tag TAG] [--force]
+              [--probe-api-key-env VAR --probe-api-key KEY --probe-provider NAME]
        sbx-run image check | verify | show | pin
        sbx-run bootstrap [--check]   (credential-layout stage)
 
@@ -141,13 +142,14 @@ random8() {
 read_pin() {
     PIN_FILE=$(state_root)/image.json
     [ -f "$PIN_FILE" ] || die "no image pin at $PIN_FILE; the image stage builds, loads and pins it with \`$NAME image build\`"
-    PIN_IMAGE=$(json_string "$PIN_FILE" image)
     PIN_DIGEST=$(json_string "$PIN_FILE" digest)
     [ -n "$PIN_DIGEST" ] || die "the image pin $PIN_FILE has no digest; rebuild it with \`$NAME image build\`"
     PIN_PI=$(json_string "$PIN_FILE" pi_version)
     [ -n "$PIN_PI" ] || PIN_PI=$(json_string "$PIN_FILE" pi)
     [ -n "$PIN_PI" ] || die "the image pin $PIN_FILE has no pi_version; rebuild it with \`$NAME image build\`"
     PIN_MODELS=$(json_models "$PIN_FILE" models)
+    PIN_PROBE_KEY_ENV=$(json_string "$PIN_FILE" probe_api_key_env)
+    PIN_PROBE_KEY=$(json_string "$PIN_FILE" probe_api_key)
 }
 
 require_sbx() {
@@ -596,11 +598,9 @@ write_overlay() {
         bindings_block=$(extract_block "$REPO_LAYER" bindings)
     fi
 
-    if [ -n "$PIN_IMAGE" ]; then
-        TEMPLATE=$PIN_IMAGE@$PIN_DIGEST
-    else
-        TEMPLATE=$PIN_DIGEST
-    fi
+    # A run names the digest alone, never a tag: a moved tag cannot change, or
+    # orphan, a run that already names the pinned digest.
+    TEMPLATE=$PIN_DIGEST
 
     old_umask=$(umask)
     umask 077
@@ -924,18 +924,16 @@ validate_manifest() {
     file=$1
     [ -f "$file" ] || die "no image manifest at $file"
     [ "$(json_number "$file" schema)" = "1" ] || die "$file: schema must be 1"
-    for key in base base_debian node_image node_version rust_image rust_version \
-        go_image go_version pnpm_version python_version pi_version \
+    for key in base base_os node_version go_version python_version pnpm_version \
+        git_version gh_version jq_version ripgrep_version sudo_version \
+        docker_version compose_version rust_image rust_version pi_version \
         pi_subagents_version pi_subagents_url pi_subagents_sha256 \
         multica_version terraform_version wrangler_version hcloud_version \
-        scw_version kubectl_version docker_version compose_version \
-        package_ca_certificates package_git package_gh package_jq \
-        package_ripgrep package_procps package_socat package_build_essential \
-        package_python3 package_libstdcxx6 package_curl package_sudo \
-        package_unzip; do
+        scw_version kubectl_version probe_provider probe_api_key_env \
+        probe_api_key; do
         [ -n "$(json_string "$file" "$key")" ] || die "$file: $key is missing"
     done
-    for key in base node_image rust_image go_image; do
+    for key in base rust_image; do
         value=$(json_string "$file" "$key")
         case "$value" in
             *@sha256:*) digest=${value##*@} ;;
@@ -949,7 +947,14 @@ validate_manifest() {
     esac
     sha256_ok "$(json_string "$file" pi_subagents_sha256)" \
         || die "$file: pi_subagents_sha256 is not a sha256 checksum"
-    for tool in pi multica terraform hcloud scw kubectl docker compose; do
+    printf '%s' "$(json_string "$file" probe_api_key_env)" \
+        | grep -Eq '^[A-Z][A-Z0-9_]*$' \
+        || die "$file: probe_api_key_env is not an environment variable name"
+    case "$(json_string "$file" base)" in
+        docker/sandbox-templates:shell-docker@sha256:*) ;;
+        *) die "$file: base is not the engine-enabled shell-docker template; a Debian base has no in-sandbox Docker Engine" ;;
+    esac
+    for tool in pi multica terraform hcloud scw kubectl; do
         for arch in amd64 arm64; do
             url=$(json_string "$file" "${tool}_url_${arch}")
             sha=$(json_string "$file" "${tool}_sha256_${arch}")
@@ -1027,20 +1032,65 @@ next_image_tag() {
     printf '%s%s' "$prefix" $((highest + 1))
 }
 
+# template_lookup prints the digest of the runtime template whose repository
+# ends in <repo> and whose tag is <tag>. `sbx template ls --json` reports
+# `repository` and `tag` as separate fields, not one `name` field.
+template_lookup() {
+    tl_file=$1
+    tl_repo=$2
+    tl_tag=$3
+    tr -d '\n' < "$tl_file" \
+        | sed -e 's/},[[:space:]]*{/}\
+{/g' \
+        | sed -e 's/[[:space:]]*:[[:space:]]*/:/g' \
+        | awk -v repo="$tl_repo" -v tag="$tl_tag" '
+            {
+                if (index($0, "\"tag\":\"" tag "\"") == 0) next
+                if (match($0, /"repository":"[^"]*"/) == 0) next
+                r = substr($0, RSTART, RLENGTH)
+                sub(/^"repository":"/, "", r)
+                sub(/"$/, "", r)
+                if (r != repo && substr(r, length(r) - length(repo)) != "/" repo) next
+                if (match($0, /"digest":"sha256:[0-9a-f]+"/)) {
+                    d = substr($0, RSTART, RLENGTH)
+                    sub(/^"digest":"/, "", d)
+                    sub(/"$/, "", d)
+                    print d
+                    exit
+                }
+                if (match($0, /"id":"sha256:[0-9a-f]+"/)) {
+                    d = substr($0, RSTART, RLENGTH)
+                    sub(/^"id":"/, "", d)
+                    sub(/"$/, "", d)
+                    print d
+                    exit
+                }
+            }
+        '
+}
+
 # resolve_digest reads the digest the sandbox runtime stored for the loaded
 # tag, then the loader's own output, then the local Docker image's repo digest.
+# The runtime's own view is authoritative; the Docker fallback is for a fake
+# loader or a host whose runtime has no entry.
 resolve_digest() {
     rtag=$1
     rload=$2
     rdigest=
+    rrepo=${rtag%:*}
+    rtagpart=${rtag##*:}
     if rtmp=$(make_temp); then
         if sbx template ls --all --digests --json >"$rtmp" 2>/dev/null; then
-            rdigest=$(tr -d '\n' < "$rtmp" \
-                | sed -e 's/},[[:space:]]*{/}\
+            rdigest=$(template_lookup "$rtmp" "$rrepo" "$rtagpart")
+            if [ -z "$rdigest" ]; then
+                # An older listing may still carry one `name: "repo:tag"`.
+                rdigest=$(tr -d '\n' < "$rtmp" \
+                    | sed -e 's/},[[:space:]]*{/}\
 {/g' \
-                | grep -F "\"$rtag\"" \
-                | sed -n 's/.*\(sha256:[0-9a-f]\{64\}\).*/\1/p' \
-                | head -n 1)
+                    | grep -F "\"$rtag\"" \
+                    | sed -n 's/.*\(sha256:[0-9a-f]\{64\}\).*/\1/p' \
+                    | head -n 1)
+            fi
         fi
         rm -f "$rtmp"
     fi
@@ -1062,11 +1112,16 @@ resolve_digest() {
 }
 
 # probe_pi creates a throwaway sandbox from the template, records Pi's version
-# and model list in PROBE_VERSION / PROBE_MODELS, and removes the sandbox.
+# and its model IDs in PROBE_VERSION / PROBE_MODELS, and removes the sandbox.
+# The model list needs a provider credential; the probe supplies the manifest's
+# placeholder key so the list is the image's catalog, never a real secret.
 probe_pi() {
     ptemplate=$1
     pname=$2
     pdir=$3
+    pkey_env=$4
+    pkey=$5
+    PROBE_ERROR=
     mkdir -p "$pdir/work"
     chmod 700 "$pdir" "$pdir/work"
     poverlay=$pdir/sbxenv.yaml
@@ -1083,25 +1138,42 @@ probe_pi() {
         printf '  skills: off\n'
         printf 'env:\n'
         printf '  MULTICA_CLI_PATH: %s\n' "$(yaml_quote "$IN_IMAGE_CLI")"
+        if [ -n "$pkey_env" ]; then
+            printf '  %s: %s\n' "$pkey_env" "$(yaml_quote "$pkey")"
+        fi
         printf 'ports: []\n'
     } > "$poverlay"
     chmod 600 "$poverlay"
     umask "$old_umask"
 
     if ! sbx env create --name "$pname" --force "$poverlay"; then
+        PROBE_ERROR="the probe sandbox $pname could not be created"
         return 1
     fi
     if ! PROBE_VERSION=$(sbx env exec --name "$pname" "$poverlay" -- pi --version); then
         sbx rm --force "$pname" >/dev/null 2>&1 || true
+        PROBE_ERROR="pi --version failed in the probe sandbox $pname"
         return 1
     fi
-    if ! PROBE_MODELS=$(sbx env exec --name "$pname" "$poverlay" -- pi --list-models); then
+    if ! raw_models=$(sbx env exec --name "$pname" "$poverlay" -- pi --list-models); then
         sbx rm --force "$pname" >/dev/null 2>&1 || true
+        PROBE_ERROR="pi --list-models failed in the probe sandbox $pname"
         return 1
     fi
     sbx rm --force "$pname" >/dev/null 2>&1 || note "could not remove probe sandbox $pname"
     PROBE_VERSION=$(printf '%s\n' "$PROBE_VERSION" | sed '/^$/d' | head -n 1)
-    [ -n "$PROBE_VERSION" ] || return 1
+    [ -n "$PROBE_VERSION" ] || {
+        PROBE_ERROR="pi --version printed nothing in the probe sandbox"
+        return 1
+    }
+    PROBE_MODELS=$(printf '%s\n' "$raw_models" | awk '
+        $1 == "provider" { header = 1; next }
+        header && NF >= 2 { print $1 "/" $2 }
+    ')
+    [ -n "$PROBE_MODELS" ] || {
+        PROBE_ERROR="pi --list-models listed no models; the probe needs a configured provider. Check probe_provider/probe_api_key_env in image/manifest.json, or supply a real model config"
+        return 1
+    }
     return 0
 }
 
@@ -1112,6 +1184,9 @@ write_image_pin() {
     models=$4
     built_at=$5
     platform=$6
+    probe_key_env=$7
+    probe_key=$8
+    probe_provider=$9
     file=$(state_root)/image.json
     mkdir -p "$(state_root)"
     chmod 700 "$(state_root)"
@@ -1135,7 +1210,10 @@ write_image_pin() {
         done
         printf '],\n'
         printf '  "built_at": "%s",\n' "$(json_escape "$built_at")"
-        printf '  "platform": "%s"\n' "$(json_escape "$platform")"
+        printf '  "platform": "%s",\n' "$(json_escape "$platform")"
+        printf '  "probe_provider": "%s",\n' "$(json_escape "$probe_provider")"
+        printf '  "probe_api_key_env": "%s",\n' "$(json_escape "$probe_key_env")"
+        printf '  "probe_api_key": "%s"\n' "$(json_escape "$probe_key")"
         printf '}\n'
     } > "$file"
     chmod 600 "$file"
@@ -1202,6 +1280,9 @@ image_build() {
     arch=$(image_arch "$platform")
     [ -n "$arch" ] || die "the platform $platform is not one of linux/amd64 or linux/arm64"
     pi_version=$(json_string "$manifest" pi_version)
+    probe_key_env=$(json_string "$manifest" probe_api_key_env)
+    probe_key=$(json_string "$manifest" probe_api_key)
+    probe_provider=$(json_string "$manifest" probe_provider)
     tag=$(next_image_tag "$pi_version")
     built_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
     buildx_dir=$(state_root)/buildx
@@ -1223,20 +1304,20 @@ image_build() {
     set -- buildx build --load --platform "$platform" --file "$dir/Dockerfile" --tag "$tag"
     set -- "$@" --build-arg "BUILT_AT=$built_at" \
         --build-arg "BASE_IMAGE=$(json_string "$manifest" base)" \
-        --build-arg "BASE_DEBIAN=$(json_string "$manifest" base_debian)" \
-        --build-arg "NODE_IMAGE=$(json_string "$manifest" node_image)" \
-        --build-arg "NODE_VERSION=$(json_string "$manifest" node_version)" \
+        --build-arg "BASE_OS=$(json_string "$manifest" base_os)" \
         --build-arg "RUST_IMAGE=$(json_string "$manifest" rust_image)" \
         --build-arg "RUST_VERSION=$(json_string "$manifest" rust_version)" \
-        --build-arg "GO_IMAGE=$(json_string "$manifest" go_image)" \
+        --build-arg "NODE_VERSION=$(json_string "$manifest" node_version)" \
         --build-arg "GO_VERSION=$(json_string "$manifest" go_version)" \
         --build-arg "PNPM_VERSION=$(json_string "$manifest" pnpm_version)" \
-        --build-arg "PYTHON_VERSION=$(json_string "$manifest" python_version)"
-    for key in ca_certificates git gh jq ripgrep procps socat build_essential \
-        python3 libstdcxx6 curl sudo unzip; do
-        arg=$(printf '%s' "$key" | tr '[:lower:]' '[:upper:]')
-        set -- "$@" --build-arg "PACKAGE_${arg}=$(json_string "$manifest" "package_${key}")"
-    done
+        --build-arg "PYTHON_VERSION=$(json_string "$manifest" python_version)" \
+        --build-arg "GIT_VERSION=$(json_string "$manifest" git_version)" \
+        --build-arg "GH_VERSION=$(json_string "$manifest" gh_version)" \
+        --build-arg "JQ_VERSION=$(json_string "$manifest" jq_version)" \
+        --build-arg "RIPGREP_VERSION=$(json_string "$manifest" ripgrep_version)" \
+        --build-arg "SUDO_VERSION=$(json_string "$manifest" sudo_version)" \
+        --build-arg "DOCKER_VERSION=$(json_string "$manifest" docker_version)" \
+        --build-arg "COMPOSE_VERSION=$(json_string "$manifest" compose_version)"
     set -- "$@" --build-arg "PI_VERSION=$pi_version" \
         --build-arg "PI_SUBAGENTS_VERSION=$(json_string "$manifest" pi_subagents_version)" \
         --build-arg "PI_SUBAGENTS_URL=$(json_string "$manifest" pi_subagents_url)" \
@@ -1246,10 +1327,8 @@ image_build() {
         --build-arg "WRANGLER_VERSION=$(json_string "$manifest" wrangler_version)" \
         --build-arg "HCLOUD_VERSION=$(json_string "$manifest" hcloud_version)" \
         --build-arg "SCW_VERSION=$(json_string "$manifest" scw_version)" \
-        --build-arg "KUBECTL_VERSION=$(json_string "$manifest" kubectl_version)" \
-        --build-arg "DOCKER_VERSION=$(json_string "$manifest" docker_version)" \
-        --build-arg "COMPOSE_VERSION=$(json_string "$manifest" compose_version)"
-    for tool in pi multica terraform hcloud scw kubectl docker compose; do
+        --build-arg "KUBECTL_VERSION=$(json_string "$manifest" kubectl_version)"
+    for tool in pi multica terraform hcloud scw kubectl; do
         uarg=$(printf '%s' "$tool" | tr '[:lower:]' '[:upper:]')
         for a in amd64 arm64; do
             aarg=$(printf '%s' "$a" | tr '[:lower:]' '[:upper:]')
@@ -1271,27 +1350,45 @@ image_build() {
         || die "cannot resolve the digest of $tag after sbx template load; the image is loaded but not pinned"
     refuse_moved_pin "$digest" "$force"
 
-    if ! probe_pi "$tag@$digest" "$probe_name" "$probe_dir"; then
-        die "the loaded image $tag@$digest did not run pi --version and pi --list-models; the image is not pinned"
+    if ! probe_pi "$digest" "$probe_name" "$probe_dir" "$probe_key_env" "$probe_key"; then
+        die "the loaded image $digest was not pinned: $PROBE_ERROR"
     fi
     if [ "$PROBE_VERSION" != "$pi_version" ]; then
         die "the image runs pi $PROBE_VERSION but the manifest pins $pi_version; fix image/manifest.json"
     fi
-    [ -n "$PROBE_MODELS" ] || die "pi --list-models printed nothing in $tag@$digest; the image is not pinned"
-    write_image_pin "$tag" "$digest" "$PROBE_VERSION" "$PROBE_MODELS" "$built_at" "$platform"
-    printf '%s@%s\n' "$tag" "$digest"
+    write_image_pin "$tag" "$digest" "$PROBE_VERSION" "$PROBE_MODELS" "$built_at" "$platform" \
+        "$probe_key_env" "$probe_key" "$probe_provider"
+    printf '%s\n' "$digest"
 }
 
 image_load() {
     force=0
     tag=
     archive=
+    probe_key_env=
+    probe_key=
+    probe_provider=
     while [ "$#" -gt 0 ]; do
         case "$1" in
             --force) force=1 ;;
             --tag)
                 [ "$#" -ge 2 ] || { usage >&2; exit 2; }
                 tag=$2
+                shift
+                ;;
+            --probe-api-key-env)
+                [ "$#" -ge 2 ] || { usage >&2; exit 2; }
+                probe_key_env=$2
+                shift
+                ;;
+            --probe-api-key)
+                [ "$#" -ge 2 ] || { usage >&2; exit 2; }
+                probe_key=$2
+                shift
+                ;;
+            --probe-provider)
+                [ "$#" -ge 2 ] || { usage >&2; exit 2; }
+                probe_provider=$2
                 shift
                 ;;
             -*) usage >&2; exit 2 ;;
@@ -1305,13 +1402,43 @@ image_load() {
     [ -n "$archive" ] || { usage >&2; exit 2; }
     [ -f "$archive" ] || die "no image tar at $archive"
     require_sbx
-    if [ -z "$tag" ]; then
-        tag=$(tar -xOf "$archive" manifest.json 2>/dev/null \
-            | sed -n 's/.*"RepoTags"[[:space:]]*:[[:space:]]*\["\([^"]*\)".*/\1/p' \
-            | head -n 1)
-    fi
+    tar_tags=$(tar -xOf "$archive" manifest.json 2>/dev/null \
+        | sed -n 's/.*"RepoTags"[[:space:]]*:[[:space:]]*\[\([^]]*\)\].*/\1/p' \
+        | tr ',' '\n' \
+        | sed -e 's/^[[:space:]"]*//' -e 's/[[:space:]"]*$//' \
+        | sed '/^$/d')
+    tar_tag=$(printf '%s\n' "$tar_tags" | head -n 1)
+    [ -n "$tag" ] || tag=$tar_tag
     [ -n "$tag" ] \
         || die "cannot read the image tag from $archive; pass --tag <tag>"
+
+    # A load retags the runtime before the digest is known. Refuse to touch the
+    # pinned tag at all: the pin must keep resolving, and a moved tag is refused
+    # before it can orphan the pinned image.
+    pin_file=$(state_root)/image.json
+    if [ -f "$pin_file" ] && [ "$force" != "1" ]; then
+        pin_image=$(json_string "$pin_file" image)
+        if [ -n "$pin_image" ]; then
+            case " $(printf '%s' "$tar_tags" | tr '\n' ' ') " in
+                *" $pin_image "*)
+                    die "refusing to load $archive: it retags $pin_image, the pinned image tag. A moved tag is refused; re-run with --force to replace the pin"
+                    ;;
+            esac
+            if [ "$tag" = "$pin_image" ]; then
+                die "refusing to load $archive: it retags $pin_image, the pinned image tag. A moved tag is refused; re-run with --force to replace the pin"
+            fi
+        fi
+    fi
+
+    if [ -z "$probe_key_env" ] || [ -z "$probe_key" ] || [ -z "$probe_provider" ]; then
+        dir=$(image_source_dir)
+        [ -n "$probe_key_env" ] || probe_key_env=$(json_string "$dir/manifest.json" probe_api_key_env)
+        [ -n "$probe_key" ] || probe_key=$(json_string "$dir/manifest.json" probe_api_key)
+        [ -n "$probe_provider" ] || probe_provider=$(json_string "$dir/manifest.json" probe_provider)
+    fi
+    [ -n "$probe_key_env" ] && [ -n "$probe_key" ] \
+        || die "no probe credential: pass --probe-api-key-env and --probe-api-key, or run from a checkout with image/manifest.json"
+
     load_out=$(sbx template load "$archive" 2>&1) \
         || die "sbx template load failed for $archive: $load_out"
     digest=$(resolve_digest "$tag" "$load_out") \
@@ -1320,33 +1447,33 @@ image_load() {
 
     probe_dir=$(state_root)/image-probe
     probe_name=sbx-pi-probe-$(random8)
-    if ! probe_pi "$tag@$digest" "$probe_name" "$probe_dir"; then
+    if ! probe_pi "$digest" "$probe_name" "$probe_dir" "$probe_key_env" "$probe_key"; then
         rm -rf "$probe_dir"
-        die "the loaded image $tag@$digest did not run pi --version and pi --list-models; the image is not pinned"
+        die "the loaded image $digest was not pinned: $PROBE_ERROR"
     fi
-    [ -n "$PROBE_MODELS" ] || die "pi --list-models printed nothing in $tag@$digest; the image is not pinned"
     write_image_pin "$tag" "$digest" "$PROBE_VERSION" "$PROBE_MODELS" \
-        "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$(default_platform 2>/dev/null || printf 'linux/%s' "$(uname -m)")"
+        "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$(default_platform 2>/dev/null || printf 'linux/%s' "$(uname -m)")" \
+        "$probe_key_env" "$probe_key" "$probe_provider"
     rm -rf "$probe_dir"
-    printf '%s@%s\n' "$tag" "$digest"
+    printf '%s\n' "$digest"
 }
 
 image_verify() {
     [ "$#" -eq 0 ] || { usage >&2; exit 2; }
     read_pin
     require_sbx
+    [ -n "$PIN_PROBE_KEY_ENV" ] && [ -n "$PIN_PROBE_KEY" ] \
+        || die "the pin $PIN_FILE records no probe credential; rebuild it with \`$NAME image build\`"
     probe_dir=$(state_root)/image-verify
     probe_name=sbx-pi-probe-$(random8)
-    if ! probe_pi "$PIN_IMAGE@$PIN_DIGEST" "$probe_name" "$probe_dir"; then
+    if ! probe_pi "$PIN_DIGEST" "$probe_name" "$probe_dir" "$PIN_PROBE_KEY_ENV" "$PIN_PROBE_KEY"; then
         rm -rf "$probe_dir"
-        die "the pinned image $PIN_IMAGE@$PIN_DIGEST did not run pi; rebuild it with \`$NAME image build\`"
+        die "the pinned image $PIN_DIGEST was not verified: $PROBE_ERROR"
     fi
     rm -rf "$probe_dir"
     if [ "$PROBE_VERSION" != "$PIN_PI" ]; then
         die "the pinned image runs pi $PROBE_VERSION but the pin records $PIN_PI; rebuild it with \`$NAME image build\`"
     fi
-    [ -n "$PROBE_MODELS" ] \
-        || die "the pinned image's pi --list-models printed nothing; rebuild it with \`$NAME image build\`"
     pin_models=$(make_temp) || die "cannot create a temporary file"
     probe_models=$(make_temp) || die "cannot create a temporary file"
     printf '%s\n' "$PIN_MODELS" | sed '/^$/d' | LC_ALL=C sort > "$pin_models"
@@ -1356,7 +1483,8 @@ image_verify() {
         die "the pinned image's model list does not match $PIN_FILE; rebuild it with \`$NAME image build\`"
     fi
     rm -f "$pin_models" "$probe_models"
-    printf 'image verify ok: %s@%s pi %s\n' "$PIN_IMAGE" "$PIN_DIGEST" "$PROBE_VERSION"
+    printf 'image verify ok: %s pi %s (%s models)\n' \
+        "$PIN_DIGEST" "$PROBE_VERSION" "$(printf '%s\n' "$PROBE_MODELS" | sed '/^$/d' | wc -l | tr -d ' ')"
 }
 
 cmd_image() {

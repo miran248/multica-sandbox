@@ -38,17 +38,21 @@ saves the image to a tar, runs `sbx template load`, resolves the digest and
 records `{image, digest, pi_version, models, built_at, platform}` in
 `$XDG_STATE_HOME/sbx/image.json`. The pin is the digest.
 
-A tag is never named at run time. The run overlay names
-`<image>@<digest>` with `pullPolicy: never`, so re-loading a different image
-under the same tag cannot change a run. `image build` and `image load` refuse
-to replace an existing pin with a different digest unless `--force`; with
-`--force` the replaced digest is written to
-`$XDG_CONFIG_HOME/sbx/rollback/image.json` as rollback material.
+A tag is never named at run time. The run overlay names the **digest alone**
+with `pullPolicy: never`, so re-loading a different image under the same tag
+cannot change a run. `image build` and `image load` refuse to replace an
+existing pin with a different digest unless `--force`; `image load` refuses a
+tar that would retag the pinned image *before* it loads, and with `--force` the
+replaced digest is written to `$XDG_CONFIG_HOME/sbx/rollback/image.json` as
+rollback material.
 
-The build resolves the digest from the sandbox runtime's own template store first
-(`sbx template ls --all --digests --json`) and falls back to the local Docker
-image's repo digest. Both are recorded as a cross-check in the ticket's
-evidence.
+The build resolves the digest from the sandbox runtime's own template store
+(`sbx template ls --all --digests --json`, whose `repository` and `tag` are
+separate fields) and falls back to the local Docker image's repo digest. The
+probe sandbox supplies the manifest's placeholder provider key so
+`pi --list-models` lists the image's model catalog without a real secret; the
+recorded `models` are the provider/model IDs. A listing with no models fails the
+build instead of pinning a warning.
 
 ## What it carries
 
@@ -60,13 +64,19 @@ evidence.
 | `/opt/sbx/agent/roles/<role>` | the seat's overlay |
 | `/usr/local/bin/pi` | the entrypoint, which execs the pinned Pi |
 | `/usr/local/bin/multica` | the in-image Multica CLI at the workspace version |
-| `/usr/local/bin/{terraform,wrangler,hcloud,scw,kubectl,docker,docker-compose}` | the infrastructure CLIs |
-| `/usr/local/cargo`, `/usr/local/go`, `/usr/local/lib/node_modules` | Rust (with rustfmt and clippy), Go, Node and pnpm |
+| `/usr/local/bin/{terraform,wrangler,hcloud,scw,kubectl}` | the infrastructure CLIs |
+| `/usr/bin/dockerd`, `/usr/bin/containerd`, `/usr/bin/runc` | the in-sandbox Docker Engine from the template |
+| `/usr/bin/docker`, `/usr/libexec/docker/cli-plugins/docker-compose` | the template's Docker CLI and Compose |
+| `/usr/local/cargo` | Rust with rustfmt and clippy |
+| `/usr/local/go`, `/usr/bin/node` | the template's Go and Node, plus pnpm in the npm prefix |
 
-The image runs as a non-root `agent` user with passwordless `sudo`. It starts
-with Debian slim (the pinned base in `manifest.json`), as spec 0003 requires;
-the language toolchains come from pinned upstream images and the CLIs from
-pinned release artifacts, each verified by checksum at build time.
+The image extends the pinned `docker/sandbox-templates:shell-docker` template
+(the engine-enabled variant). It carries the non-root `agent` user with
+passwordless `sudo`, the in-sandbox Docker Engine, the Docker CLI and Compose,
+Node, Go, Python and the common tools. The sandbox runtime starts `dockerd` on
+the template's `/var/lib/docker` block volume, so the project's Compose
+services run inside. Rust comes from the pinned upstream image; the remaining
+CLIs are pinned release artifacts, each verified by checksum at build time.
 
 The build asserts every version. A missing or moved tool fails the build, so a
 missing runtime is an image change for every project, never a run-time install.

@@ -382,7 +382,7 @@ case_run() {
     assert_file_contains "$CASE/overlay.yaml" 'name: "sbx-multica-sandbox-mir-334-abcd1234"'
     repo_real=$(cd "$HOME/work/repo" && pwd -P)
     assert_file_contains "$CASE/overlay.yaml" "workspace: \"$repo_real\""
-    assert_file_contains "$CASE/overlay.yaml" 'template: "sbx-pi:1.6.0-1@sha256:deadbeef"'
+    assert_file_contains "$CASE/overlay.yaml" 'template: "sha256:deadbeef"'
     assert_file_contains "$CASE/overlay.yaml" 'pullPolicy: never'
     assert_file_contains "$CASE/overlay.yaml" "MULTICA_TASK_ID"
     assert_file_contains "$CASE/overlay.yaml" 'MULTICA_CLI_PATH: "/usr/local/bin/multica"'
@@ -760,13 +760,23 @@ case_signal() {
     make_repo "$HOME/work/repo"
     write_pin
     write_layers
-    start=$(date +%s)
     SBX_EXEC_SLEEP=5 run_signal "$HOME/work/repo"
-    sleep 1
+    # Wait for the sandbox and the traps instead of assuming the launcher
+    # reaches create within a fixed second: a loaded host would otherwise
+    # signal the launcher during its setup and test the wrong thing.
+    n=0
+    while [ "$n" -lt 100 ]; do
+        if grep -Fq 'env create' "$CASE/sbx.log" 2>/dev/null; then
+            break
+        fi
+        sleep 0.1
+        n=$((n + 1))
+    done
+    killed_at=$(date +%s)
     kill -TERM "$RUN_PID" 2>/dev/null || true
     wait "$RUN_PID"
     got=$?
-    elapsed=$(( $(date +%s) - start ))
+    elapsed=$(( $(date +%s) - killed_at ))
     if [ "$got" = "143" ]; then
         ok "signal exit 143"
     else
@@ -775,7 +785,7 @@ case_signal() {
     if [ "$elapsed" -lt 4 ]; then
         ok "cleanup happens on the signal, not the child's natural exit"
     else
-        not_ok "cleanup was deferred ($elapsed s for a 5 s exec)"
+        not_ok "cleanup was deferred ($elapsed s after the signal for a 5 s exec)"
     fi
     assert_sbx_contains "rm --force sbx-multica-sandbox-mir-334-"
     assert_err_contains "received signal"
@@ -891,10 +901,13 @@ case_mounts() {
 
 DIGEST_A=sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 DIGEST_B=sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+MODELS_TABLE="provider  model             context  max-out  thinking  images
+deepseek  deepseek-flash    1M       384K     yes       yes
+deepseek  deepseek-v4-pro   1M       384K     yes       no"
 
 write_image_pin() {
     mkdir -p "$HOME/.local/state/sbx"
-    printf '{"image":"%s","digest":"%s","pi_version":"%s","models":["deepseek/deepseek-v4-flash","deepseek/deepseek-v4"],"built_at":"2026-11-30T00:00:00Z","platform":"linux/arm64"}\n' \
+    printf '{"image":"%s","digest":"%s","pi_version":"%s","models":["deepseek/deepseek-flash","deepseek/deepseek-v4-pro"],"built_at":"2026-11-30T00:00:00Z","platform":"linux/arm64","probe_provider":"deepseek","probe_api_key_env":"DEEPSEEK_API_KEY","probe_api_key":"image-probe"}\n' \
         "$1" "$2" "${3:-1.6.0}" > "$HOME/.local/state/sbx/image.json"
 }
 
@@ -910,6 +923,12 @@ case_image_check() {
     SBX_IMAGE_DIR=$CASE/bad-image run_in "$HOME" image check
     assert_status 1
     assert_err_contains "not pinned by digest"
+
+    sed 's#"base": *"[^"]*"#"base": "debian:bookworm-slim@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"#' \
+        "$HERE/../image/manifest.json" > "$CASE/bad-image/manifest.json"
+    SBX_IMAGE_DIR=$CASE/bad-image run_in "$HOME" image check
+    assert_status 1
+    assert_err_contains "engine-enabled shell-docker"
 }
 
 case_image_build() {
@@ -918,22 +937,29 @@ case_image_build() {
     SBX_TEMPLATE_TAG=sbx-pi:1.6.0-4 \
     SBX_TEMPLATE_DIGEST=$DIGEST_A \
     SBX_PI_VERSION=1.6.0 \
-    SBX_PI_MODELS="deepseek/deepseek-v4-flash
-deepseek/deepseek-v4" \
+    SBX_PI_MODELS="$MODELS_TABLE" \
         run_in "$HOME" image build
     assert_status 0
-    assert_out_eq "sbx-pi:1.6.0-4@$DIGEST_A"
+    assert_out_eq "$DIGEST_A"
     assert_file_exists "$HOME/.local/state/sbx/image.json"
     assert_file_contains "$HOME/.local/state/sbx/image.json" "$DIGEST_A"
     assert_file_contains "$HOME/.local/state/sbx/image.json" '"pi_version": "1.6.0"'
-    assert_file_contains "$HOME/.local/state/sbx/image.json" '"deepseek/deepseek-v4-flash"'
+    assert_file_contains "$HOME/.local/state/sbx/image.json" '"deepseek/deepseek-flash"'
+    assert_file_contains "$HOME/.local/state/sbx/image.json" '"probe_api_key_env": "DEEPSEEK_API_KEY"'
     assert_file_contains "$HOME/.local/state/sbx/image.json" '"platform": "linux/arm64"'
     assert_mode "$HOME/.local/state/sbx/image.json" 600
     assert_file_contains "$CASE/build-tag" "sbx-pi:1.6.0-4"
     assert_file_contains "$CASE/docker.log" "buildx build --load --platform linux/arm64"
+    assert_file_contains "$CASE/docker.log" "--build-arg BASE_IMAGE=docker/sandbox-templates:shell-docker@sha256:b178ca62"
+    assert_file_contains "$CASE/docker.log" "--build-arg NODE_VERSION=22.22.1"
     assert_file_contains "$CASE/docker.log" "--build-arg PI_VERSION=1.6.0"
     assert_file_contains "$CASE/docker.log" "--tag sbx-pi:1.6.0-4"
     assert_file_contains "$CASE/docker.log" "image save sbx-pi:1.6.0-4 -o"
+    if grep -Fq 'NODE_IMAGE' "$CASE/docker.log"; then
+        not_ok "the build still passes a separate Node image"
+    else
+        ok "the build takes Node from the template"
+    fi
     build_line=$(grep -F 'buildx build' "$CASE/docker.log" | head -n 1)
     image_dir=$(cd "$HERE/../image" && pwd -P)
     case "$build_line" in
@@ -942,12 +968,23 @@ deepseek/deepseek-v4" \
     esac
     assert_sbx_contains "template load"
     assert_sbx_contains "env create --name sbx-pi-probe-"
-    assert_file_contains "$CASE/overlay.yaml" "template: \"sbx-pi:1.6.0-4@$DIGEST_A\""
+    assert_file_contains "$CASE/overlay.yaml" "template: \"$DIGEST_A\""
     assert_file_contains "$CASE/overlay.yaml" "pullPolicy: never"
+    assert_file_contains "$CASE/overlay.yaml" "DEEPSEEK_API_KEY"
     assert_exec_contains " -- pi --version"
     assert_exec_contains " -- pi --list-models"
     assert_sbx_contains "rm --force sbx-pi-probe-"
     assert_file_absent "$HOME/.local/state/sbx/image-probe"
+}
+
+case_image_no_models() {
+    new_case image_no_models
+    SBX_PI_VERSION=1.6.0 \
+    SBX_PI_MODELS="No models available. Use /login to log into a provider via OAuth or API key." \
+        run_in "$HOME" image build
+    assert_status 1
+    assert_err_contains "listed no models"
+    assert_file_absent "$HOME/.local/state/sbx/image.json"
 }
 
 case_image_moved_tag() {
@@ -957,8 +994,7 @@ case_image_moved_tag() {
     SBX_TEMPLATE_TAG=sbx-pi:1.6.0-2 \
     SBX_TEMPLATE_DIGEST=$DIGEST_B \
     SBX_PI_VERSION=1.6.0 \
-    SBX_PI_MODELS="deepseek/deepseek-v4-flash
-deepseek/deepseek-v4" \
+    SBX_PI_MODELS="$MODELS_TABLE" \
         run_in "$HOME" image build
     assert_status 1
     assert_err_contains "--force"
@@ -968,11 +1004,10 @@ deepseek/deepseek-v4" \
     SBX_TEMPLATE_TAG=sbx-pi:1.6.0-2 \
     SBX_TEMPLATE_DIGEST=$DIGEST_B \
     SBX_PI_VERSION=1.6.0 \
-    SBX_PI_MODELS="deepseek/deepseek-v4-flash
-deepseek/deepseek-v4" \
+    SBX_PI_MODELS="$MODELS_TABLE" \
         run_in "$HOME" image build --force
     assert_status 0
-    assert_out_eq "sbx-pi:1.6.0-2@$DIGEST_B"
+    assert_out_eq "$DIGEST_B"
     assert_file_contains "$HOME/.local/state/sbx/image.json" "$DIGEST_B"
     assert_file_contains "$HOME/.config/sbx/rollback/image.json" "$DIGEST_A"
 }
@@ -986,30 +1021,38 @@ case_image_load() {
     SBX_TEMPLATE_TAG=sbx-pi:1.6.0-9 \
     SBX_TEMPLATE_DIGEST=$DIGEST_A \
     SBX_PI_VERSION=1.6.0 \
-    SBX_PI_MODELS="deepseek/deepseek-v4-flash
-deepseek/deepseek-v4" \
+    SBX_PI_MODELS="$MODELS_TABLE" \
         run_in "$HOME" image load "$CASE/template.tar"
     assert_status 0
-    assert_out_eq "sbx-pi:1.6.0-9@$DIGEST_A"
+    assert_out_eq "$DIGEST_A"
     assert_file_contains "$HOME/.local/state/sbx/image.json" "$DIGEST_A"
 
     SBX_TEMPLATE_TAG=sbx-pi:1.6.0-9 \
     SBX_TEMPLATE_DIGEST=$DIGEST_B \
     SBX_PI_VERSION=1.6.0 \
-    SBX_PI_MODELS="deepseek/deepseek-v4-flash
-deepseek/deepseek-v4" \
+    SBX_PI_MODELS="$MODELS_TABLE" \
         run_in "$HOME" image load "$CASE/template.tar"
     assert_status 1
     assert_err_contains "--force"
+    assert_sbx_not_contains "template load"
     assert_file_contains "$HOME/.local/state/sbx/image.json" "$DIGEST_A"
+
+    SBX_TEMPLATE_TAG=sbx-pi:1.6.0-9 \
+    SBX_TEMPLATE_DIGEST=$DIGEST_B \
+    SBX_PI_VERSION=1.6.0 \
+    SBX_PI_MODELS="$MODELS_TABLE" \
+        run_in "$HOME" image load "$CASE/template.tar" --force
+    assert_status 0
+    assert_out_eq "$DIGEST_B"
+    assert_file_contains "$HOME/.local/state/sbx/image.json" "$DIGEST_B"
+    assert_file_contains "$HOME/.config/sbx/rollback/image.json" "$DIGEST_A"
 }
 
 case_image_verify() {
     new_case image_verify
     write_image_pin sbx-pi:1.6.0-1 "$DIGEST_A"
     SBX_PI_VERSION=1.6.0 \
-    SBX_PI_MODELS="deepseek/deepseek-v4-flash
-deepseek/deepseek-v4" \
+    SBX_PI_MODELS="$MODELS_TABLE" \
         run_in "$HOME" image verify
     assert_status 0
     assert_out_contains "image verify ok"
@@ -1017,13 +1060,15 @@ deepseek/deepseek-v4" \
     assert_sbx_contains "rm --force sbx-pi-probe-"
 
     SBX_PI_VERSION=9.9.9 \
-    SBX_PI_MODELS="deepseek/deepseek-v4-flash
-deepseek/deepseek-v4" \
+    SBX_PI_MODELS="$MODELS_TABLE" \
         run_in "$HOME" image verify
     assert_status 1
     assert_err_contains "pin records"
 
-    SBX_PI_VERSION=1.6.0 SBX_PI_MODELS=other/model run_in "$HOME" image verify
+    SBX_PI_VERSION=1.6.0 \
+    SBX_PI_MODELS="provider  model       context  max-out  thinking  images
+deepseek  other-model  1M       384K     yes       no" \
+        run_in "$HOME" image verify
     assert_status 1
     assert_err_contains "model list"
 }
@@ -1053,6 +1098,7 @@ case_credentials
 case_mounts
 case_image_check
 case_image_build
+case_image_no_models
 case_image_moved_tag
 case_image_load
 case_image_verify

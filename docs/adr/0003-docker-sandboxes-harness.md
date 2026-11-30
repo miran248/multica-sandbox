@@ -80,10 +80,13 @@ state.
    takes over. It runs no host command and gets the sandbox's own Docker,
    `sudo` and network.
 8. **One image, built locally, loaded with `sbx template load`, pinned by
-   digest.** Pi, the in-image `multica` CLI, git/gh, terraform, wrangler,
-   hcloud, scw, kubectl, Docker CLI and Compose, `sudo`, jq, ripgrep and the
-   language toolchains. The run names the digest with `pullPolicy: never`; a
-   moved tag is refused. There is no registry and no per-repository image.
+   digest.** The image extends the pinned
+   `docker/sandbox-templates:shell-docker` template, because the non-root
+   `agent` user with sudo and the in-sandbox Docker Engine exist only in the
+   engine-enabled template variants; on top it carries Pi, the in-image
+   `multica` CLI, terraform, wrangler, hcloud, scw, kubectl, jq, ripgrep, Rust
+   and pnpm. The run names the digest with `pullPolicy: never`; a moved tag is
+   refused. There is no registry and no per-repository image.
 9. **The launcher is `sbx-run`, a POSIX shell script.** It resolves the
    project, the ticket and the run, writes the run overlay, creates the
    sandbox, runs the preflight, execs Pi, removes the sandbox, propagates the
@@ -127,6 +130,11 @@ state.
   repository and make the harness an image-per-repo concern. One image plus
   pinned toolchains is enough for v1; a toolbox catalog is deferred, not
   forgotten.
+- **A plain Debian base.** It carries no in-sandbox Docker Engine, so the
+  sandbox could run the harness but not the project's Compose services, and a
+  project's preflight could not start its stack. The engine and the `agent`
+  user with sudo come from the pinned engine-enabled template, whose digest is
+  the base pin.
 - **Proxy-only credentials.** Proxy injection works for a bearer header to a
   fixed host. It cannot sign an AWS SigV4 request, run a `gcloud` credential
   helper or answer a kubectl exec plugin. Those tools get a read-only directory

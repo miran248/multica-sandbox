@@ -104,18 +104,22 @@ launcher never does.
 
 ## Image
 
-One locally built image for every repository: Pi, the in-image `multica` CLI,
-git/gh, terraform, wrangler, hcloud, scw, kubectl, Docker CLI and Compose,
-`sudo`, jq, ripgrep and the language toolchains. Its source, versions and
-checksums are in `image/`; `image/manifest.json` is the only version source.
+One locally built image for every repository. It extends the pinned
+`docker/sandbox-templates:shell-docker` template, so the sandbox carries the
+non-root `agent` user with `sudo` and its own Docker Engine (`dockerd`,
+containerd, runc), and the project's Compose services run in it. On top it
+carries Pi, the in-image `multica` CLI, terraform, wrangler, hcloud, scw,
+kubectl, Rust, pnpm, jq, ripgrep and the language toolchains. Its source,
+versions and checksums are in `image/`; `image/manifest.json` is the only
+version source.
 
 `sbx-run image build` builds it, saves it, loads it with `sbx template load`,
 resolves the digest and records `pi --version` and `pi --list-models` in
-`$XDG_STATE_HOME/sbx/image.json`. Every run names the digest with
-`pullPolicy: never`; a moved tag is refused. `image check` validates the
-manifest without Docker, and `image verify` re-runs Pi in a throwaway sandbox
-from the pin and compares the version and model list. There is no registry and
-no per-repository image.
+`$XDG_STATE_HOME/sbx/image.json`. Every run names the digest alone with
+`pullPolicy: never`; a moved tag is refused before it can retag the runtime.
+`image check` validates the manifest without Docker, and `image verify` re-runs
+Pi in a throwaway sandbox from the pin and compares the version and model list.
+There is no registry and no per-repository image.
 
 ## Preflight
 
