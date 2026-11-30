@@ -99,6 +99,8 @@ RUN set -eux; \
     test -x /usr/bin/dockerd; \
     test -x /usr/bin/docker; \
     test -x /usr/bin/sudo; \
+    test -x /usr/bin/tini; \
+    command -v socat >/dev/null; \
     test -x /usr/local/go/bin/go
 
 # Rust from the pinned upstream image; the template has no Rust toolchain.
@@ -230,7 +232,9 @@ RUN set -eux; \
     test -d /opt/sbx/pi-packages/node_modules/pi-subagents; \
     test -f /opt/sbx/agent/baseline/agent/settings.json; \
     test -f /opt/sbx/agent/roles/general/agent/APPEND_SYSTEM.md; \
-    test -x /usr/bin/dockerd
+    test -x /usr/bin/dockerd; \
+    test -x /usr/bin/tini; \
+    command -v socat >/dev/null
 
 LABEL org.opencontainers.image.title="sbx-pi" \
       org.opencontainers.image.description="The Multica harness image: Pi, the in-image CLI, the sandbox engine and the workspace toolchains" \

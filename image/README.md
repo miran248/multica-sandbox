@@ -27,7 +27,8 @@ bin/sbx-run image build       # docker buildx build --load, docker save,
 bin/sbx-run image check       # validate manifest.json without Docker
 bin/sbx-run image verify      # create a sandbox from the pin, compare Pi
                               # --version and --list-models with the pin
-bin/sbx-run image load TAR    # load a tar another host built, then pin it
+bin/sbx-run image load TAR    # load a tar another host built from its own
+                              # RepoTags, then pin it
 bin/sbx-run image pin         # print the pinned digest
 bin/sbx-run image show        # print the pin file
 ```
@@ -40,11 +41,13 @@ records `{image, digest, pi_version, models, built_at, platform}` in
 
 A tag is never named at run time. The run overlay names the **digest alone**
 with `pullPolicy: never`, so re-loading a different image under the same tag
-cannot change a run. `image build` and `image load` refuse to replace an
-existing pin with a different digest unless `--force`; `image load` refuses a
-tar that would retag the pinned image *before* it loads, and with `--force` the
-replaced digest is written to `$XDG_CONFIG_HOME/sbx/rollback/image.json` as
-rollback material.
+cannot change a run. `sbx template load` stores the tar's own RepoTags and takes
+no tag argument, so the pin names that tag; a tar without one is refused instead
+of pinned under a name the runtime never stored. `image build` and `image load`
+refuse to replace an existing pin with a different digest unless `--force`;
+`image load` refuses a tar that would retag the pinned image *before* it loads,
+and with `--force` the replaced digest is written to
+`$XDG_CONFIG_HOME/sbx/rollback/image.json` as rollback material.
 
 The build resolves the digest from the sandbox runtime's own template store
 (`sbx template ls --all --digests --json`, whose `repository` and `tag` are

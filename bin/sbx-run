@@ -21,6 +21,9 @@ NAME=sbx-run
 IN_IMAGE_CLI=/usr/local/bin/multica
 MAX_NAME=63
 RECORD_TTL=86400
+# The image probe's sandbox prefix. `probe_pi` writes a live run record for the
+# probe, so a concurrent `gc` spares it.
+PROBE_PREFIX=sbx-pi-probe-
 CHILD_PID=
 
 : "${HOME:?sbx-run: HOME is not set}"
@@ -40,7 +43,7 @@ usage: sbx-run [harness args...]
        sbx-run --version | --probe | --list-models
        sbx-run gc [--dry-run]
        sbx-run image build [--force] [--platform OS/ARCH]
-       sbx-run image load TAR [--tag TAG] [--force]
+       sbx-run image load TAR [--force]
               [--probe-api-key-env VAR --probe-api-key KEY --probe-provider NAME]
        sbx-run image check | verify | show | pin
        sbx-run bootstrap [--check]   (credential-layout stage)
@@ -1115,6 +1118,9 @@ resolve_digest() {
 # and its model IDs in PROBE_VERSION / PROBE_MODELS, and removes the sandbox.
 # The model list needs a provider credential; the probe supplies the manifest's
 # placeholder key so the list is the image's catalog, never a real secret.
+# A probe is not a run, but `gc` only spares a sandbox with a live run record,
+# so the probe writes one for its own lifetime: a concurrent `gc` leaves it
+# alone, and a crashed probe still carries a stale record that `gc` sweeps.
 probe_pi() {
     ptemplate=$1
     pname=$2
@@ -1124,6 +1130,16 @@ probe_pi() {
     PROBE_ERROR=
     mkdir -p "$pdir/work"
     chmod 700 "$pdir" "$pdir/work"
+    pruns=$(state_root)/runs
+    mkdir -p "$pruns"
+    chmod 700 "$pruns"
+    precord=$pruns/${pname##*-}.json
+    old_umask=$(umask)
+    umask 077
+    printf '{"name":"%s","pid":%s,"started_at":%s,"overlay":""}\n' \
+        "$(json_escape "$pname")" "$$" "$(date +%s)" > "$precord"
+    chmod 600 "$precord"
+    umask "$old_umask"
     poverlay=$pdir/sbxenv.yaml
     old_umask=$(umask)
     umask 077
@@ -1147,20 +1163,24 @@ probe_pi() {
     umask "$old_umask"
 
     if ! sbx env create --name "$pname" --force "$poverlay"; then
+        rm -f "$precord"
         PROBE_ERROR="the probe sandbox $pname could not be created"
         return 1
     fi
     if ! PROBE_VERSION=$(sbx env exec --name "$pname" "$poverlay" -- pi --version); then
         sbx rm --force "$pname" >/dev/null 2>&1 || true
+        rm -f "$precord"
         PROBE_ERROR="pi --version failed in the probe sandbox $pname"
         return 1
     fi
     if ! raw_models=$(sbx env exec --name "$pname" "$poverlay" -- pi --list-models); then
         sbx rm --force "$pname" >/dev/null 2>&1 || true
+        rm -f "$precord"
         PROBE_ERROR="pi --list-models failed in the probe sandbox $pname"
         return 1
     fi
     sbx rm --force "$pname" >/dev/null 2>&1 || note "could not remove probe sandbox $pname"
+    rm -f "$precord"
     PROBE_VERSION=$(printf '%s\n' "$PROBE_VERSION" | sed '/^$/d' | head -n 1)
     [ -n "$PROBE_VERSION" ] || {
         PROBE_ERROR="pi --version printed nothing in the probe sandbox"
@@ -1289,7 +1309,7 @@ image_build() {
     mkdir -p "$buildx_dir"
     image_tar=$(make_temp) || die "cannot create a temporary file"
     probe_dir=$(state_root)/image-probe
-    probe_name=sbx-pi-probe-$(random8)
+    probe_name=$PROBE_PREFIX$(random8)
 
     image_build_cleanup() {
         rm -f "$image_tar"
@@ -1371,11 +1391,6 @@ image_load() {
     while [ "$#" -gt 0 ]; do
         case "$1" in
             --force) force=1 ;;
-            --tag)
-                [ "$#" -ge 2 ] || { usage >&2; exit 2; }
-                tag=$2
-                shift
-                ;;
             --probe-api-key-env)
                 [ "$#" -ge 2 ] || { usage >&2; exit 2; }
                 probe_key_env=$2
@@ -1407,10 +1422,12 @@ image_load() {
         | tr ',' '\n' \
         | sed -e 's/^[[:space:]"]*//' -e 's/[[:space:]"]*$//' \
         | sed '/^$/d')
-    tar_tag=$(printf '%s\n' "$tar_tags" | head -n 1)
-    [ -n "$tag" ] || tag=$tar_tag
+    # `sbx template load` stores the tar's own RepoTags; it takes no tag of its
+    # own. The pin therefore names that tag, and a tar without one is refused
+    # rather than pinned under a name the runtime never stored.
+    tag=$(printf '%s\n' "$tar_tags" | head -n 1)
     [ -n "$tag" ] \
-        || die "cannot read the image tag from $archive; pass --tag <tag>"
+        || die "cannot read an image tag from $archive; save the tar with docker image save of a tagged image"
 
     # A load retags the runtime before the digest is known. Refuse to touch the
     # pinned tag at all: the pin must keep resolving, and a moved tag is refused
@@ -1446,7 +1463,7 @@ image_load() {
     refuse_moved_pin "$digest" "$force"
 
     probe_dir=$(state_root)/image-probe
-    probe_name=sbx-pi-probe-$(random8)
+    probe_name=$PROBE_PREFIX$(random8)
     if ! probe_pi "$digest" "$probe_name" "$probe_dir" "$probe_key_env" "$probe_key"; then
         rm -rf "$probe_dir"
         die "the loaded image $digest was not pinned: $PROBE_ERROR"
@@ -1465,7 +1482,7 @@ image_verify() {
     [ -n "$PIN_PROBE_KEY_ENV" ] && [ -n "$PIN_PROBE_KEY" ] \
         || die "the pin $PIN_FILE records no probe credential; rebuild it with \`$NAME image build\`"
     probe_dir=$(state_root)/image-verify
-    probe_name=sbx-pi-probe-$(random8)
+    probe_name=$PROBE_PREFIX$(random8)
     if ! probe_pi "$PIN_DIGEST" "$probe_name" "$probe_dir" "$PIN_PROBE_KEY_ENV" "$PIN_PROBE_KEY"; then
         rm -rf "$probe_dir"
         die "the pinned image $PIN_DIGEST was not verified: $PROBE_ERROR"

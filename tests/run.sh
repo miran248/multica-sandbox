@@ -833,6 +833,29 @@ case_gc() {
     run_in "$HOME" gc
     assert_status 0
     assert_sbx_not_contains "rm --force sbx-template-abcdefgh"
+
+    # An image probe is not a run, but it carries a live record for its own
+    # lifetime: a concurrent gc must leave it alone, and a crashed probe's
+    # stale record must still let gc sweep it.
+    new_case gc_probe_live
+    write_pin
+    mkdir -p "$HOME/.local/state/sbx/runs"
+    printf '{"name":"sbx-pi-probe-1a2b3c4d","pid":%s,"started_at":%s,"overlay":""}\n' \
+        "$$" "$(date +%s)" > "$HOME/.local/state/sbx/runs/1a2b3c4d.json"
+    printf 'sbx-pi-probe-1a2b3c4d\n' > "$CASE/sandboxes.list"
+    run_in "$HOME" gc
+    assert_status 0
+    assert_sbx_not_contains "rm --force sbx-pi-probe-1a2b3c4d"
+
+    new_case gc_probe_stale
+    write_pin
+    mkdir -p "$HOME/.local/state/sbx/runs"
+    printf '{"name":"sbx-pi-probe-1a2b3c4d","pid":999999,"started_at":0,"overlay":""}\n' \
+        > "$HOME/.local/state/sbx/runs/1a2b3c4d.json"
+    printf 'sbx-pi-probe-1a2b3c4d\n' > "$CASE/sandboxes.list"
+    run_in "$HOME" gc
+    assert_status 0
+    assert_sbx_contains "rm --force sbx-pi-probe-1a2b3c4d"
 }
 
 case_environment_failures() {
@@ -975,6 +998,11 @@ case_image_build() {
     assert_exec_contains " -- pi --list-models"
     assert_sbx_contains "rm --force sbx-pi-probe-"
     assert_file_absent "$HOME/.local/state/sbx/image-probe"
+    if [ -z "$(ls -A "$HOME/.local/state/sbx/runs" 2>/dev/null)" ]; then
+        ok "the probe removes its run record"
+    else
+        not_ok "the probe left a run record: $(ls -A "$HOME/.local/state/sbx/runs")"
+    fi
 }
 
 case_image_no_models() {
@@ -1026,6 +1054,20 @@ case_image_load() {
     assert_status 0
     assert_out_eq "$DIGEST_A"
     assert_file_contains "$HOME/.local/state/sbx/image.json" "$DIGEST_A"
+
+    # `sbx template load` stores the tar's RepoTags and takes no tag argument,
+    # so a tar without one cannot be pinned under a name the runtime never
+    # stored; the load is refused before it touches the runtime.
+    mkdir -p "$CASE/untagged"
+    printf '[{"Config":"config.json","RepoTags":[],"Layers":[]}]\n' \
+        > "$CASE/untagged/manifest.json"
+    tar -cf "$CASE/untagged.tar" -C "$CASE/untagged" manifest.json
+    SBX_PI_VERSION=1.6.0 \
+    SBX_PI_MODELS="$MODELS_TABLE" \
+        run_in "$HOME" image load "$CASE/untagged.tar"
+    assert_status 1
+    assert_err_contains "cannot read an image tag"
+    assert_sbx_not_contains "template load"
 
     SBX_TEMPLATE_TAG=sbx-pi:1.6.0-9 \
     SBX_TEMPLATE_DIGEST=$DIGEST_B \

@@ -91,6 +91,8 @@ check "the build asserts Pi's version" contains 'test "$(pi --version)" = "$PI_V
 check "the build asserts terraform" contains 'terraform version | grep -F "Terraform v$TERRAFORM_VERSION"' "$DOCKERFILE"
 check "the build asserts Docker Compose" contains 'docker compose version | grep -F "$COMPOSE_VERSION"' "$DOCKERFILE"
 check "the build asserts the in-sandbox engine" contains 'dockerd --version | grep -F "$DOCKER_VERSION"' "$DOCKERFILE"
+check "the build asserts tini" contains 'test -x /usr/bin/tini' "$DOCKERFILE"
+check "the build asserts socat" contains 'command -v socat >/dev/null' "$DOCKERFILE"
 check "the build asserts the agent user and sudo" contains 'sudo -n true' "$DOCKERFILE"
 check "the image keeps the agent user" contains 'USER agent' "$DOCKERFILE"
 check "the agent home is writable by the agent" contains 'chown -R agent:agent /home/agent' "$DOCKERFILE"
