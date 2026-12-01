@@ -12,7 +12,7 @@ set -u
 
 HERE=$(cd "$(dirname "$0")" && pwd -P) || exit 1
 REPO=$(cd "$HERE/.." && pwd -P) || exit 1
-LAUNCHER=${SBX_RUN_LAUNCHER:-$REPO/bin/sbx-run}
+LAUNCHER=${MULTICA_PI_SBX_LAUNCHER:-$REPO/bin/multica-pi-sbx}
 MANIFEST=$REPO/image/manifest.json
 DOCKERFILE=$REPO/image/Dockerfile
 ENTRYPOINT=$REPO/image/entrypoint.sh

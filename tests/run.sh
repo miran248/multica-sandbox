@@ -1,7 +1,7 @@
 #!/bin/sh
 # tests/run.sh — the launcher's external-behaviour suite.
 #
-# Every case drives bin/sbx-run through its process boundary: a fake sbx and a
+# Every case drives bin/multica-pi-sbx through its process boundary: a fake sbx and a
 # fake multica on PATH, a temporary HOME, and a tiny git repository fixture.
 # The assertions read the overlay the launcher writes, the sbx invocations, the
 # exit status and the files it leaves behind. No Docker and no microVM.
@@ -12,8 +12,8 @@
 set -u
 
 HERE=$(cd "$(dirname "$0")" && pwd -P) || exit 1
-LAUNCHER=${SBX_RUN_LAUNCHER:-$HERE/../bin/sbx-run}
-ROOT=$(mktemp -d "${TMPDIR:-/tmp}/sbx-run-tests.XXXXXX") || exit 1
+LAUNCHER=${MULTICA_PI_SBX_LAUNCHER:-$HERE/../bin/multica-pi-sbx}
+ROOT=$(mktemp -d "${TMPDIR:-/tmp}/multica-pi-sbx-tests.XXXXXX") || exit 1
 trap 'rm -rf "$ROOT"' 0
 
 PASS=0
@@ -61,7 +61,7 @@ new_case() {
     SBX_POLICY_LOG=$CASE/policy.log
     export SBX_POLICY_LOG
     unset XDG_STATE_HOME XDG_CONFIG_HOME SBX_PROJECT SBX_TICKET MULTICA_TASK_ID
-    unset MULTICA_TASK_CONFIG_ROOT MULTICA_AGENT_NAME SBX_RUN_KEEP
+    unset MULTICA_TASK_CONFIG_ROOT MULTICA_AGENT_NAME MULTICA_PI_SBX_KEEP
     unset SBX_LS_ERROR SBX_CREATE_FAIL SBX_PREFLIGHT_STATUS SBX_EXEC_STATUS
     unset SBX_EXEC_SLEEP SBX_RM_FAIL FAKE_IDENTIFIER
     unset SBX_IMAGE_DIR SBX_TEMPLATE_TAG SBX_TEMPLATE_DIGEST
@@ -170,7 +170,7 @@ run_in() {
         SBX_EXEC_STATUS="${SBX_EXEC_STATUS:-0}" \
         SBX_EXEC_SLEEP="${SBX_EXEC_SLEEP:-0}" \
         SBX_RM_FAIL="${SBX_RM_FAIL:-0}" \
-        SBX_RUN_KEEP="${SBX_RUN_KEEP:-0}" \
+        MULTICA_PI_SBX_KEEP="${MULTICA_PI_SBX_KEEP:-0}" \
         SBX_IMAGE_DIR="${SBX_IMAGE_DIR:-}" \
         SBX_TEMPLATE_TAG="${SBX_TEMPLATE_TAG:-}" \
         SBX_TEMPLATE_DIGEST="${SBX_TEMPLATE_DIGEST:-}" \
@@ -382,7 +382,7 @@ case_run() {
     make_repo "$HOME/work/repo"
     write_pin
     write_layers
-    SBX_RUN_KEEP=1 MULTICA_TASK_ID=abcd1234-0000-1111 \
+    MULTICA_PI_SBX_KEEP=1 MULTICA_TASK_ID=abcd1234-0000-1111 \
         run_in "$HOME/work/repo" --model deepseek/deepseek-v4-flash
     assert_status 0
     assert_sbx_contains "env create --name sbx-multica-sandbox-mir-334-abcd1234 --force"
