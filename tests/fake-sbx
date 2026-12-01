@@ -17,11 +17,41 @@
 #   SBX_TEMPLATE_TAG      tag `sbx template load` stores
 #   SBX_TEMPLATE_DIGEST   digest `sbx template load` stores
 #   SBX_PI_VERSION / SBX_PI_MODELS   answers to `pi --version` / `--list-models`
+#   SBX_POLICY_RULES      one `decision|scope|resource|action|type|status` line
+#                         per rule (`status` defaults to `active`)
+#   SBX_POLICY_LOG        `sbx policy allow` invocations
+#   SBX_POLICY_ALLOW_FAIL if 1, `sbx policy allow` fails
+#   SBX_POLICY_ERROR      if set, `sbx policy ls` fails with this stderr
 
 set -u
 
 log=${SBX_LOG:?SBX_LOG is not set}
 printf '%s\n' "$*" >> "$log"
+
+# policy_json renders SBX_POLICY_RULES as the daemon's `policy ls --json` shape.
+policy_json() {
+    printf '{\n  "rules": [\n'
+    first=1
+    if [ -n "${SBX_POLICY_RULES:-}" ] && [ -f "$SBX_POLICY_RULES" ]; then
+        while IFS='|' read -r decision scope resource action type status; do
+            [ -n "$decision" ] || continue
+            if [ "$first" = "1" ]; then
+                first=0
+            else
+                printf ',\n'
+            fi
+            printf '    {\n'
+            printf '      "scope": "%s",\n' "$scope"
+            printf '      "resource_type": "%s",\n' "${type:-network}"
+            printf '      "decision": "%s",\n' "$decision"
+            printf '      "resources": ["%s"],\n' "$resource"
+            printf '      "status": "%s",\n' "${status:-active}"
+            printf '      "actions": ["%s"]\n' "$action"
+            printf '    }'
+        done < "$SBX_POLICY_RULES"
+    fi
+    printf '\n  ]\n}\n'
+}
 
 verb=${1:-}
 shift || true
@@ -166,6 +196,29 @@ case "$verb" in
         ;;
     prune)
         printf 'prune %s\n' "$*" >> "${SBX_PRUNE_LOG:-/dev/null}"
+        ;;
+    policy)
+        sub=${1:-}
+        shift || true
+        case "$sub" in
+            ls)
+                if [ -n "${SBX_POLICY_ERROR:-}" ]; then
+                    printf '%s\n' "$SBX_POLICY_ERROR" >&2
+                    exit 1
+                fi
+                policy_json
+                ;;
+            allow)
+                printf 'policy %s\n' "$*" >> "${SBX_POLICY_LOG:-/dev/null}"
+                if [ "${SBX_POLICY_ALLOW_FAIL:-0}" = "1" ]; then
+                    printf 'policy refused the rule\n' >&2
+                    exit 1
+                fi
+                printf 'allow|global|**|net:connect:tcp|network\n' \
+                    >> "${SBX_POLICY_RULES:-/dev/null}"
+                printf 'network rule added\n'
+                ;;
+        esac
         ;;
     secret)
         printf 'secret %s\n' "$*" >> "${SBX_SECRET_LOG:-/dev/null}"

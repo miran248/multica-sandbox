@@ -75,12 +75,24 @@ command.
 | read-only directory | kubectl, AWS, gcloud — tools that sign or run an exec plugin | `kube/`, `aws/`, `gcloud/` mounted read-only at their host paths, pointed at by `KUBECONFIG`, `AWS_*` and `CLOUDSDK_CONFIG` |
 | environment | the model provider key, and any other non-proxied value | the explicit `env:` of the run overlay |
 
-The group lives outside every checkout: `~/.config/sbx/global.yaml`,
-`~/.config/sbx/credentials/<owner>/<repo>.yaml`, and the per-repository
-directories beside it. The per-repository layer wins over the global one. A
-value never enters a checkout or the sandbox for a proxied credential;
-`docker inspect` inside the sandbox still exposes a service's environment, which
-is a stated limit.
+The group lives outside every checkout and is created by `sbx-run bootstrap`:
+
+| Path | Mode |
+| --- | --- |
+| `~/.config/sbx/global.yaml` | 0600 |
+| `~/.config/sbx/credentials/<owner>/<repo>.yaml` | 0600 |
+| `~/.config/sbx/credentials/<owner>/<repo>/kube/`, `aws/`, `gcloud/` | 0700 |
+
+The per-repository file bootstrap creates declares the built-in `github` proxy
+source — `command: gh auth token`, approved for `api.github.com` and
+`github.com` — so the source needs `gh` authenticated on the host. The operator
+adds a custom host (Terraform Cloud, Cloudflare, wrangler) with
+`sbx secret set-custom` and an environment value in the run overlay. `bootstrap`
+never overwrites an existing layer; it only enforces the mode, so the operator's
+credential group is preserved. No credential value is written to these files.
+The per-repository layer wins over the global one. A value never enters a
+checkout or the sandbox for a proxied credential; `docker inspect` inside the
+sandbox still exposes a service's environment, which is a stated limit.
 
 ## Services and databases
 
@@ -132,7 +144,8 @@ build/load instruction. Any other argv is a task run.
 sbx-run [harness args...]          # create, preflight, exec Pi, remove
 sbx-run --version | --probe | --list-models
 sbx-run image build|load|pin|show  # build, load, pin, print the image pin
-sbx-run bootstrap [--check]        # host setup and the credential groups
+sbx-run bootstrap [--check] [--repo <owner>/<repo>]...
+                                   # host setup and the credential layout
 sbx-run gc [--dry-run]             # sweep orphaned sandboxes
 ```
 
@@ -140,17 +153,28 @@ sbx-run gc [--dry-run]             # sweep orphaned sandboxes
 
 On a fresh host:
 
-1. Install `sbx` (the one privileged host step).
+1. `sbx-run bootstrap` — install `sbx` when it is missing (the one privileged
+   host step), create the credential layout and report the image pin. When its
+   installer or the privilege it needs is unavailable, bootstrap prints the
+   platform command and exits 1 instead of prompting:
+   - macOS: `brew trust docker/tap && brew install docker/tap/sbx`
+   - Ubuntu: `curl -fsSL https://get.docker.com | sudo SBX=1 sh`
 2. `sbx login` — the one interactive host step; it stores the Docker account
    credential in the host keychain.
-3. `sbx-run bootstrap` — add the `**` TCP egress rule, create the credential
-   layout and check the image pin. `--check` reports without changing anything.
+3. `sbx-run bootstrap` again — verify the login and add the one global `**` TCP
+   egress rule. A repeat run reads the existing active rule and adds no
+   duplicate. `--check` reports the same host state without changing anything.
+   Without `--repo` it lays out the checkout it runs from; pass `--repo
+   <owner>/<repo>` (repeatable) for another repository.
 4. `sbx-run image build` — build, load and pin the image.
 5. Register the profile:
    `multica runtime profile create --display-name Pi --runtime-type pi
    --command-name sbx-run`.
 
-Everything except `sbx login` is scriptable and idempotent.
+`bootstrap` performs the `sbx` install non-interactively (`brew` on macOS,
+`sudo -n` for the Ubuntu script); it prints the command only when that is not
+available. `sbx login` is the only interactive step; every other host step is
+scriptable and idempotent.
 
 ## Cutover and rollback
 

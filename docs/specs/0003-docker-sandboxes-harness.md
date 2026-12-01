@@ -269,7 +269,9 @@ path is the contract.
 
 ### Credential groups
 
-Three layers, all outside every checkout, all mode 0600:
+Three layers, all outside every checkout. The credential files and the run
+overlay are mode 0600; the per-repository credential directories are 0700, the
+only traversable mode that keeps them private:
 
 | Layer | Path | Reaches |
 | --- | --- | --- |
@@ -471,13 +473,17 @@ catalog change are the release's work; the launcher only has to answer
 
 `sbx login` is the one human host step. Everything else is scriptable:
 
-1. **Bootstrap the host** — install `sbx`, run `sbx login` (human), install the
-   global egress rule, create the credential layout (`~/.config/sbx/global.yaml`,
+1. **Bootstrap the host** — `sbx-run bootstrap` installs `sbx` non-interactively
+   (the one privileged step; it prints the platform command instead when its
+   installer or the privilege is unavailable), then `sbx login` is the one human
+   step. Re-running it installs the global egress rule, creates the credential
+   layout (`~/.config/sbx/global.yaml`,
    `~/.config/sbx/credentials/<owner>/<repo>.yaml`, the `kube/`, `aws/` and
-   `gcloud/` directories), and copy each group's source into the credential
-   file with mode 0600. `sbx-run bootstrap --check` reports without changing the
-   host; the only privileged step is the `sbx` install, and the only
-   interactive step is `sbx login`.
+   `gcloud/` directories) with the files mode 0600 and the directories 0700,
+   and writes the built-in `github` proxy source (`command: gh auth token`)
+   into the per-repository file. A custom proxy host is set with
+   `sbx secret set-custom`; an environment value is supplied by the run
+   overlay. `sbx-run bootstrap --check` reports without changing the host.
 2. **Build, load and pin the image** — record the digest and the probe manifest.
 3. **Register the profile** — confirm `--version`, `--probe`, `--list-models`
    and one probe launch answer from the image.
