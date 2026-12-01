@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "description": "The one harness image. Every version, image and checksum the build uses lives here; bin/sbx-run image build passes it to the Dockerfile, which asserts it. The base is the engine-enabled Docker Sandbox template so the sandbox can run its own services.",
+  "description": "The one harness image. Every version, image and checksum the build uses lives here; bin/multica-pi-sbx image build passes it to the Dockerfile, which asserts it. The base is the engine-enabled Docker Sandbox template so the sandbox can run its own services.",
   "platforms": [
     "linux/amd64",
     "linux/arm64"

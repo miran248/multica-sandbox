@@ -2,7 +2,7 @@
 # fake-docker — the test double for the docker CLI's image verbs.
 #
 # The image tests never build a real image or reach a daemon. This double
-# records each invocation and simulates exactly what `bin/sbx-run image` uses:
+# records each invocation and simulates exactly what `bin/multica-pi-sbx image` uses:
 #
 #   docker version [--format ...]
 #   docker image ls --format ...

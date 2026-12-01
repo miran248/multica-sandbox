@@ -1,5 +1,5 @@
 #!/bin/sh
-# sbx-run — the Multica runtime profile's command.
+# multica-pi-sbx — the Multica runtime profile's command.
 #
 # One Docker Sandbox per run. The launcher resolves the project, the ticket and
 # the run; writes the run overlay last in the global -> per-repository -> run
@@ -17,7 +17,7 @@
 
 set -eu
 
-NAME=sbx-run
+NAME=multica-pi-sbx
 IN_IMAGE_CLI=/usr/local/bin/multica
 MAX_NAME=63
 RECORD_TTL=86400
@@ -26,7 +26,7 @@ RECORD_TTL=86400
 PROBE_PREFIX=sbx-pi-probe-
 CHILD_PID=
 
-: "${HOME:?sbx-run: HOME is not set}"
+: "${HOME:?multica-pi-sbx: HOME is not set}"
 
 note() {
     printf '%s: %s\n' "$NAME" "$*" >&2
@@ -39,14 +39,14 @@ die() {
 
 usage() {
     cat <<'EOF'
-usage: sbx-run [harness args...]
-       sbx-run --version | --probe | --list-models
-       sbx-run gc [--dry-run]
-       sbx-run image build [--force] [--platform OS/ARCH]
-       sbx-run image load TAR [--force]
+usage: multica-pi-sbx [harness args...]
+       multica-pi-sbx --version | --probe | --list-models
+       multica-pi-sbx gc [--dry-run]
+       multica-pi-sbx image build [--force] [--platform OS/ARCH]
+       multica-pi-sbx image load TAR [--force]
               [--probe-api-key-env VAR --probe-api-key KEY --probe-provider NAME]
-       sbx-run image check | verify | show | pin
-       sbx-run bootstrap [--check] [--repo <owner>/<repo>]...
+       multica-pi-sbx image check | verify | show | pin
+       multica-pi-sbx bootstrap [--check] [--repo <owner>/<repo>]...
 
 A run resolves the project, the ticket and the run, creates one Docker Sandbox
 named sbx-<project>-<ticket>-<run8>, runs .multica/preflight when present,
@@ -136,7 +136,7 @@ json_models() {
 }
 
 make_temp() {
-    mktemp "${TMPDIR:-/tmp}/sbx-run.XXXXXX"
+    mktemp "${TMPDIR:-/tmp}/multica-pi-sbx.XXXXXX"
 }
 
 random8() {
@@ -680,8 +680,8 @@ write_record() {
 }
 
 remove_sandbox() {
-    if [ "${SBX_RUN_KEEP:-0}" = "1" ]; then
-        note "keeping sandbox $SANDBOX (SBX_RUN_KEEP=1); remove it with \`sbx rm --force $SANDBOX\`"
+    if [ "${MULTICA_PI_SBX_KEEP:-0}" = "1" ]; then
+        note "keeping sandbox $SANDBOX (MULTICA_PI_SBX_KEEP=1); remove it with \`sbx rm --force $SANDBOX\`"
         note "the run record and overlay stay at $RECORD"
         return 0
     fi
@@ -1105,7 +1105,7 @@ write_global_skeleton() {
     umask 077
     cat > "$target" <<'EOF'
 # sbx global credential layer — shared host defaults for every repository.
-# Created by `sbx-run bootstrap`; keep it outside every checkout. Mode 0600.
+# Created by `multica-pi-sbx bootstrap`; keep it outside every checkout. Mode 0600.
 #
 # A credential value never belongs in this file. Name a source instead.
 #
@@ -1250,7 +1250,7 @@ bootstrap_policy() {
     fi
     rm -f "$policy_json"
     if [ "$CHECK" = 1 ]; then
-        report missing "egress: global network allow ** over tcp; run \`sbx-run bootstrap\`"
+        report missing "egress: global network allow ** over tcp; run \`multica-pi-sbx bootstrap\`"
         BOOTSTRAP_FAIL=1
         return 0
     fi

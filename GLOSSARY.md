@@ -9,6 +9,10 @@ per-run **sandbox**, and the `msbx` service box is retired.
 - **Sandbox** — the Docker Sandbox (`sbx` microVM) created for one run. It
   carries Pi, the in-image Multica CLI, the project's services and a private
   Docker daemon; it is removed when the run ends.
+- **Launcher** — `multica-pi-sbx`, the runtime profile's command. It resolves
+  the project, the ticket and the run, merges the global → per-repository →
+  run overlays, creates the sandbox, runs the preflight, execs Pi, streams the
+  run and removes the sandbox.
 - **Run overlay** — the `sbxenv.yaml` the launcher generates for one run,
   outside every checkout: the sandbox name, the mount set, the image pin and
   the run's environment. It is the last layer of the global → per-repository →
@@ -44,10 +48,10 @@ per-run **sandbox**, and the `msbx` service box is retired.
   through a port-forward or `host.docker.internal`.
 - **Throwaway database** — a database inside the sandbox, seeded from a tiny
   fixture and removed with the run. There is no dump store and no promotion.
-- **Probe** — `sbx-run --version`, `--probe` or `--list-models`. A probe answers
-  from the image pin with no project and no sandbox.
-- **Orphan sweep** — `sbx-run gc`: it removes a sandbox whose run record is stale or
-  whose run is gone, and never one with a live run record.
+- **Probe** — `multica-pi-sbx --version`, `--probe` or `--list-models`. A
+  probe answers from the image pin with no project and no sandbox.
+- **Orphan sweep** — `multica-pi-sbx gc`: it removes a sandbox whose run
+  record is stale or whose run is gone, and never one with a live record.
 
 The words *scope*, *lease*, *ticket box*, *block*, *zone*, *store*, *envelope*,
 *tunnels* and *driver* are retired with `msbx` and do not describe the current
