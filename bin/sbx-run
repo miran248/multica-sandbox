@@ -52,9 +52,10 @@ A run resolves the project, the ticket and the run, creates one Docker Sandbox
 named sbx-<project>-<ticket>-<run8>, runs .multica/preflight when present,
 execs Pi, streams the run, propagates the exit status and removes the sandbox.
 
-bootstrap verifies sbx and the login, installs the one global ** TCP egress
-rule and creates the global and per-repository credential layout. --check
-reports the same host state without changing it.
+bootstrap installs sbx when it is missing, verifies the login, installs the one
+global ** TCP egress rule and creates the global and per-repository credential
+layout. --check reports the same host state without changing it. The only
+interactive step is `sbx login`; every other host step is scriptable.
 EOF
 }
 
@@ -198,7 +199,7 @@ require_sbx() {
     case "$SBX_STATE" in
         ok) ;;
         missing)
-            die "sbx is not installed; install Docker Sandboxes (https://docs.docker.com/ai/sandboxes/install/) and run \`sbx login\`"
+            die "sbx is not installed; run \`$NAME bootstrap\` (it installs sbx) and \`sbx login\`"
             ;;
         login)
             die "sbx login is missing or expired; run \`sbx login\`"
@@ -948,13 +949,42 @@ portable_mode() {
 }
 
 # sbx_install_hint prints the platform's documented install command. Installing
-# sbx is the one privileged host step; bootstrap reports it instead of running
-# sudo or brew on the operator's behalf.
+# sbx is the one privileged host step; `bootstrap` runs it non-interactively and
+# falls back to printing this hint only when its installer or the privilege it
+# needs is unavailable.
 sbx_install_hint() {
     case "$(uname -s)" in
         Darwin) printf '%s' 'brew trust docker/tap && brew install docker/tap/sbx' ;;
         Linux) printf '%s' 'curl -fsSL https://get.docker.com | sudo SBX=1 sh' ;;
         *) printf '%s' 'https://docs.docker.com/ai/sandboxes/install/' ;;
+    esac
+}
+
+# sbx_install installs sbx with the platform's documented command and never
+# prompts: it returns non-zero when the installer is missing or the privilege is
+# unavailable, so bootstrap can report the documented command instead.
+sbx_install() {
+    case "$(uname -s)" in
+        Darwin)
+            command -v brew >/dev/null 2>&1 || return 1
+            brew trust docker/tap && brew install docker/tap/sbx
+            ;;
+        Linux)
+            command -v curl >/dev/null 2>&1 || return 1
+            sudo -n true >/dev/null 2>&1 || return 1
+            script=$(make_temp) || return 1
+            if ! curl -fsSL https://get.docker.com >"$script"; then
+                rm -f "$script"
+                return 1
+            fi
+            sudo -n SBX=1 sh "$script"
+            status=$?
+            rm -f "$script"
+            return "$status"
+            ;;
+        *)
+            return 1
+            ;;
     esac
 }
 
@@ -969,9 +999,9 @@ sbx_version() {
 }
 
 # policy_has_global_tcp_allow FILE is true when `sbx policy ls --json` already
-# reports a global network allow of ** over TCP. The rule may be the sbx default
-# or one bootstrap added; either way the egress contract holds, so bootstrap
-# never adds a duplicate.
+# reports an active global network allow of ** over TCP. The rule may be the sbx
+# default or one bootstrap added; either way the egress contract holds, so
+# bootstrap never adds a duplicate. A disabled rule does not count.
 policy_has_global_tcp_allow() {
     tr -d '\n' < "$1" \
         | sed -e 's/{/\
@@ -989,6 +1019,7 @@ policy_has_global_tcp_allow() {
                 ok = (b ~ /"resource_type"[[:space:]]*:[[:space:]]*"network"/) \
                   && (b ~ /"decision"[[:space:]]*:[[:space:]]*"allow"/) \
                   && (b ~ /"scope"[[:space:]]*:[[:space:]]*"global"/) \
+                  && (b ~ /"status"[[:space:]]*:[[:space:]]*"active"/) \
                   && (b ~ /"resources"[[:space:]]*:[[:space:]]*\[[^]]*"[*][*]"/) \
                   && (b ~ /"actions"[[:space:]]*:[[:space:]]*\[[^]]*"net:connect:tcp"/)
                 if (ok) found = 1
@@ -1113,60 +1144,67 @@ write_repo_skeleton() {
 # mode 0600. It merges over global.yaml and under the generated run overlay:
 # a name here wins over the global layer, and the run overlay wins over both.
 #
-# Proxy: declare a built-in service in secrets: and approve its hosts in
-# bindings:; the host proxy injects the value and the sandbox sees a sentinel.
-#
-#   secrets:
-#     github:
-#       command: gh auth token
-#   bindings:
-#     github:
-#       apiKey:
-#         domains:
-#           - api.github.com
+# Proxy: the built-in github service below declares its source as a host
+# command; the host proxy runs it and the sandbox sees only a sentinel. The
+# source needs `gh` authenticated on the host: `gh auth login` once.
 #
 # A custom host (Terraform Cloud, Cloudflare, wrangler) is set with
 # `sbx secret set-custom --sandbox <name> --host <host> --env <name> \
-#   --command '<host command>'` after create and before the preflight.
+#   --command '<host command>'` after create and before the preflight; approve
+# its domains under bindings: here.
 #
 # Read-only directories: kube/, aws/ and gcloud/ beside this file are mounted
 # read-only at their host paths; KUBECONFIG, AWS_CONFIG_FILE,
 # AWS_SHARED_CREDENTIALS_FILE and CLOUDSDK_CONFIG point at them.
 #
 # Environment (the explicit exceptions): a value here reaches a sandbox only
-# when the run overlay names it.
+# when the run overlay names it. The model provider key is one.
 schemaVersion: "1"
 agent: shell
+secrets:
+  github:
+    command: gh auth token
+bindings:
+  github:
+    apiKey:
+      domains:
+        - api.github.com
+        - github.com
 EOF
     umask "$old_umask"
 }
 
 # normalize_repo_arg turns --repo <owner>/<repo> or a git URL into the same
-# normalized <owner>/<repo> key the credential layout uses.
+# normalized <owner>/<repo> key the run derives from `origin` through
+# origin_slug: `.git` stripped, lowercased, non-alphanumerics `-`. A result that
+# is not exactly <owner>/<repo> is refused, so bootstrap can never create a
+# layer the run will not read.
 normalize_repo_arg() {
     raw=$1
     case "$raw" in
         *://*|*@*)
             slug=$(origin_slug "$raw")
-            [ -n "$slug" ] || die "--repo $raw does not name a repository"
-            printf '%s' "$slug"
             ;;
         */*)
-            owner=${raw%%/*}
-            repo=${raw#*/}
-            case "$repo" in
+            case "${raw#*/}" in
                 */*) die "--repo $raw is not <owner>/<repo>" ;;
             esac
-            owner=$(sanitize "$owner")
-            repo=$(sanitize "$repo")
-            [ -n "$owner" ] && [ -n "$repo" ] \
-                || die "--repo $raw is not <owner>/<repo>"
-            printf '%s/%s' "$owner" "$repo"
+            slug=$(origin_slug "$raw")
             ;;
         *)
             die "--repo $raw is not <owner>/<repo>"
             ;;
     esac
+    [ -n "$slug" ] || die "--repo $raw does not name a repository"
+    case "$slug" in
+        */*) owner=${slug%%/*}; repo=${slug#*/} ;;
+        *) die "--repo $raw is not <owner>/<repo>" ;;
+    esac
+    case "$repo" in
+        */*|'') die "--repo $raw is not <owner>/<repo>" ;;
+    esac
+    [ -n "$owner" ] || die "--repo $raw is not <owner>/<repo>"
+    printf '%s/%s' "$owner" "$repo"
 }
 
 bootstrap_layout() {
@@ -1253,21 +1291,30 @@ cmd_bootstrap() {
     done
 
     sbx_state
+    if [ "$SBX_STATE" = "missing" ] && [ "$CHECK" != 1 ]; then
+        report fix "sbx: not installed; installing with \`$(sbx_install_hint)\`"
+        if ! sbx_install; then
+            note "the install did not finish; run the command above, then re-run \`$NAME bootstrap\`"
+        fi
+        sbx_state
+    fi
+    SBX_READY=0
     case "$SBX_STATE" in
+        ok)
+            SBX_READY=1
+            report ok "sbx $(sbx_version) (signed in)"
+            ;;
         missing)
             report missing "sbx: not installed; install with \`$(sbx_install_hint)\`, then run \`sbx login\`"
-            exit 1
+            BOOTSTRAP_FAIL=1
             ;;
         login)
             report missing "sbx login: missing or expired; run \`sbx login\` (the one interactive host step)"
-            exit 1
+            BOOTSTRAP_FAIL=1
             ;;
         daemon)
             report missing "sbx daemon: not reachable; run \`sbx daemon start\`: $SBX_STATE_ERROR"
-            exit 1
-            ;;
-        *)
-            report ok "sbx $(sbx_version) (signed in)"
+            BOOTSTRAP_FAIL=1
             ;;
     esac
 
@@ -1291,9 +1338,12 @@ cmd_bootstrap() {
 
     BOOT_CONFIG=$(config_root)
     bootstrap_layout
-    bootstrap_policy
-
-    report human 'sbx login — the one interactive host step (already signed in)'
+    if [ "$SBX_READY" = 1 ]; then
+        bootstrap_policy
+        report human 'sbx login — the one interactive host step (already signed in)'
+    else
+        report missing "egress: cannot read the sbx policy until sbx is installed and signed in"
+    fi
 
     pin=$(state_root)/image.json
     if [ -f "$pin" ] && [ -n "$(json_string "$pin" digest)" ]; then
@@ -1304,6 +1354,9 @@ cmd_bootstrap() {
 
     if [ -n "$BOOT_REPOS" ]; then
         rm -f "$BOOT_REPOS"
+    fi
+    if [ "$SBX_READY" != 1 ]; then
+        exit 1
     fi
     if [ "$CHECK" = 1 ] && [ "$BOOTSTRAP_FAIL" = 1 ]; then
         exit 1

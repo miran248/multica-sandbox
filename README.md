@@ -83,12 +83,16 @@ The group lives outside every checkout and is created by `sbx-run bootstrap`:
 | `~/.config/sbx/credentials/<owner>/<repo>.yaml` | 0600 |
 | `~/.config/sbx/credentials/<owner>/<repo>/kube/`, `aws/`, `gcloud/` | 0700 |
 
-The files are valid `sbxenv.yaml` layers that name a source — a `command:` or a
-directory — never a value. `bootstrap` never overwrites an existing layer; it
-only enforces the mode, so the operator's credential group is preserved. The
-per-repository layer wins over the global one. A value never enters a checkout
-or the sandbox for a proxied credential; `docker inspect` inside the sandbox
-still exposes a service's environment, which is a stated limit.
+The per-repository file bootstrap creates declares the built-in `github` proxy
+source — `command: gh auth token`, approved for `api.github.com` and
+`github.com` — so the source needs `gh` authenticated on the host. The operator
+adds a custom host (Terraform Cloud, Cloudflare, wrangler) with
+`sbx secret set-custom` and an environment value in the run overlay. `bootstrap`
+never overwrites an existing layer; it only enforces the mode, so the operator's
+credential group is preserved. No credential value is written to these files.
+The per-repository layer wins over the global one. A value never enters a
+checkout or the sandbox for a proxied credential; `docker inspect` inside the
+sandbox still exposes a service's environment, which is a stated limit.
 
 ## Services and databases
 
@@ -149,26 +153,28 @@ sbx-run gc [--dry-run]             # sweep orphaned sandboxes
 
 On a fresh host:
 
-1. Install `sbx` — the one privileged host step:
+1. `sbx-run bootstrap` — install `sbx` when it is missing (the one privileged
+   host step), create the credential layout and report the image pin. When its
+   installer or the privilege it needs is unavailable, bootstrap prints the
+   platform command and exits 1 instead of prompting:
    - macOS: `brew trust docker/tap && brew install docker/tap/sbx`
    - Ubuntu: `curl -fsSL https://get.docker.com | sudo SBX=1 sh`
 2. `sbx login` — the one interactive host step; it stores the Docker account
    credential in the host keychain.
-3. `sbx-run bootstrap` — verify `sbx` and the login, add the one global `**`
-   TCP egress rule, create the credential layout and report the image pin.
-   `--check` reports the same host state without changing anything. Without
-   `--repo` it lays out the checkout it runs from; pass `--repo
-   <owner>/<repo>` (repeatable) for another repository. A repeat run reads the
-   existing `**` rule and adds no duplicate.
+3. `sbx-run bootstrap` again — verify the login and add the one global `**` TCP
+   egress rule. A repeat run reads the existing active rule and adds no
+   duplicate. `--check` reports the same host state without changing anything.
+   Without `--repo` it lays out the checkout it runs from; pass `--repo
+   <owner>/<repo>` (repeatable) for another repository.
 4. `sbx-run image build` — build, load and pin the image.
 5. Register the profile:
    `multica runtime profile create --display-name Pi --runtime-type pi
    --command-name sbx-run`.
 
-`sbx-run` never runs `sudo` or `brew`: the install is the operator's one
-privileged step, printed by `bootstrap` rather than performed by it. `sbx
-login` is the only interactive step; every other host step is scriptable and
-idempotent.
+`bootstrap` performs the `sbx` install non-interactively (`brew` on macOS,
+`sudo -n` for the Ubuntu script); it prints the command only when that is not
+available. `sbx login` is the only interactive step; every other host step is
+scriptable and idempotent.
 
 ## Cutover and rollback
 

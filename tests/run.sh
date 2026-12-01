@@ -674,6 +674,8 @@ case_bootstrap() {
     assert_file_exists "$repo_cred/multica-sandbox.yaml"
     assert_mode "$repo_cred/multica-sandbox.yaml" 600
     assert_file_contains "$repo_cred/multica-sandbox.yaml" "miran248/multica-sandbox"
+    assert_file_contains "$repo_cred/multica-sandbox.yaml" "command: gh auth token"
+    assert_file_contains "$repo_cred/multica-sandbox.yaml" "bindings:"
     assert_dir_exists "$repo_cred/multica-sandbox/kube"
     assert_dir_exists "$repo_cred/multica-sandbox/aws"
     assert_dir_exists "$repo_cred/multica-sandbox/gcloud"
@@ -688,6 +690,17 @@ case_bootstrap() {
     assert_mode "$HOME/.config/sbx/credentials/acme/widget.yaml" 600
     assert_dir_exists "$HOME/.config/sbx/credentials/acme/widget/kube"
 
+    # The run keys the layer from origin_slug; a `.git` suffix and a URL must
+    # land on the same key, not create a second layer the run never reads.
+    run_in "$HOME" bootstrap --repo acme/widget.git
+    assert_status 0
+    assert_file_exists "$HOME/.config/sbx/credentials/acme/widget.yaml"
+    assert_file_absent "$HOME/.config/sbx/credentials/acme/widget-git.yaml"
+
+    run_in "$HOME" bootstrap --repo https://github.com/acme/gadget.git
+    assert_status 0
+    assert_file_exists "$HOME/.config/sbx/credentials/acme/gadget.yaml"
+
     run_in "$HOME" bootstrap --repo a/b/c
     assert_status 1
     assert_err_contains "not <owner>/<repo>"
@@ -698,6 +711,15 @@ case_bootstrap() {
     assert_status 0
     assert_out_contains "existing rule"
     assert_file_empty "$CASE/policy.log"
+
+    # A disabled allow does not satisfy the contract: bootstrap adds an active
+    # one rather than reporting the disabled rule as existing.
+    new_case bootstrap_policy_disabled
+    printf 'allow|global|**|net:connect:tcp|network|disabled\n' > "$CASE/policy.rules"
+    run_in "$HOME" bootstrap
+    assert_status 0
+    assert_sbx_contains "policy allow network --protocol tcp **"
+    assert_file_contains "$CASE/policy.log" "network --protocol tcp **"
 
     new_case bootstrap_policy_fail
     SBX_POLICY_ALLOW_FAIL=1 run_in "$HOME" bootstrap
@@ -718,6 +740,80 @@ case_bootstrap() {
     assert_status 1
     assert_out_contains "sbx: not installed"
     assert_out_contains "install"
+
+    # bootstrap installs sbx with the platform command when it is missing, then
+    # re-checks the host; --check never installs.
+    new_case bootstrap_install
+    rm -f "$CASE/bin/sbx"
+    mkdir -p "$CASE/install"
+    cat > "$CASE/install/uname" <<'EOF'
+#!/bin/sh
+printf 'Darwin\n'
+EOF
+    cat > "$CASE/install/brew" <<EOF
+#!/bin/sh
+printf '%s\n' "\$*" >> "$CASE/install.log"
+if [ "\$1" = "install" ]; then
+    ln -s "$HERE/fake-sbx" "$CASE/bin/sbx"
+fi
+EOF
+    chmod +x "$CASE/install/uname" "$CASE/install/brew"
+    PATH="$CASE/install:$CASE/bin:/usr/bin:/bin:/usr/sbin:/sbin" run_in "$HOME" bootstrap
+    assert_status 0
+    assert_file_contains "$CASE/install.log" "trust docker/tap"
+    assert_file_contains "$CASE/install.log" "install docker/tap/sbx"
+    assert_file_exists "$HOME/.config/sbx/global.yaml"
+    assert_sbx_contains "policy allow network --protocol tcp **"
+
+    new_case bootstrap_check_no_install
+    rm -f "$CASE/bin/sbx"
+    mkdir -p "$CASE/install"
+    cat > "$CASE/install/uname" <<'EOF'
+#!/bin/sh
+printf 'Darwin\n'
+EOF
+    cat > "$CASE/install/brew" <<EOF
+#!/bin/sh
+printf '%s\n' "\$*" >> "$CASE/install.log"
+ln -s "$HERE/fake-sbx" "$CASE/bin/sbx"
+EOF
+    chmod +x "$CASE/install/uname" "$CASE/install/brew"
+    PATH="$CASE/install:$CASE/bin:/usr/bin:/bin:/usr/sbin:/sbin" run_in "$HOME" bootstrap --check
+    assert_status 1
+    assert_out_contains "sbx: not installed"
+    assert_file_absent "$CASE/install.log"
+    assert_file_absent "$HOME/.config/sbx/global.yaml"
+
+    # An installer or a privilege that is not available falls back to printing
+    # the documented command instead of prompting.
+    new_case bootstrap_install_unavailable
+    rm -f "$CASE/bin/sbx"
+    mkdir -p "$CASE/install"
+    cat > "$CASE/install/uname" <<'EOF'
+#!/bin/sh
+printf 'Darwin\n'
+EOF
+    chmod +x "$CASE/install/uname"
+    PATH="$CASE/install:/usr/bin:/bin:/usr/sbin:/sbin" run_in "$HOME" bootstrap
+    assert_status 1
+    assert_out_contains "sbx: not installed"
+    assert_out_contains "brew install docker/tap/sbx"
+
+    new_case bootstrap_install_no_privilege
+    rm -f "$CASE/bin/sbx"
+    mkdir -p "$CASE/install"
+    cat > "$CASE/install/uname" <<'EOF'
+#!/bin/sh
+printf 'Linux\n'
+EOF
+    cat > "$CASE/install/sudo" <<'EOF'
+#!/bin/sh
+exit 1
+EOF
+    chmod +x "$CASE/install/uname" "$CASE/install/sudo"
+    PATH="$CASE/install:$CASE/bin:/usr/bin:/bin:/usr/sbin:/sbin" run_in "$HOME" bootstrap
+    assert_status 1
+    assert_out_contains "sudo SBX=1 sh"
 
     new_case bootstrap_login
     SBX_LS_ERROR="sbx login required" run_in "$HOME" bootstrap --check
