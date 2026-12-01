@@ -1,8 +1,8 @@
 # multica-sandbox
 
 One Docker Sandbox per run, with Pi inside, on the machine that runs the agent.
-The `sbx-run` launcher creates the sandbox, mounts the run's paths, runs the
-project's preflight, execs Pi, streams the task and removes the sandbox. The
+The `multica-pi-sbx` launcher creates the sandbox, mounts the run's paths, runs
+the project's preflight, execs Pi, streams the task and removes the sandbox. The
 project's services run in the sandbox's own Docker Engine; a stateful database
 stays outside. The host keeps Docker, `sbx`, the launcher and the image — no
 `msbx` box or its host-side state.
@@ -13,15 +13,18 @@ decision and the rejected alternatives are
 
 ## Status
 
-Spec 0003 is approved on `spec/mir-332`. Delivery stage 2 lands `bin/sbx-run`
-and removes the `msbx` engine; stage 3 builds and pins the image, stage 4
-bootstraps the host and the credential layout, and the final-stage release cuts
-over to the Pi profile and merges `spec/mir-332` into `main`.
+Spec 0003 is approved and released to `main` as `95c9fc9`. The current slice,
+[MIR-340](https://multica.ai/miran248/issues/MIR-340), renames the launcher to
+`multica-pi-sbx`: the spec amendment and these documents into `spec/mir-340`
+first, then the launcher, the shell suites and CI, then the host reinstall and
+the release to `main`. The previous slice (`spec/mir-332`) delivered the
+launcher, the image, the host bootstrap and the cutover; the `msbx` engine is
+gone.
 
 ## A run
 
 ```
-daemon → sbx-run (host)
+daemon → multica-pi-sbx (host)
        → resolve project + ticket + run
        → merge global → per-repository → run overlays
        → sbx env create --name sbx-<project>-<ticket>-<run8> --force <global> <repo> <run>
@@ -75,7 +78,8 @@ command.
 | read-only directory | kubectl, AWS, gcloud — tools that sign or run an exec plugin | `kube/`, `aws/`, `gcloud/` mounted read-only at their host paths, pointed at by `KUBECONFIG`, `AWS_*` and `CLOUDSDK_CONFIG` |
 | environment | the model provider key, and any other non-proxied value | the explicit `env:` of the run overlay |
 
-The group lives outside every checkout and is created by `sbx-run bootstrap`:
+The group lives outside every checkout and is created by
+`multica-pi-sbx bootstrap`:
 
 | Path | Mode |
 | --- | --- |
@@ -117,9 +121,9 @@ launcher never does.
 
 One locally built image for every repository: Pi, the in-image `multica` CLI,
 git/gh, terraform, wrangler, hcloud, scw, kubectl, Docker CLI and Compose,
-`sudo`, jq, ripgrep and the language toolchains. `sbx-run image build` builds
-it, saves it, loads it with `sbx template load`, resolves the digest and records
-`pi --version` and `pi --list-models` in
+`sudo`, jq, ripgrep and the language toolchains. `multica-pi-sbx image build`
+builds it, saves it, loads it with `sbx template load`, resolves the digest and
+records `pi --version` and `pi --list-models` in
 `$XDG_STATE_HOME/sbx/image.json`. Every run names the digest with
 `pullPolicy: never`; a moved tag is refused. There is no registry and no
 per-repository image.
@@ -134,47 +138,56 @@ host command. When it is absent, the agent takes over.
 
 ## Probes
 
-`sbx-run --version`, `--probe` and `--list-models` answer from the image pin
-with no project, no sandbox and no checkout. A missing pin exits 1 with the
-build/load instruction. Any other argv is a task run.
+`multica-pi-sbx --version`, `--probe` and `--list-models` answer from the
+image pin with no project, no sandbox and no checkout. A missing pin exits 1
+with the build/load instruction. Any other argv is a task run.
 
 ## Commands
 
 ```sh
-sbx-run [harness args...]          # create, preflight, exec Pi, remove
-sbx-run --version | --probe | --list-models
-sbx-run image build|load|pin|show  # build, load, pin, print the image pin
-sbx-run bootstrap [--check] [--repo <owner>/<repo>]...
-                                   # host setup and the credential layout
-sbx-run gc [--dry-run]             # sweep orphaned sandboxes
+multica-pi-sbx [harness args...]          # create, preflight, exec Pi, remove
+multica-pi-sbx --version | --probe | --list-models
+multica-pi-sbx image build|load|pin|show  # build, load, pin, print the pin
+multica-pi-sbx bootstrap [--check] [--repo <owner>/<repo>]...
+                                          # host setup and the credential layout
+multica-pi-sbx gc [--dry-run]             # sweep orphaned sandboxes
 ```
 
 ## Host setup
 
 On a fresh host:
 
-1. `sbx-run bootstrap` — install `sbx` when it is missing (the one privileged
-   host step), create the credential layout and report the image pin. When its
-   installer or the privilege it needs is unavailable, bootstrap prints the
-   platform command and exits 1 instead of prompting:
+1. `multica-pi-sbx bootstrap` — install `sbx` when it is missing (the one
+   privileged host step), create the credential layout and report the image
+   pin. When its installer or the privilege it needs is unavailable, bootstrap
+   prints the platform command and exits 1 instead of prompting:
    - macOS: `brew trust docker/tap && brew install docker/tap/sbx`
    - Ubuntu: `curl -fsSL https://get.docker.com | sudo SBX=1 sh`
 2. `sbx login` — the one interactive host step; it stores the Docker account
    credential in the host keychain.
-3. `sbx-run bootstrap` again — verify the login and add the one global `**` TCP
-   egress rule. A repeat run reads the existing active rule and adds no
+3. `multica-pi-sbx bootstrap` again — verify the login and add the one global
+   `**` TCP egress rule. A repeat run reads the existing active rule and adds no
    duplicate. `--check` reports the same host state without changing anything.
    Without `--repo` it lays out the checkout it runs from; pass `--repo
    <owner>/<repo>` (repeatable) for another repository.
-4. `sbx-run image build` — build, load and pin the image.
+4. `multica-pi-sbx image build` — build, load and pin the image.
 5. Register the profile:
    `multica runtime profile create --display-name Pi --runtime-type pi
-   --command-name sbx-run`.
+   --command-name "$HOME/bin/multica-pi-sbx"`. The value is the per-machine
+   absolute path: the daemon resolves the command against its own `PATH` and
+   does not carry `~/bin`. On a host whose Pi profile already exists, the same
+   move is one call, `multica runtime profile update <profile-id>` with
+   `--command-name "$HOME/bin/multica-pi-sbx"`; the id, type, enabled state and
+   the agent bindings are unchanged, so the seats stay online.
 
 `bootstrap` performs the `sbx` install non-interactively (`brew` on macOS,
 `sudo -n` for the Ubuntu script); it prints the command only when that is not
 available. `sbx login` is the only interactive step; every other host step is
 scriptable and idempotent.
+
+`~/bin/multica-pi-sbx` is the install. The previous launcher is kept at its old
+path as the rollback half until the release readback, so the rollback is one
+`--command-name` call back to it; the release records the path.
 
 ## Cutover and rollback
 
@@ -188,13 +201,13 @@ recorded checks.
 
 ## Repository
 
-`bin/sbx-run` is the launcher, `image/` the pinned image, `tests/` the shell
-tests, and `docs/` the decision and the contract. There is no build step and no
-binary to distribute: the `msbx` Cargo workspace, cargo-dist and the Homebrew
-formula are retired with the box.
+`bin/multica-pi-sbx` is the launcher, `image/` the pinned image, `tests/` the
+shell tests, and `docs/` the decision and the contract. There is no build step
+and no binary to distribute: the `msbx` Cargo workspace, cargo-dist and the
+Homebrew formula are retired with the box.
 
 ```sh
-shellcheck bin/sbx-run
+shellcheck bin/multica-pi-sbx
 tests/run.sh
-bin/sbx-run --probe
+bin/multica-pi-sbx --probe
 ```

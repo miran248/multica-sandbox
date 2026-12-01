@@ -21,16 +21,16 @@ image/
 ## Build, load and pin
 
 ```sh
-bin/sbx-run image build       # docker buildx build --load, docker save,
-                              # sbx template load, resolve the digest, probe,
-                              # write $XDG_STATE_HOME/sbx/image.json
-bin/sbx-run image check       # validate manifest.json without Docker
-bin/sbx-run image verify      # create a sandbox from the pin, compare Pi
-                              # --version and --list-models with the pin
-bin/sbx-run image load TAR    # load a tar another host built from its own
-                              # RepoTags, then pin it
-bin/sbx-run image pin         # print the pinned digest
-bin/sbx-run image show        # print the pin file
+bin/multica-pi-sbx image build     # docker buildx build --load, docker save,
+                                   # sbx template load, resolve the digest,
+                                   # probe, write $XDG_STATE_HOME/sbx/image.json
+bin/multica-pi-sbx image check     # validate manifest.json without Docker
+bin/multica-pi-sbx image verify    # create a sandbox from the pin, compare Pi
+                                   # --version and --list-models with the pin
+bin/multica-pi-sbx image load TAR  # load a tar another host built from its own
+                                   # RepoTags, then pin it
+bin/multica-pi-sbx image pin       # print the pinned digest
+bin/multica-pi-sbx image show      # print the pin file
 ```
 
 `image build` reads `manifest.json`, refuses an unpinned reference, passes every
