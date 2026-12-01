@@ -207,7 +207,9 @@ host daemon is not reachable.
 itself. The image entrypoint runs a loopback forwarder from
 `127.0.0.1:$MULTICA_DAEMON_PORT` to
 `host.docker.internal:$MULTICA_DAEMON_PORT` (socat, present in the image); the
-`**` egress policy permits the connection. The path the CLI sends is the
+`**` egress policy permits the connection. The forwarder is detached from the
+exec's stdin/stdout/stderr: it must not hold the run's output open after Pi
+exits. The path the CLI sends is the
 identical workdir path, which the daemon writes on the host and the sandbox
 sees through the bind. `MULTICA_CLI_PATH` is rewritten to the in-image CLI at
 `/usr/local/bin/multica`; every other `MULTICA_*` name passes through.

@@ -105,6 +105,7 @@ check "Pi's assets are read-only" contains 'chmod -R a-w /opt/sbx/pi /opt/sbx/pi
 check "the entrypoint seeds the agent dir" contains 'SBX_AGENT_DIR' "$ENTRYPOINT"
 check "the entrypoint points ~/.pi at the agent dir" contains 'ln -sfn "$SBX_AGENT_DIR"' "$ENTRYPOINT"
 check "the entrypoint forwards the daemon port" contains 'socat' "$ENTRYPOINT"
+check "the daemon forwarder does not inherit the run's stdio" contains '</dev/null >/dev/null 2>&1 &' "$ENTRYPOINT"
 check "the entrypoint execs the real Pi" contains 'exec "$PI_BIN" "$@"' "$ENTRYPOINT"
 
 # The run names the digest alone, and a load of the pinned tag is refused
