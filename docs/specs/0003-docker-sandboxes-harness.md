@@ -448,7 +448,7 @@ orphan before it creates, so a repeated run cannot accumulate sandboxes.
 | Situation | Result |
 | --- | --- |
 | `sbx` missing, daemon stopped | exit 1, name the install/start command, no fallback |
-| `sbx login` missing or expired | exit 1, name `sbx login` |
+| `sbx login` missing or expired | sign in from the keychain token once, else exit 1 naming both |
 | image pin or template missing | exit 1, name `multica-pi-sbx image build\|load\|pin` |
 | workdir outside `$HOME` or under `~/projects` | exit 1 before create |
 | ticket unresolved | exit 1, name the marker, the branch and the fix |
@@ -624,8 +624,17 @@ Risks to record and watch:
   is a deliberate v1 choice, not an accident.
 - The sandbox's private Docker daemon costs boot time and disk per run; a
   stateful database outside is the only state that survives.
-- `sbx login` can expire. The failure is loud and one command from fixed; there
-  is no cached fallback.
+- `sbx login` can expire. The launcher signs in again from a Docker access token
+  kept as a keychain generic password (service `multica-pi-sbx`, account = the
+  Docker username), so an expired session renews inside the run instead of
+  stopping it. Without the item the failure is loud and one command from fixed;
+  there is no other fallback, and the token is a long-lived host credential —
+  scope it to read (`Read`) and revoke it with the account.
+- The keychain item is read by the launcher — the profile command the daemon
+  starts on the host. It is not reachable from an agent's tool sandbox, which
+  cannot write the login keychain; a login attempted there fails with
+  `saving credentials: Keychain Error`. This is why the renewal lives in the
+  launcher rather than in a task command.
 
 After the release merge, the Planner's acceptance reads back the cutover on
 the released head; the cancelled sweep runs in the run that cancels the epic.

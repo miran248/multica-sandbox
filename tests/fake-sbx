@@ -22,6 +22,10 @@
 #   SBX_POLICY_LOG        `sbx policy allow` invocations
 #   SBX_POLICY_ALLOW_FAIL if 1, `sbx policy allow` fails
 #   SBX_POLICY_ERROR      if set, `sbx policy ls` fails with this stderr
+#   SBX_LOGIN_ERROR       if set, `sbx login` fails with this stderr
+#   SBX_LOGIN_MARKER      file `sbx login` creates; while it exists, `ls`
+#                         reports a live session even when SBX_LS_ERROR is set
+#   SBX_LOGIN_STDIN       file `sbx login` copies its stdin to
 
 set -u
 
@@ -56,7 +60,25 @@ policy_json() {
 verb=${1:-}
 shift || true
 case "$verb" in
+    login)
+        if [ -n "${SBX_LOGIN_STDIN:-}" ]; then
+            cat > "$SBX_LOGIN_STDIN"
+        else
+            cat >/dev/null
+        fi
+        if [ -n "${SBX_LOGIN_ERROR:-}" ]; then
+            printf '%s\n' "$SBX_LOGIN_ERROR" >&2
+            exit 1
+        fi
+        if [ -n "${SBX_LOGIN_MARKER:-}" ]; then
+            : > "$SBX_LOGIN_MARKER"
+        fi
+        printf 'Login Succeeded\n'
+        ;;
     ls)
+        if [ -n "${SBX_LOGIN_MARKER:-}" ] && [ -f "$SBX_LOGIN_MARKER" ]; then
+            SBX_LS_ERROR=
+        fi
         case "${1:-}" in
             -q)
                 if [ -n "${SBX_LS_ERROR:-}" ]; then

@@ -164,7 +164,9 @@ On a fresh host:
    - macOS: `brew trust docker/tap && brew install docker/tap/sbx`
    - Ubuntu: `curl -fsSL https://get.docker.com | sudo SBX=1 sh`
 2. `sbx login` — the one interactive host step; it stores the Docker account
-   credential in the host keychain.
+   credential in the host keychain. Keep a Docker access token beside it so the
+   session renews itself (see below):
+   `security add-generic-password -s multica-pi-sbx -a <docker-user> -w`.
 3. `multica-pi-sbx bootstrap` again — verify the login and add the one global
    `**` TCP egress rule. A repeat run reads the existing active rule and adds no
    duplicate. `--check` reports the same host state without changing anything.
@@ -184,6 +186,28 @@ On a fresh host:
 `sudo -n` for the Ubuntu script); it prints the command only when that is not
 available. `sbx login` is the only interactive step; every other host step is
 scriptable and idempotent.
+
+## Self-renewing login
+
+A run does not wait for a host prompt. When `sbx` reports no session,
+`multica-pi-sbx` reads a Docker access token from a macOS generic-password
+item and signs in again before it creates the sandbox:
+
+```sh
+security add-generic-password -s multica-pi-sbx -a <docker-user> -w
+```
+
+The service defaults to the launcher's name and the account to the item's own
+account attribute; `MULTICA_PI_SBX_KEYCHAIN_SERVICE` and
+`MULTICA_PI_SBX_KEYCHAIN_ACCOUNT` override them. The token reaches `sbx login
+--password-stdin` on stdin and never argv, a file, or the launcher's output.
+Without the item the run stops with `sbx login`, as before.
+
+The item is read by the launcher, which the daemon runs as a host process — not
+by the agent's tool sandbox, whose file policy cannot write the login keychain
+(a login attempted from there fails with `saving credentials: Keychain Error`).
+Renewing the session from the host is therefore the supported second half of
+the interactive step.
 
 `~/bin/multica-pi-sbx` is the install. The previous launcher is kept at its old
 path as the rollback half until the release readback, so the rollback is one

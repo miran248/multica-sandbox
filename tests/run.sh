@@ -40,6 +40,7 @@ new_case() {
     ln -s "$HERE/fake-sbx" "$CASE/bin/sbx"
     ln -s "$HERE/fake-multica" "$CASE/bin/multica"
     ln -s "$HERE/fake-docker" "$CASE/bin/docker"
+    ln -s "$HERE/fake-security" "$CASE/bin/security"
     HOME=$CASE/home
     export HOME
     PATH=$CASE/bin:/usr/bin:/bin:/usr/sbin:/sbin
@@ -68,6 +69,12 @@ new_case() {
     unset SBX_PI_VERSION SBX_PI_MODELS SBX_DOCKER_PLATFORM
     unset SBX_BUILD_DIGEST SBX_BUILD_FAIL
     unset SBX_POLICY_ALLOW_FAIL SBX_POLICY_ERROR
+    unset SBX_LOGIN_ERROR SBX_LOGIN_MARKER SBX_LOGIN_STDIN
+    unset FAKE_KEYCHAIN_ACCOUNT FAKE_KEYCHAIN_TOKEN FAKE_KEYCHAIN_LOG
+    unset MULTICA_PI_SBX_KEYCHAIN_SERVICE MULTICA_PI_SBX_KEYCHAIN_ACCOUNT
+    FAKE_KEYCHAIN_LOG=$CASE/keychain.log
+    export FAKE_KEYCHAIN_LOG
+    : > "$CASE/keychain.log"
     : > "$CASE/sbx.log"
     : > "$CASE/exec.log"
     : > "$CASE/rm.log"
@@ -1072,6 +1079,66 @@ case_environment_failures() {
     SBX_LS_ERROR="sbx login required" MULTICA_TASK_ID=cccccccc run_in "$HOME/work/repo"
     assert_status 1
     assert_err_contains "sbx login"
+    assert_err_contains "no keychain item for service multica-pi-sbx"
+
+    new_case keychain_signin
+    make_repo "$HOME/work/repo"
+    write_pin
+    write_layers
+    FAKE_KEYCHAIN_ACCOUNT=miran248 \
+    FAKE_KEYCHAIN_TOKEN=dckr_pat_fixture \
+    SBX_LS_ERROR="sbx login required" \
+    SBX_LOGIN_MARKER="$CASE/logged-in" \
+    SBX_LOGIN_STDIN="$CASE/login.stdin" \
+    MULTICA_TASK_ID=dddddddd run_in "$HOME/work/repo"
+    assert_status 0
+    assert_err_contains "signed in from the keychain"
+    assert_sbx_contains "login --username miran248 --password-stdin"
+    assert_sbx_contains "env create --name sbx-multica-sandbox-mir-334-dddddddd"
+    assert_file_contains "$CASE/login.stdin" "dckr_pat_fixture"
+    assert_file_contains "$CASE/keychain.log" "find-generic-password -s multica-pi-sbx -a miran248 -w"
+
+    new_case keychain_signin_overrides
+    make_repo "$HOME/work/repo"
+    write_pin
+    write_layers
+    FAKE_KEYCHAIN_ACCOUNT=dockeruser \
+    FAKE_KEYCHAIN_TOKEN=dckr_pat_second \
+    SBX_LS_ERROR="sbx login required" \
+    SBX_LOGIN_MARKER="$CASE/logged-in" \
+    SBX_LOGIN_STDIN="$CASE/login.stdin" \
+    MULTICA_PI_SBX_KEYCHAIN_SERVICE=multica-sbx-custom \
+    MULTICA_PI_SBX_KEYCHAIN_ACCOUNT=dockeruser \
+    MULTICA_TASK_ID=edededed run_in "$HOME/work/repo"
+    assert_status 0
+    assert_sbx_contains "login --username dockeruser --password-stdin"
+    assert_file_contains "$CASE/keychain.log" "find-generic-password -s multica-sbx-custom -a dockeruser -w"
+    assert_file_contains "$CASE/login.stdin" "dckr_pat_second"
+
+    new_case keychain_signin_fails
+    make_repo "$HOME/work/repo"
+    write_pin
+    write_layers
+    FAKE_KEYCHAIN_ACCOUNT=miran248 \
+    FAKE_KEYCHAIN_TOKEN=dckr_pat_fixture \
+    SBX_LS_ERROR="sbx login required" \
+    SBX_LOGIN_ERROR="saving credentials: Keychain Error. (100001)" \
+    MULTICA_TASK_ID=eeeeeeee run_in "$HOME/work/repo"
+    assert_status 1
+    assert_err_contains "keychain sign-in failed"
+    assert_err_contains "Keychain Error"
+    assert_sbx_not_contains "env create"
+
+    new_case keychain_signin_token_missing
+    make_repo "$HOME/work/repo"
+    write_pin
+    FAKE_KEYCHAIN_ACCOUNT=miran248 \
+    SBX_LS_ERROR="sbx login required" \
+    MULTICA_TASK_ID=efefefef run_in "$HOME/work/repo"
+    assert_status 1
+    assert_err_contains "cannot read the keychain item multica-pi-sbx/miran248"
+    assert_sbx_not_contains "login"
+    assert_sbx_not_contains "env create"
 
     new_case daemon_stopped
     make_repo "$HOME/work/repo"
