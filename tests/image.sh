@@ -116,6 +116,8 @@ check "the image load refuses the pinned tag before loading" contains 'it retags
 
 check "the baseline settings load the pinned packages" contains '/opt/sbx/pi-packages/node_modules/pi-subagents' "$REPO/image/agent/baseline/agent/settings.json"
 check "the baseline settings load pi-web-access" contains '/opt/sbx/pi-packages/node_modules/pi-web-access' "$REPO/image/agent/baseline/agent/settings.json"
+check "the baseline settings tune deepseek-flash compaction" contains 'deepseek/deepseek-flash' "$REPO/image/agent/baseline/agent/settings.json"
+check "the baseline settings reserve 200k for the 1M models" contains '"reserveTokens": 200000' "$REPO/image/agent/baseline/agent/settings.json"
 for role in general planner implementer reviewer release; do
     check "the $role role overlay exists" test -f "$REPO/image/agent/roles/$role/agent/APPEND_SYSTEM.md"
 done
