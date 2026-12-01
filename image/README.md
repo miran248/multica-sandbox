@@ -94,7 +94,9 @@ missing runtime is an image change for every project, never a run-time install.
 2. Symlink `~/.pi` to the agent dir, so Pi's home is the mounted host dir.
 3. Start a `socat` forwarder from `127.0.0.1:$MULTICA_DAEMON_PORT` to
    `host.docker.internal:$MULTICA_DAEMON_PORT` when the daemon set the port, so
-   the in-image CLI's hard-coded loopback reaches the daemon.
+   the in-image CLI's hard-coded loopback reaches the daemon. The forwarder is
+   detached from the exec's stdin/stdout/stderr, so it cannot keep the run's
+   output open after Pi exits.
 4. Run `gh auth setup-git` when `GH_TOKEN` is present, so HTTPS remotes push.
 5. `exec` the real Pi binary with the run's argv.
 

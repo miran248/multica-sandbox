@@ -41,9 +41,13 @@ fi
 # that is the sandbox itself, so forward the daemon port from loopback to the
 # host through the sbx proxy. The `**` egress policy permits the connection.
 if [ -n "${MULTICA_DAEMON_PORT:-}" ]; then
+    # Detach the forwarder from the exec session's stdio. If it inherits the
+    # run's stdout/stderr, `sbx env exec` waits for the forwarder after Pi
+    # exits, so the run never reaches a terminal state.
     socat \
         "TCP-LISTEN:${MULTICA_DAEMON_PORT},bind=127.0.0.1,fork,reuseaddr" \
-        "TCP:host.docker.internal:${MULTICA_DAEMON_PORT}" &
+        "TCP:host.docker.internal:${MULTICA_DAEMON_PORT}" \
+        </dev/null >/dev/null 2>&1 &
 fi
 
 # HTTPS remotes need a credential helper. `gh` reads GH_TOKEN from the
