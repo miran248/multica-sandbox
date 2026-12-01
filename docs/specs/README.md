@@ -4,8 +4,11 @@ Approved specs only. One file per result, cited by the Multica issue that
 approved it at a commit.
 
 - [0003 — Sandbox-native harness: Pi per run in Docker Sandboxes](0003-docker-sandboxes-harness.md)
-  ([MIR-333](https://multica.ai/miran248/issues/MIR-333)) — proposed;
-  approved when its pull request merges into `spec/mir-332`.
+  ([MIR-333](https://multica.ai/miran248/issues/MIR-333)) — approved on
+  `spec/mir-332`, released to `main` as `95c9fc9`; amended by
+  [MIR-340](https://multica.ai/miran248/issues/MIR-340) — the launcher is
+  `multica-pi-sbx` — approved when that amendment's pull request merges into
+  `spec/mir-340`.
 - [0001 — Per-epic sandbox on Docker Compose](0001-per-epic-sandbox.md)
   ([MIR-178](https://multica.ai/miran248/issues/MIR-178)) — approved; superseded
   by 0003.

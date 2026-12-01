@@ -4,16 +4,18 @@
 - Decisions: [docs/adr/](adr/); approved specs: [docs/specs/](specs/)
 - Contract: [specs/0003-docker-sandboxes-harness.md](specs/0003-docker-sandboxes-harness.md);
   decision: [adr/0003-docker-sandboxes-harness.md](adr/0003-docker-sandboxes-harness.md)
-- Launcher: `bin/sbx-run` — the overlay merge, the mount set, the preflight, the
-  probes and the orphan sweep. It is the runtime profile's command.
+- Launcher: `bin/multica-pi-sbx` — the overlay merge, the mount set, the
+  preflight, the probes and the orphan sweep. It is the runtime profile's
+  command.
 - Image: [image/README.md](../image/README.md) — the one locally built image
-  and `image/manifest.json`, its only version source. `sbx-run image build`
-  builds, `sbx template load`s and pins it by digest; `image check` validates the
-  manifest and `image verify` re-runs Pi from the pin.
-- Bootstrap: `sbx-run bootstrap [--check] [--repo <owner>/<repo>]...` — installs
-  `sbx` when it is missing, verifies `sbx login` (the one interactive host
-  step), adds the one global `**` TCP egress rule, and creates the global and
-  per-repository credential layout with the `kube/`, `aws/` and `gcloud/`
+  and `image/manifest.json`, its only version source.
+  `multica-pi-sbx image build` builds, `sbx template load`s and pins it by
+  digest; `image check` validates the manifest and `image verify` re-runs Pi
+  from the pin.
+- Bootstrap: `multica-pi-sbx bootstrap [--check] [--repo <owner>/<repo>]...` —
+  installs `sbx` when it is missing, verifies `sbx login` (the one interactive
+  host step), adds the one global `**` TCP egress rule, and creates the global
+  and per-repository credential layout with the `kube/`, `aws/` and `gcloud/`
   directories and the built-in `github` proxy source. `--check` reports the
   same host state without changing it.
 - Tests: [tests/run.sh](../tests/run.sh) — the launcher's external behaviour

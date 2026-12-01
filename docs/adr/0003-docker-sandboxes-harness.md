@@ -1,8 +1,12 @@
 # 0003 — One Docker Sandbox per run, Pi inside, and the `msbx` box retired
 
 Status: accepted when the spec pull request for
-[spec 0003](../specs/0003-docker-sandboxes-harness.md) merges into
-`spec/mir-332`. Epic: [MIR-332](https://multica.ai/miran248/issues/MIR-332).
+[spec 0003](../specs/0003-docker-sandboxes-harness.md) merged into
+`spec/mir-332`. Epic: [MIR-332](https://multica.ai/miran248/issues/MIR-332);
+amended by [MIR-340](https://multica.ai/miran248/issues/MIR-340) — the launcher
+is `multica-pi-sbx` (see
+[Amendment](#amendment--the-launcher-is-multica-pi-sbx)), approved when that
+amendment's pull request merges into `spec/mir-340`.
 Supersedes [ADR 0001](0001-per-epic-sandbox.md) and ADR 0002 wholesale.
 MIR-270's acceptance is superseded; ADR 0002's record lives on the
 `spec/mir-270` integration branch, which was never merged to `main`, and is
@@ -87,12 +91,13 @@ state.
    `multica` CLI, terraform, wrangler, hcloud, scw, kubectl, jq, ripgrep, Rust
    and pnpm. The run names the digest with `pullPolicy: never`; a moved tag is
    refused. There is no registry and no per-repository image.
-9. **The launcher is `sbx-run`, a POSIX shell script.** It resolves the
+9. **The launcher is `multica-pi-sbx`, a POSIX shell script.** It resolves the
    project, the ticket and the run, writes the run overlay, creates the
    sandbox, runs the preflight, execs Pi, removes the sandbox, propagates the
    exit status, answers `--probe`/`--list-models` without a project or a
-   sandbox, and sweeps orphans. It is registered as the custom runtime
-   profile's command with `--runtime-type pi` and no fixed args.
+   sandbox, and sweeps orphans. The runtime profile's `command_name` is the
+   per-machine absolute path to it (`~/bin/multica-pi-sbx`), with
+   `--runtime-type pi` and no fixed args.
 10. **Probes answer from the image pin.** `--version`, `--probe` and
     `--list-models` read the pin and the build manifest; they create no
     project, no sandbox and no run record.
@@ -172,3 +177,36 @@ state.
 - The freeze latches once this spec merges and any child is in a started
   status. A real change after that is a new epic; the affected acceptance is
   recorded as superseded and cited.
+
+## Amendment — the launcher is `multica-pi-sbx`
+
+Approved when its pull request merges into `spec/mir-340`. Epic:
+[MIR-340](https://multica.ai/miran248/issues/MIR-340). [Spec
+0003](../specs/0003-docker-sandboxes-harness.md) carries the contract detail;
+this amendment records what the decision above changed.
+
+The decision above stands except for the launcher's command and the one host
+step that registers it. The launcher's command read as a subcommand of Docker's
+`sbx` Sandboxes CLI and collided with any other `sbx-*` tool on the host, so the
+command is now `multica-pi-sbx`. One copy is installed at
+`~/bin/multica-pi-sbx`, and the runtime profile's `command_name` is that
+absolute path — not a bare name, because the daemon resolves the command against
+its own `PATH` and does not carry `~/bin`. The Pi profile keeps its id, type,
+enabled state, empty fixed args and the five agent bindings; only `command_name`
+moves, in one `--command-name` call to that path, so the seats stay online.
+
+The `sbx` name belongs to the substrate and stays: the `sbx` CLI and its
+subcommands, the `SBX_*` values that configure it, the sandbox name, and the
+state and config paths. `sbx login` is unchanged and is still the one
+interactive host step.
+
+The rollback is one `--command-name` call back to the previous launcher's path,
+which the release keeps in place as rollback material until the Planner's
+readback; after the readback the release is the rollback.
+
+### Rejected alternative — keeping the bare `sbx-*` name
+
+A bare `sbx-*` launcher name reads as part of Docker's `sbx` CLI, which is the
+tool the launcher drives, and collides with any other `sbx-*` tool on the host.
+Namespacing the command under `multica-pi-` says whose launcher it is and what
+it drives, at the cost of one reinstall and one profile call.

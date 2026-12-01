@@ -1,8 +1,14 @@
 # 0003 — Sandbox-native harness: Pi per run in Docker Sandboxes
 
-Status: proposed. Approved when its pull request merges into `spec/mir-332`.
-Epic: [MIR-332](https://multica.ai/miran248/issues/MIR-332).
-integration: MIR-332. Integration branch: `spec/mir-332`.
+Status: approved; merged into `spec/mir-332` and released to `main` as
+`95c9fc9`. Amended by [MIR-340](https://multica.ai/miran248/issues/MIR-340):
+the launcher is `multica-pi-sbx` — see
+[Amendment](#amendment--the-launcher-is-multica-pi-sbx). The amendment is
+approved when its pull request merges into `spec/mir-340`.
+Epic: [MIR-332](https://multica.ai/miran248/issues/MIR-332); the amendment's
+epic is [MIR-340](https://multica.ai/miran248/issues/MIR-340).
+integration: MIR-332. Integration branch: `spec/mir-332`. Amendment
+integration: MIR-340; branch `spec/mir-340`.
 Supersedes [ADR 0001](../adr/0001-per-epic-sandbox.md), ADR 0002 (recorded on
 the never-released `spec/mir-270` integration branch) and
 [spec 0001](0001-per-epic-sandbox.md).
@@ -33,13 +39,14 @@ the box are not.
 
 ## Solution
 
-For every task the daemon launches `sbx-run`, the runtime profile's command. It
-resolves the project, the ticket and the run; merges a global, a per-repository
-and a generated run overlay; creates one Docker Sandbox from the digest-pinned
-image; mounts the task workdir, the task config root, the session dir and the
-agent dir at their identical absolute paths; runs the repository's optional
-`.multica/preflight`; execs Pi with the run's argv; streams stdin, stdout and
-stderr; propagates the exit status; and removes the sandbox.
+For every task the daemon launches `multica-pi-sbx`, the runtime profile's
+command. It resolves the project, the ticket and the run; merges a global, a
+per-repository and a generated run overlay; creates one Docker Sandbox from
+the digest-pinned image; mounts the task workdir, the task config root, the
+session dir and the agent dir at their identical absolute paths; runs the
+repository's optional `.multica/preflight`; execs Pi with the run's argv;
+streams stdin, stdout and stderr; propagates the exit status; and removes the
+sandbox.
 
 The project's services, and any throwaway database, run in the sandbox's own
 Docker Engine. A stateful database stays outside as a cluster or host Compose
@@ -50,9 +57,9 @@ proxy, a read-only directory mount, or an explicit environment variable. One
 locally built image serves every repository and is loaded with
 `sbx template load` and pinned by digest.
 
-The host keeps Docker, `sbx`, `sbx-run` and the image. It keeps no `msbx` box,
-resolver, port block, tunnel, lease, store or service state. `sbx login` is the
-one human host step; every other host step is scriptable.
+The host keeps Docker, `sbx`, `multica-pi-sbx` and the image. It keeps no
+`msbx` box, resolver, port block, tunnel, lease, store or service state.
+`sbx login` is the one human host step; every other host step is scriptable.
 
 ## User Stories
 
@@ -111,8 +118,8 @@ one human host step; every other host step is scriptable.
     daemon or an expired login, so that the fix is one command away.
 25. As an operator, I want no fallback to a host harness, so that a broken
     sandbox is visible instead of silently degrading isolation.
-26. As a maintainer, I want `sbx-run` as a POSIX shell script, so that there is
-    no binary to build, sign or distribute.
+26. As a maintainer, I want `multica-pi-sbx` as a POSIX shell script, so that
+    there is no binary to build, sign or distribute.
 27. As a maintainer, I want the Cargo workspace, cargo-dist and the Homebrew
     formula deleted, so that the repository carries no dead engine.
 28. As a maintainer, I want the resolver, port block, tunnels, leases and the
@@ -168,9 +175,8 @@ The keys:
   and ticket components while keeping the run suffix. A name that already
   belongs to a live run record is an error, never a reattachment.
 
-The launcher is `bin/sbx-run`, POSIX `sh`, no build step. It is the profile's
-`command_name`; the daemon resolves it on `PATH` and discovers its version with
-`--version`.
+The launcher is `bin/multica-pi-sbx`, POSIX `sh`, no build step. It is the
+profile's `command_name`; the daemon discovers its version with `--version`.
 
 ### The mount set and path identity
 
@@ -379,17 +385,18 @@ One locally built image for every repository, pinned by digest.
   workspace's language toolchains (Node with pnpm, Rust with rustfmt and
   clippy, Go matching the product module, Python 3); the entrypoint; the
   baseline agent dir and role overlays.
-- **Build and load.** `bin/sbx-run image build` builds the image, tags
+- **Build and load.** `bin/multica-pi-sbx image build` builds the image, tags
   `sbx-pi:<pi>-<n>`, saves it as a tar, runs `sbx template load <tar>`, resolves
   the digest, records `pi --version` and `pi --list-models` once in a throwaway
   sandbox at build time, and writes
   `$XDG_STATE_HOME/sbx/image.json` with `{image, digest, pi_version, models,
   built_at, platform}`. The pin is the digest.
 - **Pin.** The run overlay names the digest with `pullPolicy: never`. A tag is
-  never used at run time. A moved tag cannot change a run: `sbx-run image build`
-  refuses to replace a pin with a different digest unless `--force`, and it
-  records the replaced digest as rollback material. A missing pin or an image
-  that `sbx` cannot resolve fails the launch with the build/load instruction.
+  never used at run time. A moved tag cannot change a run:
+  `multica-pi-sbx image build` refuses to replace a pin with a different digest
+  unless `--force`, and it records the replaced digest as rollback material. A
+  missing pin or an image that `sbx` cannot resolve fails the launch with the
+  build/load instruction.
 - **No runtime install.** The sandbox installs nothing for the harness: every
   package, extension and toolchain version is in the image manifest. A missing
   runtime is an image change, not a project change.
@@ -419,20 +426,20 @@ list is as fresh as the image.
    125 for "could not run the command" and 127 for a missing executable.
 5. **Remove.** On normal exit, `INT`, `TERM` or `HUP`, the launcher runs
    `sbx rm --force <name>`, removes the run record and the run overlay, and keeps
-   the agent dir. `SBX_RUN_KEEP=1` keeps the sandbox and prints its name for
-   debugging; that sandbox is then the orphan sweep's responsibility.
+   the agent dir. `MULTICA_PI_SBX_KEEP=1` keeps the sandbox and prints its name
+   for debugging; that sandbox is then the orphan sweep's responsibility.
 
 The run record is `$XDG_STATE_HOME/sbx/runs/<run8>.json`: name, host PID, start
 time and overlay path, written before create and removed after `sbx rm`. A
 run record is stale when its PID is gone or it is older than 24 hours.
 
-`bin/sbx-run gc [--dry-run]` is the sweep. It lists `sbx ls --json`, selects
-names matching `sbx-<project>-<ticket>-<run8>`, and removes a sandbox when its
-run record is missing or stale, or when the sandbox is stopped. It never removes a
-sandbox with a live run record. It can also run `sbx prune --filter until=<24h>` for
-stopped sandboxes whose run record is gone. `--dry-run` prints what it would remove.
-The launch sweeps its own run's orphan before it creates, so a repeated run
-cannot accumulate sandboxes.
+`bin/multica-pi-sbx gc [--dry-run]` is the sweep. It lists `sbx ls --json`,
+selects names matching `sbx-<project>-<ticket>-<run8>`, and removes a sandbox
+when its run record is missing or stale, or when the sandbox is stopped. It
+never removes a sandbox with a live run record. It can also run
+`sbx prune --filter until=<24h>` for stopped sandboxes whose run record is
+gone. `--dry-run` prints what it would remove. The launch sweeps its own run's
+orphan before it creates, so a repeated run cannot accumulate sandboxes.
 
 ### Failure modes
 
@@ -440,7 +447,7 @@ cannot accumulate sandboxes.
 | --- | --- |
 | `sbx` missing, daemon stopped | exit 1, name the install/start command, no fallback |
 | `sbx login` missing or expired | exit 1, name `sbx login` |
-| image pin or template missing | exit 1, name `sbx-run image build\|load\|pin` |
+| image pin or template missing | exit 1, name `multica-pi-sbx image build\|load\|pin` |
 | workdir outside `$HOME` or under `~/projects` | exit 1 before create |
 | ticket unresolved | exit 1, name the marker, the branch and the fix |
 | name already live | exit 1 before create |
@@ -459,31 +466,39 @@ removing.
 
 ```sh
 multica runtime profile create --display-name Pi --runtime-type pi \
-  --command-name sbx-run
+  --command-name "$HOME/bin/multica-pi-sbx"
 ```
 
-The profile carries no fixed args. `multica runtime profile set-path` pins the
-launcher per machine when `PATH` is not enough. Exactly one runtime is online;
-all five agents are bound to it; the catalog stops hard-coding `dsh` and names
-the model by the id the pinned image lists at cutover. The registration and the
-catalog change are the release's work; the launcher only has to answer
-`--version`, `--probe` and `--list-models` before the profile exists.
+The profile carries no fixed args. `command_name` is the per-machine absolute
+path to the installed launcher — `~/bin/multica-pi-sbx`, which the daemon can
+resolve — never a bare name, because the daemon resolves a bare name against
+its own `PATH` and does not carry `~/bin`. `multica runtime profile set-path`
+is state of the CLI profile it runs against, not of the daemon's, so it is not
+the registration mechanism. Renaming an existing profile is one
+`--command-name` call to that path: the id, `runtime_type: pi`, `enabled`, the
+empty `fixed_args` and the five agent bindings are unchanged, so exactly one
+runtime stays online and every seat keeps its binding. The catalog stops
+hard-coding `dsh` and names the model by the id the pinned image lists at
+cutover. The registration and the catalog change are the release's work; the
+launcher only has to answer `--version`, `--probe` and `--list-models` before
+the profile exists.
 
 ### Cutover and rollback
 
 `sbx login` is the one human host step. Everything else is scriptable:
 
-1. **Bootstrap the host** — `sbx-run bootstrap` installs `sbx` non-interactively
-   (the one privileged step; it prints the platform command instead when its
-   installer or the privilege is unavailable), then `sbx login` is the one human
-   step. Re-running it installs the global egress rule, creates the credential
-   layout (`~/.config/sbx/global.yaml`,
+1. **Bootstrap the host** — `multica-pi-sbx bootstrap` installs `sbx`
+   non-interactively (the one privileged step; it prints the platform command
+   instead when its installer or the privilege is unavailable), then
+   `sbx login` is the one human step. Re-running it installs the global egress
+   rule, creates the credential layout (`~/.config/sbx/global.yaml`,
    `~/.config/sbx/credentials/<owner>/<repo>.yaml`, the `kube/`, `aws/` and
    `gcloud/` directories) with the files mode 0600 and the directories 0700,
    and writes the built-in `github` proxy source (`command: gh auth token`)
    into the per-repository file. A custom proxy host is set with
    `sbx secret set-custom`; an environment value is supplied by the run
-   overlay. `sbx-run bootstrap --check` reports without changing the host.
+   overlay. `multica-pi-sbx bootstrap --check` reports without changing the
+   host.
 2. **Build, load and pin the image** — record the digest and the probe manifest.
 3. **Register the profile** — confirm `--version`, `--probe`, `--list-models`
    and one probe launch answer from the image.
@@ -548,8 +563,8 @@ and a fake `multica` are on `PATH`; fixtures are tiny repositories with a
   scriptable, and `bootstrap --check` reports without changing the host.
 - `--probe` and `--list-models` answer with no project and no sandbox, and exit
   0; a missing pin exits 1 with the build instruction.
-- `sbx-run gc --dry-run` finds a sandbox whose run record is stale and a stopped
-  sandbox, and never a sandbox with a live run record.
+- `multica-pi-sbx gc --dry-run` finds a sandbox whose run record is stale and a
+  stopped sandbox, and never a sandbox with a live run record.
 - A failed preflight exits non-zero before Pi starts and removes the sandbox; a
   missing `sbx` fails loudly with no fallback.
 
@@ -572,15 +587,16 @@ and a fake `multica` are on `PATH`; fixtures are tiny repositories with a
 | Stage | Ticket | Blocked by | Delivers |
 | --- | --- | --- | --- |
 | 1 | [MIR-333](https://multica.ai/miran248/issues/MIR-333) | — | This spec, ADR 0003, the vocabulary retirement and the proposed breakdown; closes on merge into `spec/mir-332`. |
-| 2 | [MIR-334](https://multica.ai/miran248/issues/MIR-334) | — | `bin/sbx-run` with the overlay merge, mount set, naming, preflight, probe, failure modes and orphan sweep; the Cargo workspace, box, resolver, ports, tunnels, leases, store and msbx docs are deleted. |
+| 2 | [MIR-334](https://multica.ai/miran248/issues/MIR-334) | — | `bin/multica-pi-sbx` with the overlay merge, mount set, naming, preflight, probe, failure modes and orphan sweep; the Cargo workspace, box, resolver, ports, tunnels, leases, store and msbx docs are deleted. |
 | 3 | [MIR-335](https://multica.ai/miran248/issues/MIR-335) | — | The one pinned image: Pi, the in-image CLI, the tools and toolchains; build, `sbx template load`, digest pin and the probe manifest. |
 | 4 | [MIR-336](https://multica.ai/miran248/issues/MIR-336) | — | Host bootstrap and the credential group layout: `sbx login` as the one human step, the `**` egress rule, the global/per-repository files and directories, and the proxy/dir/env delivery. |
 | 5 | [MIR-337](https://multica.ai/miran248/issues/MIR-337) | — | The release: cut over to the Pi profile, prove one real ticket, remove DSH, merge `spec/mir-332` into `main`, and keep the rollback pair. |
 
-The merge approves this spec and the set. Every child is published `backlog`
-before this pull request leaves `spec_progress`; the release child is last and
-final-stage. The stage barrier is the platform's; there is no cross-slice
-blocker in this slice.
+This is the MIR-332 set, delivered; the MIR-340 amendment's set is at the end
+of this document. The merge approved this spec and the set. Every child was
+published `backlog` before the pull request left `spec_progress`; the release
+child is last and final-stage. The stage barrier is the platform's; there is no
+cross-slice blocker in this slice.
 
 ## Further Notes
 
@@ -613,3 +629,90 @@ After the release merge, the Planner's acceptance reads back the cutover on
 the released head; the cancelled sweep runs in the run that cancels the epic.
 A real change after the freeze is a new epic, and the affected acceptance is
 recorded as superseded and cited.
+
+## Amendment — the launcher is `multica-pi-sbx`
+
+integration: MIR-340; integration branch `spec/mir-340`. Approved when this
+amendment's pull request merges into `spec/mir-340`. Epic:
+[MIR-340](https://multica.ai/miran248/issues/MIR-340).
+
+This amendment changes one command name and the one host step that points at
+it. It is a real change after the freeze the MIR-332 slice landed (ADR 0019), so
+a new epic owns it. The MIR-332 naming acceptance — the launcher name delivered
+by [MIR-334](https://multica.ai/miran248/issues/MIR-334) and registered by
+[MIR-337](https://multica.ai/miran248/issues/MIR-337) — is superseded by this
+amendment and cited here. Nothing else in the approved contract above moves: the
+overlay merge, the mount set, the preflight, the probes, the image pin, the
+sandbox name, the credential delivery, egress and the orphan sweep are
+unchanged, and no argument changes meaning.
+
+### The name
+
+The launcher's command read as a subcommand of Docker's `sbx` Sandboxes CLI and
+collided with any other `sbx-*` tool on the host, so the command is now
+`multica-pi-sbx`, the executable `bin/multica-pi-sbx`, and the host install one
+copy at `~/bin/multica-pi-sbx`. The former name survives only in git history and
+in the MIR-340 record; no document in this repository names it any more, and the
+delivery child removes the last of it from `bin/`, `tests/` and `.github/`. The
+launcher-specific debug switch moves with it: `MULTICA_PI_SBX_KEEP=1` keeps a
+sandbox for debugging.
+
+What keeps the `sbx` name is the substrate, not the launcher: the `sbx` CLI and
+its subcommands (`sbx login`, `sbx env`, `sbx exec`, `sbx rm`, `sbx ls`,
+`sbx prune`, `sbx template`, `sbx secret`, `sbx policy`, `sbx port`), the
+`SBX_*` values that configure `sbx` itself, the sandbox name
+`sbx-<project>-<ticket>-<run8>`, and the state and config under
+`$XDG_STATE_HOME/sbx/` and `~/.config/sbx/`. `sbx login` is unchanged and stays
+the one interactive host step. `SBX_PROJECT` and `SBX_TICKET` are the
+launcher's contract inputs and keep their names: they name the substrate, not
+the command.
+
+### Registration and the rollback
+
+`command_name` is the per-machine absolute path to the installed launcher,
+`~/bin/multica-pi-sbx`; the bare name resolves only on a host whose install
+directory is on the daemon's `PATH`, and `~/bin` is not. The registration and
+the rename of an existing profile are one call:
+
+```sh
+multica runtime profile update <profile-id> \
+  --command-name "$HOME/bin/multica-pi-sbx"
+```
+
+A fresh host registers with the same value using `multica runtime profile
+create` and `--runtime-type pi`. The Pi profile keeps its id,
+`runtime_type: pi`, `enabled`, its empty `fixed_args` and the five agent
+bindings; only `command_name` moves, so no profile is recreated, no agent is
+re-bound and the seats stay online across the rename.
+`multica runtime profile set-path` is state of the CLI profile it runs against,
+not of the daemon's, so it is not the registration mechanism.
+
+The rollback is one `--command-name` call back to the previous launcher's path.
+The release keeps the previous launcher at its old path as the rollback half
+until the Planner's release readback passes, and records both paths on its
+ticket; after the readback the release is the rollback, as for every slice, and
+the old file is removed.
+
+### Testing the rename
+
+The rename is checked at the process boundary the suite already uses:
+shellcheck and both shell suites run at `bin/multica-pi-sbx`, `--version`,
+`--probe` and `--list-models` answer from a stub pin, and a repository grep
+proves the old command name is gone from `bin/`, `tests/`, `.github/`,
+`docs/`, `README.md`, `AGENTS.md` and `GLOSSARY.md` while the `sbx` references
+are untouched. The live evidence is the release's: one task runs Pi through
+the installed launcher, a real sandbox is created from the pinned image, and
+the profile shows the absolute path online with the five bindings.
+
+### Proposed breakdown (MIR-340)
+
+| Stage | Ticket | Blocked by | Delivers |
+| --- | --- | --- | --- |
+| 1 | [MIR-341](https://multica.ai/miran248/issues/MIR-341) | — | This amendment: the ADR and spec naming, `README.md`, `AGENTS.md`, `GLOSSARY.md`, `docs/` and `image/`; closes on merge into `spec/mir-340`. |
+| 2 | [MIR-342](https://multica.ai/miran248/issues/MIR-342) | — | `bin/multica-pi-sbx` with its usage, prints and switch, the shell suites and CI at the new path; no behaviour change. |
+| 3 | [MIR-343](https://multica.ai/miran248/issues/MIR-343) | — | The release: the host reinstall at `~/bin/multica-pi-sbx`, the one `--command-name` call, the end-to-end proof and the squash of `spec/mir-340` into `main`. |
+
+The merge of this amendment's pull request approves this set. Every child is
+published `backlog` before that pull request leaves `spec_progress`; the release
+child is last and final-stage. The stage barrier is the platform's; there is no
+cross-slice blocker in this slice.

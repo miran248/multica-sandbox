@@ -1,9 +1,9 @@
 # syntax=docker/dockerfile:1.7
 #
-# The one harness image. `bin/sbx-run image build` supplies every version,
-# image and checksum from image/manifest.json; nothing in this file floats.
-# The only network access is at build time, and the image installs nothing at
-# run time: a missing tool is an image change for every project.
+# The one harness image. `bin/multica-pi-sbx image build` supplies every
+# version, image and checksum from image/manifest.json; nothing in this file
+# floats. The only network access is at build time, and the image installs
+# nothing at run time: a missing tool is an image change for every project.
 #
 # The base is the engine-enabled Docker Sandbox template
 # (`docker/sandbox-templates:shell-docker`): it carries the non-root `agent`
