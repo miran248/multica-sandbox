@@ -1,0 +1,2029 @@
+#!/bin/sh
+# sbx-run — the Multica runtime profile's command.
+#
+# One Docker Sandbox per run. The launcher resolves the project, the ticket and
+# the run; writes the run overlay last in the global -> per-repository -> run
+# merge; creates the sandbox from the image pin; runs the optional
+# .multica/preflight; execs Pi with the run's argv; streams stdin, stdout and
+# stderr; propagates the exit status; and removes the sandbox on exit, on a
+# failure and on a signal.
+#
+# `--version`, `--probe` and `--list-models` answer from the image pin with no
+# project, no checkout and no sandbox. `gc [--dry-run]` sweeps the sandboxes a
+# crashed launcher left behind.
+#
+# The contract is docs/specs/0003-docker-sandboxes-harness.md; the vocabulary is
+# GLOSSARY.md.
+
+set -eu
+
+NAME=sbx-run
+IN_IMAGE_CLI=/usr/local/bin/multica
+MAX_NAME=63
+RECORD_TTL=86400
+# The image probe's sandbox prefix. `probe_pi` writes a live run record for the
+# probe, so a concurrent `gc` spares it.
+PROBE_PREFIX=sbx-pi-probe-
+CHILD_PID=
+
+: "${HOME:?sbx-run: HOME is not set}"
+
+note() {
+    printf '%s: %s\n' "$NAME" "$*" >&2
+}
+
+die() {
+    printf '%s: %s\n' "$NAME" "$*" >&2
+    exit 1
+}
+
+usage() {
+    cat <<'EOF'
+usage: sbx-run [harness args...]
+       sbx-run --version | --probe | --list-models
+       sbx-run gc [--dry-run]
+       sbx-run image build [--force] [--platform OS/ARCH]
+       sbx-run image load TAR [--force]
+              [--probe-api-key-env VAR --probe-api-key KEY --probe-provider NAME]
+       sbx-run image check | verify | show | pin
+       sbx-run bootstrap [--check] [--repo <owner>/<repo>]...
+
+A run resolves the project, the ticket and the run, creates one Docker Sandbox
+named sbx-<project>-<ticket>-<run8>, runs .multica/preflight when present,
+execs Pi, streams the run, propagates the exit status and removes the sandbox.
+
+bootstrap installs sbx when it is missing, verifies the login, installs the one
+global ** TCP egress rule and creates the global and per-repository credential
+layout. --check reports the same host state without changing it. The only
+interactive step is `sbx login`; every other host step is scriptable.
+EOF
+}
+
+state_root() {
+    printf '%s' "${XDG_STATE_HOME:-$HOME/.local/state}/sbx"
+}
+
+config_root() {
+    printf '%s' "${XDG_CONFIG_HOME:-$HOME/.config}/sbx"
+}
+
+sanitize() {
+    printf '%s' "$1" \
+        | LC_ALL=C tr '[:upper:]' '[:lower:]' \
+        | LC_ALL=C sed -e 's/[^a-z0-9-]/-/g' -e 's/--*/-/g' -e 's/^-//' -e 's/-$//'
+}
+
+json_escape() {
+    printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g'
+}
+
+yaml_quote() {
+    printf '"%s"' "$(printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g')"
+}
+
+json_string() {
+    file=$1
+    key=$2
+    sed -n 's/.*"'"$key"'"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$file" | head -n 1
+}
+
+json_number() {
+    file=$1
+    key=$2
+    sed -n 's/.*"'"$key"'"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p' "$file" | head -n 1
+}
+
+# json_array prints the text between the [ and ] of `"<key>": [ ... ]`, one
+# source line at a time. Callers extract the quoted values they want.
+json_array() {
+    file=$1
+    key=$2
+    awk -v key="\"$key\"" '
+        {
+            if (!started) {
+                i = index($0, key)
+                if (i == 0) next
+                rest = substr($0, i + length(key))
+                j = index(rest, "[")
+                if (j == 0) next
+                started = 1
+                rest = substr(rest, j + 1)
+            } else {
+                rest = $0
+            }
+            k = index(rest, "]")
+            if (k > 0) {
+                print substr(rest, 1, k - 1)
+                exit
+            }
+            print rest
+        }
+    ' "$file"
+}
+
+json_models() {
+    file=$1
+    key=$2
+    models=$(json_array "$file" "$key")
+    case "$models" in
+        *'"id"'*)
+            printf '%s\n' "$models" | tr ',' '\n' | sed -n 's/.*"id"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p'
+            ;;
+        *)
+            printf '%s\n' "$models" | tr ',' '\n' | sed -n 's/.*"\([^"]*\)".*/\1/p'
+            ;;
+    esac
+}
+
+make_temp() {
+    mktemp "${TMPDIR:-/tmp}/sbx-run.XXXXXX"
+}
+
+random8() {
+    value=$(od -An -N4 -tx1 /dev/urandom 2>/dev/null | tr -d ' \n' | cut -c1-8) || value=
+    if [ ${#value} -ne 8 ]; then
+        value=$(printf '%08x' "$(date +%s)" | cut -c1-8)
+    fi
+    printf '%s' "$value"
+}
+
+read_pin() {
+    PIN_FILE=$(state_root)/image.json
+    [ -f "$PIN_FILE" ] || die "no image pin at $PIN_FILE; the image stage builds, loads and pins it with \`$NAME image build\`"
+    PIN_DIGEST=$(json_string "$PIN_FILE" digest)
+    [ -n "$PIN_DIGEST" ] || die "the image pin $PIN_FILE has no digest; rebuild it with \`$NAME image build\`"
+    PIN_PI=$(json_string "$PIN_FILE" pi_version)
+    [ -n "$PIN_PI" ] || PIN_PI=$(json_string "$PIN_FILE" pi)
+    [ -n "$PIN_PI" ] || die "the image pin $PIN_FILE has no pi_version; rebuild it with \`$NAME image build\`"
+    PIN_MODELS=$(json_models "$PIN_FILE" models)
+    PIN_PROBE_KEY_ENV=$(json_string "$PIN_FILE" probe_api_key_env)
+    PIN_PROBE_KEY=$(json_string "$PIN_FILE" probe_api_key)
+}
+
+# sbx_state sets SBX_STATE to ok, missing, login or daemon: whether sbx is
+# installed and whether its login and daemon answer. SBX_STATE_ERROR carries
+# the failure text. It sets globals rather than printing, so the error text
+# survives the call and require_sbx does not need a second probe.
+sbx_state() {
+    SBX_STATE_ERROR=
+    if ! command -v sbx >/dev/null 2>&1; then
+        SBX_STATE_ERROR="sbx is not installed"
+        SBX_STATE=missing
+        return 0
+    fi
+    err_file=$(make_temp) || {
+        SBX_STATE_ERROR="cannot create a temporary file"
+        SBX_STATE=daemon
+        return 0
+    }
+    if sbx ls --json >/dev/null 2>"$err_file"; then
+        rm -f "$err_file"
+        SBX_STATE=ok
+        return 0
+    fi
+    SBX_STATE_ERROR=$(cat "$err_file")
+    rm -f "$err_file"
+    case "$SBX_STATE_ERROR" in
+        *ogin*|*ogged*|*unauthor*|*xpired*|*token*|*redential*)
+            SBX_STATE=login
+            ;;
+        *)
+            SBX_STATE=daemon
+            ;;
+    esac
+    return 0
+}
+
+require_sbx() {
+    sbx_state
+    case "$SBX_STATE" in
+        ok) ;;
+        missing)
+            die "sbx is not installed; run \`$NAME bootstrap\` (it installs sbx) and \`sbx login\`"
+            ;;
+        login)
+            die "sbx login is missing or expired; run \`sbx login\`"
+            ;;
+        *)
+            die "the sbx daemon is not reachable; run \`sbx daemon start\` (install: https://docs.docker.com/ai/sandboxes/install/): $SBX_STATE_ERROR"
+            ;;
+    esac
+}
+
+list_sandboxes() {
+    SANDBOX_LIST=$(make_temp) || die "cannot create a temporary file"
+    SANDBOX_JSON=$(make_temp) || die "cannot create a temporary file"
+    if ! sbx ls --json >"$SANDBOX_JSON" 2>/dev/null; then
+        rm -f "$SANDBOX_LIST" "$SANDBOX_JSON"
+        die "cannot list sandboxes; run \`sbx daemon start\` or \`sbx login\`"
+    fi
+    awk '
+        {
+            line = $0
+            while (match(line, /"name"[[:space:]]*:[[:space:]]*"[^"]*"/)) {
+                value = substr(line, RSTART, RLENGTH)
+                sub(/^"name"[[:space:]]*:[[:space:]]*"/, "", value)
+                sub(/"$/, "", value)
+                print value
+                line = substr(line, RSTART + RLENGTH)
+            }
+        }
+    ' "$SANDBOX_JSON" > "$SANDBOX_LIST"
+    rm -f "$SANDBOX_JSON"
+}
+
+sandbox_exists() {
+    grep -Fxq "$1" "$SANDBOX_LIST"
+}
+
+is_live_record() {
+    record=$1
+    [ -f "$record" ] || return 1
+    pid=$(json_number "$record" pid)
+    started=$(json_number "$record" started_at)
+    [ -n "$pid" ] || return 1
+    [ -n "$started" ] || return 1
+    kill -0 "$pid" 2>/dev/null || return 1
+    now=$(date +%s)
+    age=$((now - started))
+    [ "$age" -ge 0 ] || return 1
+    [ "$age" -lt "$RECORD_TTL" ] || return 1
+    return 0
+}
+
+validate_workdir() {
+    home=$(cd "$HOME" && pwd -P)
+    case "$workdir" in
+        "$home"|"$home"/*) ;;
+        *) die "the workdir $workdir is outside \$HOME ($home); run from a workspace under \$HOME" ;;
+    esac
+    case "$workdir" in
+        "$home/projects"|"$home/projects"/*)
+            die "the workdir $workdir is under ~/projects, which is off limits"
+            ;;
+    esac
+}
+
+# origin_slug normalizes a git origin to <owner>/<repo> (or <repo>). The
+# per-repository credential file is keyed by it.
+origin_slug() {
+    url=$1
+    url=${url%.git}
+    url=${url#*://}
+    case "$url" in
+        *@*) url=${url#*@} ;;
+    esac
+    case "$url" in
+        *:*) path=${url#*:} ;;
+        *) path=$url ;;
+    esac
+    case "$path" in
+        */*/*)
+            first=${path%%/*}
+            case "$first" in
+                *.*) path=${path#*/} ;;
+            esac
+            ;;
+    esac
+    case "$path" in
+        */*) owner=${path%%/*}; repo=${path##*/} ;;
+        *) owner=""; repo=$path ;;
+    esac
+    owner=$(sanitize "$owner")
+    repo=$(sanitize "$repo")
+    if [ -n "$owner" ]; then
+        printf '%s/%s' "$owner" "$repo"
+    else
+        printf '%s' "$repo"
+    fi
+}
+
+# extract_session sets SESSION_ARG from the run's argv.
+extract_session() {
+    SESSION_ARG=
+    prev=
+    for arg in "$@"; do
+        if [ "$prev" = "--session" ]; then
+            SESSION_ARG=$arg
+        fi
+        case "$arg" in
+            --session=*) SESSION_ARG=${arg#--session=} ;;
+        esac
+        prev=$arg
+    done
+}
+
+# resolve_ticket prints the ticket key or fails. The order is the daemon marker,
+# the worktree branch, SBX_TICKET, then a chat run's session id.
+resolve_ticket() {
+    marker=$workdir/.multica/daemon_task_context.json
+    if [ -f "$marker" ]; then
+        issue_id=$(json_string "$marker" issue_id)
+        if [ -n "$issue_id" ]; then
+            cli=${MULTICA_CLI_PATH:-multica}
+            if command -v "$cli" >/dev/null 2>&1; then
+                out=$("$cli" issue get "$issue_id" --output json 2>/dev/null) || out=
+                ident=$(printf '%s\n' "$out" | sed -n 's/.*"identifier"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1)
+                if [ -n "$ident" ]; then
+                    printf '%s' "$ident" | LC_ALL=C tr '[:upper:]' '[:lower:]'
+                    return 0
+                fi
+            fi
+        fi
+    fi
+    branch=$(git -C "$workdir" symbolic-ref --short -q HEAD 2>/dev/null) || branch=$(git -C "$workdir" rev-parse --abbrev-ref HEAD 2>/dev/null) || branch=
+    case "$branch" in
+        agent/*/*)
+            rest=${branch#agent/*/}
+            cand=$(printf '%s\n' "$rest" | sed -n 's/^\([a-z][a-z0-9]*-[0-9][0-9]*\).*$/\1/p')
+            if [ -n "$cand" ]; then
+                printf '%s' "$cand"
+                return 0
+            fi
+            ;;
+    esac
+    if [ -n "${SBX_TICKET:-}" ]; then
+        printf '%s' "$SBX_TICKET"
+        return 0
+    fi
+    if [ -n "$SESSION_ARG" ]; then
+        sid=$(basename "$SESSION_ARG")
+        sid=$(printf '%s' "$sid" | tr '[:upper:]' '[:lower:]' | sed 's/[^a-z0-9]//g' | cut -c1-8)
+        [ -n "$sid" ] || sid=$(random8)
+        printf 'chat-%s' "$sid"
+        return 0
+    fi
+    return 1
+}
+
+# derive_name shortens the project and ticket while keeping the run suffix.
+derive_name() {
+    dproject=$1
+    dticket=$2
+    drun=$3
+    avail=$((MAX_NAME - 14))
+    if [ $(( ${#dproject} + ${#dticket} )) -gt "$avail" ]; then
+        pmax=$((avail / 3))
+        [ "$pmax" -ge 1 ] || pmax=1
+        tmax=$((avail - pmax))
+        [ "$tmax" -ge 1 ] || tmax=1
+        dproject=$(printf '%s' "$dproject" | cut -c1-"$pmax")
+        dticket=$(printf '%s' "$dticket" | cut -c1-"$tmax")
+        dproject=${dproject%-}
+        dticket=${dticket%-}
+    fi
+    printf 'sbx-%s-%s-%s' "$dproject" "$dticket" "$drun"
+}
+
+layer_top_value() {
+    file=$1
+    key=$2
+    line=$(grep -E "^${key}[[:space:]]*:" "$file" | head -n 1) || line=
+    value=${line#*:}
+    printf '%s' "$value" \
+        | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' -e 's/^"//' -e 's/"$//' -e "s/^'//" -e "s/'$//"
+}
+
+layer_has_top() {
+    grep -Eq "^$2[[:space:]]*:" "$1"
+}
+
+# validate_layer refuses a credential layer that would widen the run: a
+# repository-controlled host command, a redirect of the workdir, or a mount
+# outside the run's closed set.
+validate_layer() {
+    file=$1
+    [ -f "$file" ] || return 0
+    file_real=$(cd "$(dirname "$file")" && pwd -P)/$(basename "$file")
+    case "$file_real" in
+        "$workdir"|"$workdir"/*) die "the credential layer $file is inside the checkout" ;;
+    esac
+    if layer_has_top "$file" lifecycle; then
+        die "the credential layer $file declares a host lifecycle command; the launcher refuses it"
+    fi
+    if layer_has_top "$file" ports; then
+        die "the credential layer $file publishes ports; the run publishes none"
+    fi
+    if awk '
+        /^[[:space:]]*additionalWorkspaces:/ {
+            if ($0 ~ /[\[{]/) { found = 1 }
+            inws = 1
+            next
+        }
+        inws {
+            if ($0 ~ /^[^[:space:]]/) { exit }
+            if ($0 ~ /[\[{]/) { found = 1 }
+        }
+        END { exit(found ? 0 : 1) }
+    ' "$file"; then
+        die "the credential layer $file uses flow-style additionalWorkspaces; block style is required"
+    fi
+    workspace_value=$(layer_top_value "$file" workspace)
+    if [ -n "$workspace_value" ]; then
+        case "$workspace_value" in
+            /*) workspace_abs=$workspace_value ;;
+            *) workspace_abs=$(dirname "$file")/$workspace_value ;;
+        esac
+        if [ -d "$workspace_abs" ]; then
+            workspace_abs=$(cd "$workspace_abs" && pwd -P)
+        fi
+        case "$workspace_abs" in
+            "$workdir"|"$workdir"/*) ;;
+            *) die "the credential layer $file tries to redirect the workdir to $workspace_abs" ;;
+        esac
+    fi
+    awk '
+        /^[[:space:]]*additionalWorkspaces:[[:space:]]*$/ { inws = 1; next }
+        inws {
+            if ($0 ~ /^[^[:space:]]/) { exit }
+            if ($0 ~ /^[[:space:]]*-[[:space:]]*path:/) {
+                if (p != "") print p "|" ro
+                p = $0
+                sub(/^[[:space:]]*-[[:space:]]*path:[[:space:]]*/, "", p)
+                ro = "false"
+                next
+            }
+            if ($0 ~ /^[[:space:]]*path:/) {
+                if (p != "") print p "|" ro
+                p = $0
+                sub(/^[[:space:]]*path:[[:space:]]*/, "", p)
+                ro = "false"
+                next
+            }
+            if ($0 ~ /^[[:space:]]*readOnly:/) {
+                ro = $0
+                sub(/^[[:space:]]*readOnly:[[:space:]]*/, "", ro)
+                gsub(/[[:space:]"'"'"']/, "", ro)
+                next
+            }
+        }
+        END { if (inws && p != "") print p "|" ro }
+    ' "$file" | sed -e 's/[[:space:]]*|[[:space:]]*/|/' > "$WS_CHECK"
+    while IFS='|' read -r ws_path ws_ro; do
+        [ -n "$ws_path" ] || continue
+        ws_path=$(printf '%s' "$ws_path" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' -e 's/^"//' -e 's/"$//' -e "s/^'//" -e "s/'$//")
+        case "$ws_path" in
+            /*) ws_abs=$ws_path ;;
+            *) ws_abs=$(dirname "$file")/$ws_path ;;
+        esac
+        if [ -d "$ws_abs" ]; then
+            ws_abs=$(cd "$ws_abs" && pwd -P)
+        fi
+        case "$ws_abs" in
+            "$workdir"|"$CONFIG_MOUNT"|"$SESSION_DIR"|"$AGENT_DIR")
+                case "$ws_ro" in
+                    false|False) ;;
+                    *) die "the task path $ws_abs must be mounted read-write in $file" ;;
+                esac
+                ;;
+            "$CRED_DIR/kube"|"$CRED_DIR/aws"|"$CRED_DIR/gcloud")
+                case "$ws_ro" in
+                    true|True) ;;
+                    *) die "the credential directory $ws_abs must be mounted readOnly: true in $file" ;;
+                esac
+                ;;
+            *)
+                die "the credential layer $file mounts $ws_abs outside the closed set; only the task paths and the credential directories are allowed"
+                ;;
+        esac
+    done < "$WS_CHECK"
+    rm -f "$WS_CHECK"
+}
+
+emit_env() {
+    printf '  %s: %s\n' "$1" "$(yaml_quote "$2")" >> "$ENV_FILE"
+}
+
+emit_workspace() {
+    printf '  - path: %s\n    readOnly: %s\n' "$(yaml_quote "$1")" "$2" >> "$WS_FILE"
+}
+
+extract_block() {
+    file=$1
+    key=$2
+    [ -f "$file" ] || return 0
+    awk -v key="$key" '
+        $0 ~ "^" key ":" { inblock = 1; print; next }
+        inblock {
+            if ($0 ~ /^[^[:space:]]/) { exit }
+            print
+        }
+    ' "$file"
+}
+
+collect_services() {
+    file=$1
+    key=$2
+    [ -f "$file" ] || return 0
+    awk -v key="$key" '
+        $0 ~ "^" key ":" { inblock = 1; next }
+        inblock {
+            if ($0 ~ /^[^[:space:]]/) { exit }
+            if ($0 ~ /^  [A-Za-z0-9_-]+:/) {
+                line = $0
+                sub(/^  /, "", line)
+                sub(/:.*/, "", line)
+                print line
+            }
+        }
+    ' "$file"
+}
+
+secret_has_source() {
+    file=$1
+    wanted=$2
+    [ -f "$file" ] || return 1
+    awk -v wanted="$wanted" '
+        $0 ~ /^secrets:/ { inblock = 1; next }
+        inblock {
+            if ($0 ~ /^[^[:space:]]/) { exit }
+            if ($0 ~ /^  [A-Za-z0-9_-]+:/) {
+                current = $0
+                sub(/^  /, "", current)
+                sub(/:.*/, "", current)
+            }
+            if (current == wanted && $0 ~ /^    (command|ref|value):/) { found = 1 }
+        }
+        END { exit(found ? 0 : 1) }
+    ' "$file"
+}
+
+validate_credentials() {
+    secrets_file=$(make_temp) || die "cannot create a temporary file"
+    bindings_file=$(make_temp) || die "cannot create a temporary file"
+    collect_services "$GLOBAL_LAYER" secrets >> "$secrets_file"
+    collect_services "$REPO_LAYER" secrets >> "$secrets_file"
+    collect_services "$GLOBAL_LAYER" bindings >> "$bindings_file"
+    collect_services "$REPO_LAYER" bindings >> "$bindings_file"
+    sort -u -o "$secrets_file" "$secrets_file"
+    sort -u -o "$bindings_file" "$bindings_file"
+
+    while IFS= read -r service; do
+        [ -n "$service" ] || continue
+        grep -Fxq "$service" "$bindings_file" \
+            || die "the proxy service $service has no binding; add it under bindings: in the credential layer"
+        if ! secret_has_source "$GLOBAL_LAYER" "$service" \
+            && ! secret_has_source "$REPO_LAYER" "$service"; then
+            die "the secret $service declares no value; set command:, ref: or value:"
+        fi
+    done < "$secrets_file"
+
+    while IFS= read -r service; do
+        [ -n "$service" ] || continue
+        grep -Fxq "$service" "$secrets_file" \
+            || die "the binding $service has no secret source; declare it under secrets:"
+    done < "$bindings_file"
+
+    rm -f "$secrets_file" "$bindings_file"
+}
+
+write_overlay() {
+    RUN_DIR=$(state_root)/runs/$run8
+    mkdir -p "$RUN_DIR"
+    chmod 700 "$RUN_DIR"
+    RUN_OVERLAY=$RUN_DIR/sbxenv.yaml
+    ENV_FILE=$RUN_DIR/env.yaml
+    WS_FILE=$RUN_DIR/workspaces.yaml
+    : > "$ENV_FILE"
+    : > "$WS_FILE"
+
+    env | LC_ALL=C sort | while IFS= read -r entry; do
+        key=${entry%%=*}
+        value=${entry#*=}
+        case "$key" in
+            MULTICA_*)
+                [ "$key" = "MULTICA_CLI_PATH" ] && continue
+                emit_env "$key" "$value"
+                ;;
+        esac
+    done
+    emit_env MULTICA_CLI_PATH "$IN_IMAGE_CLI"
+    # The image entrypoint seeds this dir once and points Pi's ~/.pi at it.
+    emit_env SBX_AGENT_DIR "$AGENT_DIR"
+    emit_env SBX_IMAGE_DIGEST "$PIN_DIGEST"
+
+    if [ -n "$CRED_DIR" ]; then
+        if [ -d "$CRED_DIR/kube" ]; then
+            emit_env KUBECONFIG "$CRED_DIR/kube/config"
+        fi
+        if [ -d "$CRED_DIR/aws" ]; then
+            emit_env AWS_CONFIG_FILE "$CRED_DIR/aws/config"
+            emit_env AWS_SHARED_CREDENTIALS_FILE "$CRED_DIR/aws/credentials"
+        fi
+        if [ -d "$CRED_DIR/gcloud" ]; then
+            emit_env CLOUDSDK_CONFIG "$CRED_DIR/gcloud"
+        fi
+    fi
+
+    emit_workspace "$workdir" false
+    if [ -n "$CONFIG_MOUNT" ]; then
+        emit_workspace "$CONFIG_MOUNT" false
+    fi
+    if [ -n "$SESSION_DIR" ]; then
+        emit_workspace "$SESSION_DIR" false
+    fi
+    emit_workspace "$AGENT_DIR" false
+    if [ -n "$CRED_DIR" ]; then
+        for role in kube aws gcloud; do
+            if [ -d "$CRED_DIR/$role" ]; then
+                emit_workspace "$CRED_DIR/$role" true
+            fi
+        done
+    fi
+
+    secrets_block=
+    bindings_block=
+    if [ -n "$REPO_LAYER" ]; then
+        secrets_block=$(extract_block "$REPO_LAYER" secrets)
+        bindings_block=$(extract_block "$REPO_LAYER" bindings)
+    fi
+
+    # A run names the digest alone, never a tag: a moved tag cannot change, or
+    # orphan, a run that already names the pinned digest.
+    TEMPLATE=$PIN_DIGEST
+
+    old_umask=$(umask)
+    umask 077
+    {
+        printf 'schemaVersion: "1"\n'
+        printf 'name: %s\n' "$(yaml_quote "$SANDBOX")"
+        printf 'agent: shell\n'
+        printf 'workspace: %s\n' "$(yaml_quote "$workdir")"
+        printf 'additionalWorkspaces:\n'
+        cat "$WS_FILE"
+        printf 'sandboxOptions:\n'
+        printf '  template: %s\n' "$(yaml_quote "$TEMPLATE")"
+        printf '  pullPolicy: never\n'
+        printf '  skills: off\n'
+        printf 'env:\n'
+        cat "$ENV_FILE"
+        if [ -n "$secrets_block" ]; then printf '%s\n' "$secrets_block"; fi
+        if [ -n "$bindings_block" ]; then printf '%s\n' "$bindings_block"; fi
+        printf 'ports: []\n'
+    } > "$RUN_OVERLAY"
+    chmod 600 "$RUN_OVERLAY"
+    umask "$old_umask"
+    rm -f "$ENV_FILE" "$WS_FILE"
+}
+
+write_record() {
+    RECORD_DIR=$(state_root)/runs
+    mkdir -p "$RECORD_DIR"
+    chmod 700 "$RECORD_DIR"
+    RECORD=$RECORD_DIR/$run8.json
+    old_umask=$(umask)
+    umask 077
+    printf '{"name":"%s","pid":%s,"started_at":%s,"overlay":"%s"}\n' \
+        "$(json_escape "$SANDBOX")" "$$" "$(date +%s)" "$(json_escape "$RUN_OVERLAY")" > "$RECORD"
+    chmod 600 "$RECORD"
+    umask "$old_umask"
+}
+
+remove_sandbox() {
+    if [ "${SBX_RUN_KEEP:-0}" = "1" ]; then
+        note "keeping sandbox $SANDBOX (SBX_RUN_KEEP=1); remove it with \`sbx rm --force $SANDBOX\`"
+        note "the run record and overlay stay at $RECORD"
+        return 0
+    fi
+    sbx rm --force "$SANDBOX" >/dev/null 2>&1 || note "could not remove sandbox $SANDBOX"
+    rm -f "$RECORD"
+    rm -rf "$RUN_DIR"
+}
+
+on_signal() {
+    sig=$1
+    trap - INT TERM HUP
+    if [ -n "${CHILD_PID:-}" ]; then
+        kill -TERM "$CHILD_PID" 2>/dev/null || true
+    fi
+    note "received signal $sig; removing sandbox $SANDBOX"
+    remove_sandbox
+    exit $((128 + sig))
+}
+
+create_sandbox() {
+    set -- env create --name "$SANDBOX" --force
+    if [ -f "$GLOBAL_LAYER" ]; then
+        set -- "$@" "$GLOBAL_LAYER"
+    fi
+    if [ -f "$REPO_LAYER" ]; then
+        set -- "$@" "$REPO_LAYER"
+    fi
+    set -- "$@" "$RUN_OVERLAY"
+    sbx "$@"
+}
+
+exec_pi() {
+    if [ -f "$GLOBAL_LAYER" ] && [ -f "$REPO_LAYER" ]; then
+        exec sbx env exec -i --name "$SANDBOX" "$GLOBAL_LAYER" "$REPO_LAYER" "$RUN_OVERLAY" -- pi "$@"
+    elif [ -f "$GLOBAL_LAYER" ]; then
+        exec sbx env exec -i --name "$SANDBOX" "$GLOBAL_LAYER" "$RUN_OVERLAY" -- pi "$@"
+    elif [ -f "$REPO_LAYER" ]; then
+        exec sbx env exec -i --name "$SANDBOX" "$REPO_LAYER" "$RUN_OVERLAY" -- pi "$@"
+    else
+        exec sbx env exec -i --name "$SANDBOX" "$RUN_OVERLAY" -- pi "$@"
+    fi
+}
+
+run_preflight() {
+    if [ -f "$GLOBAL_LAYER" ] && [ -f "$REPO_LAYER" ]; then
+        sbx env exec --name "$SANDBOX" -w "$workdir" "$GLOBAL_LAYER" "$REPO_LAYER" "$RUN_OVERLAY" -- sh -e ./.multica/preflight
+    elif [ -f "$GLOBAL_LAYER" ]; then
+        sbx env exec --name "$SANDBOX" -w "$workdir" "$GLOBAL_LAYER" "$RUN_OVERLAY" -- sh -e ./.multica/preflight
+    elif [ -f "$REPO_LAYER" ]; then
+        sbx env exec --name "$SANDBOX" -w "$workdir" "$REPO_LAYER" "$RUN_OVERLAY" -- sh -e ./.multica/preflight
+    else
+        sbx env exec --name "$SANDBOX" -w "$workdir" "$RUN_OVERLAY" -- sh -e ./.multica/preflight
+    fi
+}
+
+cmd_run() {
+    workdir=$(pwd -P)
+    validate_workdir
+    extract_session "$@"
+    require_sbx
+
+    origin=$(git -C "$workdir" config --get remote.origin.url 2>/dev/null) || origin=
+    slug=
+    if [ -n "${SBX_PROJECT:-}" ]; then
+        project=$SBX_PROJECT
+        printf '%s' "$project" | grep -Eq '^[a-z0-9][a-z0-9-]{0,31}$' \
+            || die "SBX_PROJECT=$SBX_PROJECT is not a lowercase key of at most 32 characters"
+        if [ -n "$origin" ]; then
+            slug=$(origin_slug "$origin")
+        fi
+    elif [ -n "$origin" ]; then
+        slug=$(origin_slug "$origin")
+        project=${slug##*/}
+    else
+        project=$(sanitize "$(basename "$workdir")")
+    fi
+    [ -n "$project" ] || die "cannot resolve the project; set SBX_PROJECT to a lowercase key"
+    printf '%s' "$project" | grep -Eq '^[a-z0-9][a-z0-9-]{0,31}$' \
+        || die "the project key '$project' is invalid; set SBX_PROJECT to a lowercase key of at most 32 characters"
+
+    if [ -n "${SBX_TICKET:-}" ]; then
+        printf '%s' "$SBX_TICKET" | grep -Eq '^[a-z0-9][a-z0-9-]*$' \
+            || die "SBX_TICKET=$SBX_TICKET is not a lowercase key; use e.g. mir-334"
+    fi
+    ticket=$(resolve_ticket) || die "cannot resolve the ticket from .multica/daemon_task_context.json, the worktree branch or SBX_TICKET; set SBX_TICKET=mir-<n> and retry"
+    printf '%s' "$ticket" | grep -Eq '^[a-z0-9][a-z0-9-]*$' \
+        || die "the resolved ticket '$ticket' is not a lowercase key"
+
+    run8=
+    if [ -n "${MULTICA_TASK_ID:-}" ]; then
+        run8=$(printf '%s' "$MULTICA_TASK_ID" | tr '[:upper:]' '[:lower:]' | sed 's/[^a-z0-9]//g' | cut -c1-8)
+    fi
+    if [ ${#run8} -ne 8 ]; then
+        run8=$(random8)
+    fi
+    printf '%s' "$run8" | grep -Eq '^[a-z0-9]{8}$' || die "the run id '$run8' is invalid"
+
+    agent_name=$(sanitize "${MULTICA_AGENT_NAME:-general}")
+    [ -n "$agent_name" ] || agent_name=general
+    AGENT_DIR=$(state_root)/agents/$agent_name
+    mkdir -p "$AGENT_DIR"
+    chmod 700 "$AGENT_DIR"
+
+    CONFIG_MOUNT=
+    if [ -n "${MULTICA_TASK_CONFIG_ROOT:-}" ]; then
+        [ -d "$MULTICA_TASK_CONFIG_ROOT" ] || die "MULTICA_TASK_CONFIG_ROOT=$MULTICA_TASK_CONFIG_ROOT is not a directory"
+        CONFIG_MOUNT=$(cd "$MULTICA_TASK_CONFIG_ROOT" && pwd -P)
+    fi
+
+    SESSION_DIR=
+    if [ -n "$SESSION_ARG" ]; then
+        case "$SESSION_ARG" in
+            /*) session_path=$SESSION_ARG ;;
+            *) session_path=$workdir/$SESSION_ARG ;;
+        esac
+        SESSION_DIR=$(dirname "$session_path")
+        [ -d "$SESSION_DIR" ] || die "the session directory $SESSION_DIR does not exist"
+        SESSION_DIR=$(cd "$SESSION_DIR" && pwd -P)
+    fi
+
+    CRED_DIR=
+    if [ -n "$slug" ]; then
+        CRED_DIR=$(config_root)/credentials/$slug
+        if [ -d "$CRED_DIR" ]; then
+            CRED_DIR=$(cd "$CRED_DIR" && pwd -P)
+        fi
+    fi
+
+    read_pin
+
+    GLOBAL_LAYER=$(config_root)/global.yaml
+    REPO_LAYER=
+    if [ -n "$slug" ]; then
+        REPO_LAYER=$(config_root)/credentials/$slug.yaml
+    fi
+
+    SANDBOX=$(derive_name "$project" "$ticket" "$run8")
+    [ ${#SANDBOX} -le "$MAX_NAME" ] || die "the sandbox name $SANDBOX is longer than $MAX_NAME characters"
+    printf '%s' "$SANDBOX" | grep -Eq '^[a-z0-9][a-z0-9-]*[a-z0-9]$' || die "the sandbox name '$SANDBOX' is invalid"
+
+    WS_CHECK=$(make_temp) || die "cannot create a temporary file"
+    validate_layer "$GLOBAL_LAYER"
+    if [ -n "$REPO_LAYER" ]; then
+        validate_layer "$REPO_LAYER"
+    fi
+    validate_credentials
+    rm -f "$WS_CHECK"
+
+    record_dir=$(state_root)/runs
+    RECORD=$record_dir/$run8.json
+    RUN_DIR=$record_dir/$run8
+
+    list_sandboxes
+    if [ -f "$RECORD" ]; then
+        if is_live_record "$RECORD"; then
+            rm -f "$SANDBOX_LIST"
+            die "the sandbox name $SANDBOX already belongs to a live run; wait for it to finish or remove its record $RECORD"
+        fi
+        rm -f "$RECORD"
+    fi
+    if sandbox_exists "$SANDBOX"; then
+        note "removing the orphan sandbox $SANDBOX left by a crashed launcher"
+        sbx rm --force "$SANDBOX" >/dev/null 2>&1 || {
+            rm -f "$SANDBOX_LIST"
+            die "could not remove the orphan sandbox $SANDBOX"
+        }
+    fi
+    rm -f "$SANDBOX_LIST"
+
+    write_overlay
+    write_record
+
+    trap 'on_signal 2' INT
+    trap 'on_signal 15' TERM
+    trap 'on_signal 1' HUP
+
+    if ! create_sandbox; then
+        remove_sandbox
+        die "sbx env create failed; the partial sandbox was removed"
+    fi
+
+    if [ -f "$workdir/.multica/preflight" ]; then
+        if ! run_preflight; then
+            remove_sandbox
+            die "the preflight .multica/preflight failed; Pi did not start"
+        fi
+    fi
+
+    set +e
+    exec 3<&0
+    exec_pi "$@" <&3 &
+    CHILD_PID=$!
+    wait "$CHILD_PID"
+    status=$?
+    CHILD_PID=
+    exec 3<&-
+    set -e
+
+    if [ "$status" -eq 125 ]; then
+        remove_sandbox
+        die "sbx env exec could not run Pi (exit 125); the sandbox was removed"
+    fi
+    remove_sandbox
+    exit "$status"
+}
+
+cmd_gc() {
+    dry=0
+    case "${1:-}" in
+        "") ;;
+        --dry-run) dry=1 ;;
+        *) usage >&2; exit 2 ;;
+    esac
+    [ "$#" -le 1 ] || { usage >&2; exit 2; }
+
+    require_sbx
+    list_sandboxes
+    runs=$(state_root)/runs
+    while IFS= read -r sandbox; do
+        case "$sandbox" in
+            sbx-*-*-*) ;;
+            *) continue ;;
+        esac
+        run8=${sandbox##*-}
+        case "$run8" in
+            [a-z0-9][a-z0-9][a-z0-9][a-z0-9][a-z0-9][a-z0-9][a-z0-9][a-z0-9]) ;;
+            *) continue ;;
+        esac
+        record=$runs/$run8.json
+        if is_live_record "$record"; then
+            continue
+        fi
+        if [ "$dry" = "1" ]; then
+            printf 'would remove %s\n' "$sandbox"
+        else
+            printf 'removing %s\n' "$sandbox"
+            sbx rm --force "$sandbox" >/dev/null 2>&1 || note "could not remove sandbox $sandbox"
+            rm -f "$record"
+            rm -rf "${runs:?}/${run8:?}"
+        fi
+    done < "$SANDBOX_LIST"
+    rm -f "$SANDBOX_LIST"
+
+    if [ "$dry" = "1" ]; then
+        printf 'would prune stopped sandboxes older than 24h\n'
+    else
+        sbx prune --force --filter until=24h >/dev/null 2>&1 || true
+    fi
+}
+
+# ------------------------------------------------------------ bootstrap ----
+
+# report prints one host-state line. The tag is a short fixed word so the output
+# stays greppable and carries no credential value.
+report() {
+    printf '[%-7s] %s\n' "$1" "$2"
+}
+
+portable_mode() {
+    if stat -c '%a' "$1" >/dev/null 2>&1; then
+        stat -c '%a' "$1"
+    else
+        stat -f '%Lp' "$1"
+    fi
+}
+
+# sbx_install_hint prints the platform's documented install command. Installing
+# sbx is the one privileged host step; `bootstrap` runs it non-interactively and
+# falls back to printing this hint only when its installer or the privilege it
+# needs is unavailable.
+sbx_install_hint() {
+    case "$(uname -s)" in
+        Darwin) printf '%s' 'brew trust docker/tap && brew install docker/tap/sbx' ;;
+        Linux) printf '%s' 'curl -fsSL https://get.docker.com | sudo SBX=1 sh' ;;
+        *) printf '%s' 'https://docs.docker.com/ai/sandboxes/install/' ;;
+    esac
+}
+
+# sbx_install installs sbx with the platform's documented command and never
+# prompts: it returns non-zero when the installer is missing or the privilege is
+# unavailable, so bootstrap can report the documented command instead.
+sbx_install() {
+    case "$(uname -s)" in
+        Darwin)
+            command -v brew >/dev/null 2>&1 || return 1
+            brew trust docker/tap && brew install docker/tap/sbx
+            ;;
+        Linux)
+            command -v curl >/dev/null 2>&1 || return 1
+            sudo -n true >/dev/null 2>&1 || return 1
+            script=$(make_temp) || return 1
+            if ! curl -fsSL https://get.docker.com >"$script"; then
+                rm -f "$script"
+                return 1
+            fi
+            sudo -n SBX=1 sh "$script"
+            status=$?
+            rm -f "$script"
+            return "$status"
+            ;;
+        *)
+            return 1
+            ;;
+    esac
+}
+
+sbx_version() {
+    version=$(sbx --version 2>/dev/null) || version=
+    version=$(printf '%s' "$version" | sed -e 's/^sbx version //')
+    if [ -n "$version" ]; then
+        printf '%s' "$version"
+    else
+        printf 'unknown'
+    fi
+}
+
+# policy_has_global_tcp_allow FILE is true when `sbx policy ls --json` already
+# reports an active global network allow of ** over TCP. The rule may be the sbx
+# default or one bootstrap added; either way the egress contract holds, so
+# bootstrap never adds a duplicate. A disabled rule does not count.
+policy_has_global_tcp_allow() {
+    tr -d '\n' < "$1" \
+        | sed -e 's/{/\
+{\
+/g' -e 's/}/\
+}\
+/g' \
+        | awk '
+            function braces(s, c,   n, i) {
+                n = 0
+                for (i = 1; i <= length(s); i++) if (substr(s, i, 1) == c) n++
+                return n
+            }
+            function check(b,   ok) {
+                ok = (b ~ /"resource_type"[[:space:]]*:[[:space:]]*"network"/) \
+                  && (b ~ /"decision"[[:space:]]*:[[:space:]]*"allow"/) \
+                  && (b ~ /"scope"[[:space:]]*:[[:space:]]*"global"/) \
+                  && (b ~ /"status"[[:space:]]*:[[:space:]]*"active"/) \
+                  && (b ~ /"resources"[[:space:]]*:[[:space:]]*\[[^]]*"[*][*]"/) \
+                  && (b ~ /"actions"[[:space:]]*:[[:space:]]*\[[^]]*"net:connect:tcp"/)
+                if (ok) found = 1
+            }
+            {
+                if (!inrules) {
+                    if ($0 ~ /"rules"[[:space:]]*:[[:space:]]*\[/) inrules = 1
+                    next
+                }
+                if (!inrule) {
+                    if ($0 ~ /^[[:space:]]*\{[[:space:]]*$/) {
+                        inrule = 1
+                        block = $0
+                        depth = braces($0, "{") - braces($0, "}")
+                        if (depth <= 0) { check(block); inrule = 0; block = "" }
+                    }
+                    next
+                }
+                block = block "\n" $0
+                depth += braces($0, "{") - braces($0, "}")
+                if (depth <= 0) { check(block); inrule = 0; block = "" }
+            }
+            END { exit(found ? 0 : 1) }
+        '
+}
+
+# ensure_dir creates a directory at PATH with mode WANT, or reports its state
+# under --check. It never changes anything when CHECK is 1.
+ensure_dir() {
+    path=$1
+    want=$2
+    if [ -d "$path" ]; then
+        mode=$(portable_mode "$path" 2>/dev/null) || mode=
+        if [ "$mode" = "$want" ]; then
+            report ok "$path $want"
+        elif [ "$CHECK" = 1 ]; then
+            report fix "$path mode $mode, want $want"
+            BOOTSTRAP_FAIL=1
+        else
+            chmod "$want" "$path" || die "cannot set mode $want on $path"
+            report fixed "$path $want"
+        fi
+    elif [ "$CHECK" = 1 ]; then
+        report missing "$path"
+        BOOTSTRAP_FAIL=1
+    else
+        mkdir -p "$path" || die "cannot create $path"
+        chmod "$want" "$path" || die "cannot set mode $want on $path"
+        report created "$path $want"
+    fi
+}
+
+# ensure_file creates a file at PATH with mode 0600 by calling WRITER, or
+# reports its state under --check. An existing file is never overwritten: the
+# credential layer is the operator's, not the bootstrap's.
+ensure_file() {
+    path=$1
+    writer=$2
+    if [ -f "$path" ]; then
+        mode=$(portable_mode "$path" 2>/dev/null) || mode=
+        if [ "$mode" = "600" ]; then
+            report ok "$path 0600"
+        elif [ "$CHECK" = 1 ]; then
+            report fix "$path mode $mode, want 0600"
+            BOOTSTRAP_FAIL=1
+        else
+            chmod 600 "$path" || die "cannot set mode 0600 on $path"
+            report fixed "$path 0600"
+        fi
+    elif [ "$CHECK" = 1 ]; then
+        report missing "$path"
+        BOOTSTRAP_FAIL=1
+    else
+        "$writer" "$path"
+        chmod 600 "$path" || die "cannot set mode 0600 on $path"
+        report created "$path 0600"
+    fi
+}
+
+write_global_skeleton() {
+    target=$1
+    old_umask=$(umask)
+    umask 077
+    cat > "$target" <<'EOF'
+# sbx global credential layer — shared host defaults for every repository.
+# Created by `sbx-run bootstrap`; keep it outside every checkout. Mode 0600.
+#
+# A credential value never belongs in this file. Name a source instead.
+#
+# Proxy (bearer-header APIs): the host proxy injects the value and the sandbox
+# sees only a sentinel. Built-in services use secrets:/bindings::
+#
+#   secrets:
+#     github:
+#       command: gh auth token
+#   bindings:
+#     github:
+#       apiKey:
+#         domains:
+#           - api.github.com
+#
+# A custom host (Terraform Cloud, Cloudflare, wrangler) is set with
+# `sbx secret set-custom` after create; see the per-repository layer.
+#
+# Read-only directories: the per-repository kube/, aws/ and gcloud/.
+#
+# Environment (the explicit exceptions): a value here reaches a sandbox only
+# when the run overlay names it.
+schemaVersion: "1"
+agent: shell
+EOF
+    umask "$old_umask"
+}
+
+write_repo_skeleton() {
+    target=$1
+    slug=${BOOTSTRAP_SLUG:?}
+    old_umask=$(umask)
+    umask 077
+    sed "s|@@SLUG@@|$slug|g" > "$target" <<'EOF'
+# sbx credential layer for @@SLUG@@ — one repository, outside every checkout,
+# mode 0600. It merges over global.yaml and under the generated run overlay:
+# a name here wins over the global layer, and the run overlay wins over both.
+#
+# Proxy: the built-in github service below declares its source as a host
+# command; the host proxy runs it and the sandbox sees only a sentinel. The
+# source needs `gh` authenticated on the host: `gh auth login` once.
+#
+# A custom host (Terraform Cloud, Cloudflare, wrangler) is set with
+# `sbx secret set-custom --sandbox <name> --host <host> --env <name> \
+#   --command '<host command>'` after create and before the preflight; approve
+# its domains under bindings: here.
+#
+# Read-only directories: kube/, aws/ and gcloud/ beside this file are mounted
+# read-only at their host paths; KUBECONFIG, AWS_CONFIG_FILE,
+# AWS_SHARED_CREDENTIALS_FILE and CLOUDSDK_CONFIG point at them.
+#
+# Environment (the explicit exceptions): a value here reaches a sandbox only
+# when the run overlay names it. The model provider key is one.
+schemaVersion: "1"
+agent: shell
+secrets:
+  github:
+    command: gh auth token
+bindings:
+  github:
+    apiKey:
+      domains:
+        - api.github.com
+        - github.com
+EOF
+    umask "$old_umask"
+}
+
+# normalize_repo_arg turns --repo <owner>/<repo> or a git URL into the same
+# normalized <owner>/<repo> key the run derives from `origin` through
+# origin_slug: `.git` stripped, lowercased, non-alphanumerics `-`. A result that
+# is not exactly <owner>/<repo> is refused, so bootstrap can never create a
+# layer the run will not read.
+normalize_repo_arg() {
+    raw=$1
+    case "$raw" in
+        *://*|*@*)
+            slug=$(origin_slug "$raw")
+            ;;
+        */*)
+            case "${raw#*/}" in
+                */*) die "--repo $raw is not <owner>/<repo>" ;;
+            esac
+            slug=$(origin_slug "$raw")
+            ;;
+        *)
+            die "--repo $raw is not <owner>/<repo>"
+            ;;
+    esac
+    [ -n "$slug" ] || die "--repo $raw does not name a repository"
+    case "$slug" in
+        */*) owner=${slug%%/*}; repo=${slug#*/} ;;
+        *) die "--repo $raw is not <owner>/<repo>" ;;
+    esac
+    case "$repo" in
+        */*|'') die "--repo $raw is not <owner>/<repo>" ;;
+    esac
+    [ -n "$owner" ] || die "--repo $raw is not <owner>/<repo>"
+    printf '%s/%s' "$owner" "$repo"
+}
+
+bootstrap_layout() {
+    ensure_dir "$BOOT_CONFIG" 700
+    if [ "$CHECK" = 1 ] && [ ! -d "$BOOT_CONFIG" ]; then
+        # The children are reported missing by their own checks; do not try to
+        # walk a directory that is not there.
+        report missing "$BOOT_CONFIG/global.yaml"
+        BOOTSTRAP_FAIL=1
+    else
+        ensure_file "$BOOT_CONFIG/global.yaml" write_global_skeleton
+    fi
+    ensure_dir "$BOOT_CONFIG/credentials" 700
+    [ -f "$BOOT_REPOS" ] || return 0
+    while IFS= read -r slug; do
+        [ -n "$slug" ] || continue
+        case "$slug" in
+            */*) ensure_dir "$BOOT_CONFIG/credentials/${slug%%/*}" 700 ;;
+        esac
+        BOOTSTRAP_SLUG=$slug
+        ensure_file "$BOOT_CONFIG/credentials/$slug.yaml" write_repo_skeleton
+        repo_dir=$BOOT_CONFIG/credentials/$slug
+        ensure_dir "$repo_dir" 700
+        ensure_dir "$repo_dir/kube" 700
+        ensure_dir "$repo_dir/aws" 700
+        ensure_dir "$repo_dir/gcloud" 700
+    done < "$BOOT_REPOS"
+}
+
+bootstrap_policy() {
+    policy_json=$(make_temp) || die "cannot create a temporary file"
+    err_file=$(make_temp) || die "cannot create a temporary file"
+    if ! sbx policy ls --json >"$policy_json" 2>"$err_file"; then
+        err=$(cat "$err_file")
+        rm -f "$policy_json" "$err_file"
+        die "cannot read the sbx policy; run \`sbx daemon start\` and \`sbx login\`: $err"
+    fi
+    rm -f "$err_file"
+    if policy_has_global_tcp_allow "$policy_json"; then
+        rm -f "$policy_json"
+        report ok 'egress: global network allow ** over tcp (existing rule)'
+        return 0
+    fi
+    rm -f "$policy_json"
+    if [ "$CHECK" = 1 ]; then
+        report missing "egress: global network allow ** over tcp; run \`sbx-run bootstrap\`"
+        BOOTSTRAP_FAIL=1
+        return 0
+    fi
+    err_file=$(make_temp) || die "cannot create a temporary file"
+    if ! sbx policy allow network --protocol tcp '**' >/dev/null 2>"$err_file"; then
+        err=$(cat "$err_file")
+        rm -f "$err_file"
+        die "could not add the global ** TCP egress rule: $err"
+    fi
+    rm -f "$err_file"
+    report added 'egress: global network allow ** over tcp'
+}
+
+cmd_bootstrap() {
+    CHECK=0
+    BOOTSTRAP_FAIL=0
+    repo_args=
+    while [ "$#" -gt 0 ]; do
+        case "$1" in
+            --check) CHECK=1 ;;
+            --repo)
+                [ "$#" -ge 2 ] || { usage >&2; exit 2; }
+                slug=$(normalize_repo_arg "$2")
+                repo_args="${repo_args}${slug}
+"
+                shift
+                ;;
+            -h|--help)
+                usage
+                return 0
+                ;;
+            *)
+                usage >&2
+                exit 2
+                ;;
+        esac
+        shift
+    done
+
+    sbx_state
+    if [ "$SBX_STATE" = "missing" ] && [ "$CHECK" != 1 ]; then
+        report fix "sbx: not installed; installing with \`$(sbx_install_hint)\`"
+        if ! sbx_install; then
+            note "the install did not finish; run the command above, then re-run \`$NAME bootstrap\`"
+        fi
+        sbx_state
+    fi
+    SBX_READY=0
+    case "$SBX_STATE" in
+        ok)
+            SBX_READY=1
+            report ok "sbx $(sbx_version) (signed in)"
+            ;;
+        missing)
+            report missing "sbx: not installed; install with \`$(sbx_install_hint)\`, then run \`sbx login\`"
+            BOOTSTRAP_FAIL=1
+            ;;
+        login)
+            report missing "sbx login: missing or expired; run \`sbx login\` (the one interactive host step)"
+            BOOTSTRAP_FAIL=1
+            ;;
+        daemon)
+            report missing "sbx daemon: not reachable; run \`sbx daemon start\`: $SBX_STATE_ERROR"
+            BOOTSTRAP_FAIL=1
+            ;;
+    esac
+
+    # Without --repo, lay out the checkout bootstrap was run from. A host with
+    # no checkout gets the global layer only; --repo is repeatable for the rest.
+    if [ -z "$repo_args" ]; then
+        origin=$(git -C "$(pwd -P)" config --get remote.origin.url 2>/dev/null) || origin=
+        if [ -n "$origin" ]; then
+            slug=$(origin_slug "$origin")
+            if [ -n "$slug" ]; then
+                repo_args="${slug}
+"
+            fi
+        fi
+    fi
+    BOOT_REPOS=
+    if [ -n "$repo_args" ]; then
+        BOOT_REPOS=$(make_temp) || die "cannot create a temporary file"
+        printf '%s' "$repo_args" | sed '/^$/d' | sort -u > "$BOOT_REPOS"
+    fi
+
+    BOOT_CONFIG=$(config_root)
+    bootstrap_layout
+    if [ "$SBX_READY" = 1 ]; then
+        bootstrap_policy
+        report human 'sbx login — the one interactive host step (already signed in)'
+    else
+        report missing "egress: cannot read the sbx policy until sbx is installed and signed in"
+    fi
+
+    pin=$(state_root)/image.json
+    if [ -f "$pin" ] && [ -n "$(json_string "$pin" digest)" ]; then
+        report ok "image pin $(json_string "$pin" digest)"
+    else
+        report next "no image pin; run \`$NAME image build\` before a run"
+    fi
+
+    if [ -n "$BOOT_REPOS" ]; then
+        rm -f "$BOOT_REPOS"
+    fi
+    if [ "$SBX_READY" != 1 ]; then
+        exit 1
+    fi
+    if [ "$CHECK" = 1 ] && [ "$BOOTSTRAP_FAIL" = 1 ]; then
+        exit 1
+    fi
+    exit 0
+}
+
+# ---------------------------------------------------------------- image ----
+
+sha256_ok() {
+    printf '%s' "$1" | grep -Eq '^[0-9a-f]{64}$'
+}
+
+digest_ok() {
+    printf '%s' "$1" | grep -Eq '^sha256:[0-9a-f]{64}$'
+}
+
+image_source_dir() {
+    if [ -n "${SBX_IMAGE_DIR:-}" ]; then
+        dir=$SBX_IMAGE_DIR
+    else
+        dir=$(cd "$(dirname "$0")/.." && pwd -P)/image
+    fi
+    [ -f "$dir/manifest.json" ] \
+        || die "no image manifest at $dir/manifest.json; run from a checkout of multica-sandbox or set SBX_IMAGE_DIR"
+    printf '%s' "$dir"
+}
+
+# validate_manifest refuses a version that floats. Every image is a digest,
+# every download is an https URL with a sha256, and every required version is
+# present. It needs no Docker and no sandbox, so `image check` runs anywhere.
+validate_manifest() {
+    file=$1
+    [ -f "$file" ] || die "no image manifest at $file"
+    [ "$(json_number "$file" schema)" = "1" ] || die "$file: schema must be 1"
+    for key in base base_os node_version go_version python_version pnpm_version \
+        git_version gh_version jq_version ripgrep_version sudo_version \
+        docker_version compose_version rust_image rust_version pi_version \
+        pi_subagents_version pi_subagents_url pi_subagents_sha256 \
+        multica_version terraform_version wrangler_version hcloud_version \
+        scw_version kubectl_version probe_provider probe_api_key_env \
+        probe_api_key; do
+        [ -n "$(json_string "$file" "$key")" ] || die "$file: $key is missing"
+    done
+    for key in base rust_image; do
+        value=$(json_string "$file" "$key")
+        case "$value" in
+            *@sha256:*) digest=${value##*@} ;;
+            *) die "$file: $key '$value' is not pinned by digest" ;;
+        esac
+        digest_ok "$digest" || die "$file: $key digest '$digest' is not sha256:<64 hex>"
+    done
+    case "$(json_string "$file" pi_subagents_url)" in
+        https://*) ;;
+        *) die "$file: pi_subagents_url is not an https URL" ;;
+    esac
+    sha256_ok "$(json_string "$file" pi_subagents_sha256)" \
+        || die "$file: pi_subagents_sha256 is not a sha256 checksum"
+    printf '%s' "$(json_string "$file" probe_api_key_env)" \
+        | grep -Eq '^[A-Z][A-Z0-9_]*$' \
+        || die "$file: probe_api_key_env is not an environment variable name"
+    case "$(json_string "$file" base)" in
+        docker/sandbox-templates:shell-docker@sha256:*) ;;
+        *) die "$file: base is not the engine-enabled shell-docker template; a Debian base has no in-sandbox Docker Engine" ;;
+    esac
+    for tool in pi multica terraform hcloud scw kubectl; do
+        for arch in amd64 arm64; do
+            url=$(json_string "$file" "${tool}_url_${arch}")
+            sha=$(json_string "$file" "${tool}_sha256_${arch}")
+            case "$url" in
+                https://*) ;;
+                *) die "$file: ${tool}_url_${arch} is not an https URL" ;;
+            esac
+            sha256_ok "$sha" || die "$file: ${tool}_sha256_${arch} is not a sha256 checksum"
+        done
+    done
+    printf 'image manifest ok: %s\n' "$file"
+}
+
+require_docker() {
+    command -v docker >/dev/null 2>&1 \
+        || die "docker is not installed; install Docker and start the daemon"
+    docker version >/dev/null 2>&1 \
+        || die "the docker daemon is not reachable; start Docker"
+}
+
+default_platform() {
+    platform=$(docker version --format '{{.Server.Os}}/{{.Server.Arch}}' 2>/dev/null) || platform=
+    if [ -z "$platform" ]; then
+        case "$(uname -m)" in
+            arm64|aarch64) platform=linux/arm64 ;;
+            x86_64|amd64) platform=linux/amd64 ;;
+            *) die "cannot derive a platform from $(uname -m); pass --platform linux/amd64" ;;
+        esac
+    fi
+    printf '%s' "$platform"
+}
+
+image_arch() {
+    case "$1" in
+        linux/amd64) printf '%s' amd64 ;;
+        linux/arm64) printf '%s' arm64 ;;
+    esac
+}
+
+# next_image_tag counts local tags, the current pin and the last build, so a
+# tag a pin knows is never reused.
+next_image_tag() {
+    pi=$1
+    prefix="sbx-pi:$pi-"
+    highest=0
+    if command -v docker >/dev/null 2>&1; then
+        tags=$(make_temp) || die "cannot create a temporary file"
+        docker image ls --format '{{.Repository}}:{{.Tag}}' >"$tags" 2>/dev/null || true
+        while IFS= read -r line; do
+            case "$line" in
+                "$prefix"*)
+                    counter=${line#"$prefix"}
+                    case "$counter" in
+                        ''|*[!0-9]*) ;;
+                        *) if [ "$counter" -gt "$highest" ]; then highest=$counter; fi ;;
+                    esac
+                    ;;
+            esac
+        done < "$tags"
+        rm -f "$tags"
+    fi
+    pin_file=$(state_root)/image.json
+    if [ -f "$pin_file" ]; then
+        image=$(json_string "$pin_file" image)
+        case "$image" in
+            "$prefix"*)
+                counter=${image#"$prefix"}
+                case "$counter" in
+                    ''|*[!0-9]*) ;;
+                    *) if [ "$counter" -gt "$highest" ]; then highest=$counter; fi ;;
+                esac
+                ;;
+        esac
+    fi
+    printf '%s%s' "$prefix" $((highest + 1))
+}
+
+# template_lookup prints the digest of the runtime template whose repository
+# ends in <repo> and whose tag is <tag>. `sbx template ls --json` reports
+# `repository` and `tag` as separate fields, not one `name` field.
+template_lookup() {
+    tl_file=$1
+    tl_repo=$2
+    tl_tag=$3
+    tr -d '\n' < "$tl_file" \
+        | sed -e 's/},[[:space:]]*{/}\
+{/g' \
+        | sed -e 's/[[:space:]]*:[[:space:]]*/:/g' \
+        | awk -v repo="$tl_repo" -v tag="$tl_tag" '
+            {
+                if (index($0, "\"tag\":\"" tag "\"") == 0) next
+                if (match($0, /"repository":"[^"]*"/) == 0) next
+                r = substr($0, RSTART, RLENGTH)
+                sub(/^"repository":"/, "", r)
+                sub(/"$/, "", r)
+                if (r != repo && substr(r, length(r) - length(repo)) != "/" repo) next
+                if (match($0, /"digest":"sha256:[0-9a-f]+"/)) {
+                    d = substr($0, RSTART, RLENGTH)
+                    sub(/^"digest":"/, "", d)
+                    sub(/"$/, "", d)
+                    print d
+                    exit
+                }
+                if (match($0, /"id":"sha256:[0-9a-f]+"/)) {
+                    d = substr($0, RSTART, RLENGTH)
+                    sub(/^"id":"/, "", d)
+                    sub(/"$/, "", d)
+                    print d
+                    exit
+                }
+            }
+        '
+}
+
+# resolve_digest reads the digest the sandbox runtime stored for the loaded
+# tag, then the loader's own output, then the local Docker image's repo digest.
+# The runtime's own view is authoritative; the Docker fallback is for a fake
+# loader or a host whose runtime has no entry.
+resolve_digest() {
+    rtag=$1
+    rload=$2
+    rdigest=
+    rrepo=${rtag%:*}
+    rtagpart=${rtag##*:}
+    if rtmp=$(make_temp); then
+        if sbx template ls --all --digests --json >"$rtmp" 2>/dev/null; then
+            rdigest=$(template_lookup "$rtmp" "$rrepo" "$rtagpart")
+            if [ -z "$rdigest" ]; then
+                # An older listing may still carry one `name: "repo:tag"`.
+                rdigest=$(tr -d '\n' < "$rtmp" \
+                    | sed -e 's/},[[:space:]]*{/}\
+{/g' \
+                    | grep -F "\"$rtag\"" \
+                    | sed -n 's/.*\(sha256:[0-9a-f]\{64\}\).*/\1/p' \
+                    | head -n 1)
+            fi
+        fi
+        rm -f "$rtmp"
+    fi
+    if [ -z "$rdigest" ]; then
+        rdigest=$(printf '%s\n' "$rload" \
+            | sed -n 's/.*\(sha256:[0-9a-f]\{64\}\).*/\1/p' \
+            | head -n 1)
+    fi
+    if [ -z "$rdigest" ] && command -v docker >/dev/null 2>&1; then
+        if rtmp=$(make_temp); then
+            if docker image inspect --format '{{json .RepoDigests}}' "$rtag" >"$rtmp" 2>/dev/null; then
+                rdigest=$(sed -n 's/.*@\(sha256:[0-9a-f]\{64\}\).*/\1/p' "$rtmp" | head -n 1)
+            fi
+            rm -f "$rtmp"
+        fi
+    fi
+    digest_ok "$rdigest" || return 1
+    printf '%s' "$rdigest"
+}
+
+# probe_pi creates a throwaway sandbox from the template, records Pi's version
+# and its model IDs in PROBE_VERSION / PROBE_MODELS, and removes the sandbox.
+# The model list needs a provider credential; the probe supplies the manifest's
+# placeholder key so the list is the image's catalog, never a real secret.
+# A probe is not a run, but `gc` only spares a sandbox with a live run record,
+# so the probe writes one for its own lifetime: a concurrent `gc` leaves it
+# alone, and a crashed probe still carries a stale record that `gc` sweeps.
+probe_pi() {
+    ptemplate=$1
+    pname=$2
+    pdir=$3
+    pkey_env=$4
+    pkey=$5
+    PROBE_ERROR=
+    mkdir -p "$pdir/work"
+    chmod 700 "$pdir" "$pdir/work"
+    pruns=$(state_root)/runs
+    mkdir -p "$pruns"
+    chmod 700 "$pruns"
+    precord=$pruns/${pname##*-}.json
+    old_umask=$(umask)
+    umask 077
+    printf '{"name":"%s","pid":%s,"started_at":%s,"overlay":""}\n' \
+        "$(json_escape "$pname")" "$$" "$(date +%s)" > "$precord"
+    chmod 600 "$precord"
+    umask "$old_umask"
+    poverlay=$pdir/sbxenv.yaml
+    old_umask=$(umask)
+    umask 077
+    {
+        printf 'schemaVersion: "1"\n'
+        printf 'name: %s\n' "$(yaml_quote "$pname")"
+        printf 'agent: shell\n'
+        printf 'workspace: %s\n' "$(yaml_quote "$pdir/work")"
+        printf 'sandboxOptions:\n'
+        printf '  template: %s\n' "$(yaml_quote "$ptemplate")"
+        printf '  pullPolicy: never\n'
+        printf '  skills: off\n'
+        printf 'env:\n'
+        printf '  MULTICA_CLI_PATH: %s\n' "$(yaml_quote "$IN_IMAGE_CLI")"
+        if [ -n "$pkey_env" ]; then
+            printf '  %s: %s\n' "$pkey_env" "$(yaml_quote "$pkey")"
+        fi
+        printf 'ports: []\n'
+    } > "$poverlay"
+    chmod 600 "$poverlay"
+    umask "$old_umask"
+
+    if ! sbx env create --name "$pname" --force "$poverlay"; then
+        rm -f "$precord"
+        PROBE_ERROR="the probe sandbox $pname could not be created"
+        return 1
+    fi
+    if ! PROBE_VERSION=$(sbx env exec --name "$pname" "$poverlay" -- pi --version); then
+        sbx rm --force "$pname" >/dev/null 2>&1 || true
+        rm -f "$precord"
+        PROBE_ERROR="pi --version failed in the probe sandbox $pname"
+        return 1
+    fi
+    if ! raw_models=$(sbx env exec --name "$pname" "$poverlay" -- pi --list-models); then
+        sbx rm --force "$pname" >/dev/null 2>&1 || true
+        rm -f "$precord"
+        PROBE_ERROR="pi --list-models failed in the probe sandbox $pname"
+        return 1
+    fi
+    sbx rm --force "$pname" >/dev/null 2>&1 || note "could not remove probe sandbox $pname"
+    rm -f "$precord"
+    PROBE_VERSION=$(printf '%s\n' "$PROBE_VERSION" | sed '/^$/d' | head -n 1)
+    [ -n "$PROBE_VERSION" ] || {
+        PROBE_ERROR="pi --version printed nothing in the probe sandbox"
+        return 1
+    }
+    PROBE_MODELS=$(printf '%s\n' "$raw_models" | awk '
+        $1 == "provider" { header = 1; next }
+        header && NF >= 2 { print $1 "/" $2 }
+    ')
+    [ -n "$PROBE_MODELS" ] || {
+        PROBE_ERROR="pi --list-models listed no models; the probe needs a configured provider. Check probe_provider/probe_api_key_env in image/manifest.json, or supply a real model config"
+        return 1
+    }
+    return 0
+}
+
+write_image_pin() {
+    image=$1
+    digest=$2
+    pi=$3
+    models=$4
+    built_at=$5
+    platform=$6
+    probe_key_env=$7
+    probe_key=$8
+    probe_provider=$9
+    file=$(state_root)/image.json
+    mkdir -p "$(state_root)"
+    chmod 700 "$(state_root)"
+    old_umask=$(umask)
+    umask 077
+    {
+        printf '{\n'
+        printf '  "image": "%s",\n' "$(json_escape "$image")"
+        printf '  "digest": "%s",\n' "$(json_escape "$digest")"
+        printf '  "pi_version": "%s",\n' "$(json_escape "$pi")"
+        printf '  "models": ['
+        first=1
+        printf '%s\n' "$models" | while IFS= read -r model; do
+            [ -n "$model" ] || continue
+            if [ "$first" = "1" ]; then
+                first=0
+            else
+                printf ', '
+            fi
+            printf '"%s"' "$(json_escape "$model")"
+        done
+        printf '],\n'
+        printf '  "built_at": "%s",\n' "$(json_escape "$built_at")"
+        printf '  "platform": "%s",\n' "$(json_escape "$platform")"
+        printf '  "probe_provider": "%s",\n' "$(json_escape "$probe_provider")"
+        printf '  "probe_api_key_env": "%s",\n' "$(json_escape "$probe_key_env")"
+        printf '  "probe_api_key": "%s"\n' "$(json_escape "$probe_key")"
+        printf '}\n'
+    } > "$file"
+    chmod 600 "$file"
+    umask "$old_umask"
+}
+
+write_rollback() {
+    old_image=$1
+    old_digest=$2
+    rollback=$(config_root)/rollback
+    mkdir -p "$rollback"
+    chmod 700 "$rollback"
+    old_umask=$(umask)
+    umask 077
+    printf '{"image":"%s","digest":"%s","replaced_at":"%s"}\n' \
+        "$(json_escape "$old_image")" "$(json_escape "$old_digest")" \
+        "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$rollback/image.json"
+    chmod 600 "$rollback/image.json"
+    umask "$old_umask"
+}
+
+refuse_moved_pin() {
+    digest=$1
+    force=$2
+    pin_file=$(state_root)/image.json
+    previous=
+    previous_image=
+    if [ -f "$pin_file" ]; then
+        previous=$(json_string "$pin_file" digest)
+        previous_image=$(json_string "$pin_file" image)
+    fi
+    if [ -n "$previous" ] && [ "$previous" != "$digest" ]; then
+        if [ "$force" != "1" ]; then
+            die "the image pin $pin_file already names $previous; refusing to replace it with $digest (a moved tag). Re-run with --force to replace it"
+        fi
+        write_rollback "$previous_image" "$previous"
+        note "replacing pinned digest $previous; the rollback record is at $(config_root)/rollback/image.json"
+    fi
+}
+
+image_build() {
+    force=0
+    platform=
+    while [ "$#" -gt 0 ]; do
+        case "$1" in
+            --force) force=1 ;;
+            --platform)
+                [ "$#" -ge 2 ] || { usage >&2; exit 2; }
+                platform=$2
+                shift
+                ;;
+            *) usage >&2; exit 2 ;;
+        esac
+        shift
+    done
+    dir=$(image_source_dir)
+    manifest=$dir/manifest.json
+    validate_manifest "$manifest" >/dev/null
+    require_sbx
+    require_docker
+    if [ -z "$platform" ]; then
+        platform=$(default_platform)
+    fi
+    arch=$(image_arch "$platform")
+    [ -n "$arch" ] || die "the platform $platform is not one of linux/amd64 or linux/arm64"
+    pi_version=$(json_string "$manifest" pi_version)
+    probe_key_env=$(json_string "$manifest" probe_api_key_env)
+    probe_key=$(json_string "$manifest" probe_api_key)
+    probe_provider=$(json_string "$manifest" probe_provider)
+    tag=$(next_image_tag "$pi_version")
+    built_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+    buildx_dir=$(state_root)/buildx
+    mkdir -p "$buildx_dir"
+    image_tar=$(make_temp) || die "cannot create a temporary file"
+    probe_dir=$(state_root)/image-probe
+    probe_name=$PROBE_PREFIX$(random8)
+
+    image_build_cleanup() {
+        rm -f "$image_tar"
+        rm -rf "$probe_dir"
+    }
+    trap 'image_build_cleanup' EXIT
+    trap 'trap - EXIT; image_build_cleanup; exit 130' INT
+    trap 'trap - EXIT; image_build_cleanup; exit 143' TERM
+    trap 'trap - EXIT; image_build_cleanup; exit 129' HUP
+
+    note "building $tag for $platform"
+    set -- buildx build --load --platform "$platform" --file "$dir/Dockerfile" --tag "$tag"
+    set -- "$@" --build-arg "BUILT_AT=$built_at" \
+        --build-arg "BASE_IMAGE=$(json_string "$manifest" base)" \
+        --build-arg "BASE_OS=$(json_string "$manifest" base_os)" \
+        --build-arg "RUST_IMAGE=$(json_string "$manifest" rust_image)" \
+        --build-arg "RUST_VERSION=$(json_string "$manifest" rust_version)" \
+        --build-arg "NODE_VERSION=$(json_string "$manifest" node_version)" \
+        --build-arg "GO_VERSION=$(json_string "$manifest" go_version)" \
+        --build-arg "PNPM_VERSION=$(json_string "$manifest" pnpm_version)" \
+        --build-arg "PYTHON_VERSION=$(json_string "$manifest" python_version)" \
+        --build-arg "GIT_VERSION=$(json_string "$manifest" git_version)" \
+        --build-arg "GH_VERSION=$(json_string "$manifest" gh_version)" \
+        --build-arg "JQ_VERSION=$(json_string "$manifest" jq_version)" \
+        --build-arg "RIPGREP_VERSION=$(json_string "$manifest" ripgrep_version)" \
+        --build-arg "SUDO_VERSION=$(json_string "$manifest" sudo_version)" \
+        --build-arg "DOCKER_VERSION=$(json_string "$manifest" docker_version)" \
+        --build-arg "COMPOSE_VERSION=$(json_string "$manifest" compose_version)"
+    set -- "$@" --build-arg "PI_VERSION=$pi_version" \
+        --build-arg "PI_SUBAGENTS_VERSION=$(json_string "$manifest" pi_subagents_version)" \
+        --build-arg "PI_SUBAGENTS_URL=$(json_string "$manifest" pi_subagents_url)" \
+        --build-arg "PI_SUBAGENTS_SHA256=$(json_string "$manifest" pi_subagents_sha256)" \
+        --build-arg "MULTICA_VERSION=$(json_string "$manifest" multica_version)" \
+        --build-arg "TERRAFORM_VERSION=$(json_string "$manifest" terraform_version)" \
+        --build-arg "WRANGLER_VERSION=$(json_string "$manifest" wrangler_version)" \
+        --build-arg "HCLOUD_VERSION=$(json_string "$manifest" hcloud_version)" \
+        --build-arg "SCW_VERSION=$(json_string "$manifest" scw_version)" \
+        --build-arg "KUBECTL_VERSION=$(json_string "$manifest" kubectl_version)"
+    for tool in pi multica terraform hcloud scw kubectl; do
+        uarg=$(printf '%s' "$tool" | tr '[:lower:]' '[:upper:]')
+        for a in amd64 arm64; do
+            aarg=$(printf '%s' "$a" | tr '[:lower:]' '[:upper:]')
+            set -- "$@" --build-arg "${uarg}_URL_${aarg}=$(json_string "$manifest" "${tool}_url_${a}")" \
+                --build-arg "${uarg}_SHA256_${aarg}=$(json_string "$manifest" "${tool}_sha256_${a}")"
+        done
+    done
+    set -- "$@" "$dir"
+
+    if ! BUILDX_CONFIG="$buildx_dir" DOCKER_BUILDKIT=1 docker "$@"; then
+        die "docker buildx build failed for $tag; the image was not built"
+    fi
+    docker image save "$tag" -o "$image_tar" >/dev/null \
+        || die "docker image save failed for $tag"
+
+    load_out=$(sbx template load "$image_tar" 2>&1) \
+        || die "sbx template load failed for $image_tar: $load_out"
+    digest=$(resolve_digest "$tag" "$load_out") \
+        || die "cannot resolve the digest of $tag after sbx template load; the image is loaded but not pinned"
+    refuse_moved_pin "$digest" "$force"
+
+    if ! probe_pi "$digest" "$probe_name" "$probe_dir" "$probe_key_env" "$probe_key"; then
+        die "the loaded image $digest was not pinned: $PROBE_ERROR"
+    fi
+    if [ "$PROBE_VERSION" != "$pi_version" ]; then
+        die "the image runs pi $PROBE_VERSION but the manifest pins $pi_version; fix image/manifest.json"
+    fi
+    write_image_pin "$tag" "$digest" "$PROBE_VERSION" "$PROBE_MODELS" "$built_at" "$platform" \
+        "$probe_key_env" "$probe_key" "$probe_provider"
+    printf '%s\n' "$digest"
+}
+
+image_load() {
+    force=0
+    tag=
+    archive=
+    probe_key_env=
+    probe_key=
+    probe_provider=
+    while [ "$#" -gt 0 ]; do
+        case "$1" in
+            --force) force=1 ;;
+            --probe-api-key-env)
+                [ "$#" -ge 2 ] || { usage >&2; exit 2; }
+                probe_key_env=$2
+                shift
+                ;;
+            --probe-api-key)
+                [ "$#" -ge 2 ] || { usage >&2; exit 2; }
+                probe_key=$2
+                shift
+                ;;
+            --probe-provider)
+                [ "$#" -ge 2 ] || { usage >&2; exit 2; }
+                probe_provider=$2
+                shift
+                ;;
+            -*) usage >&2; exit 2 ;;
+            *)
+                [ -z "$archive" ] || { usage >&2; exit 2; }
+                archive=$1
+                ;;
+        esac
+        shift
+    done
+    [ -n "$archive" ] || { usage >&2; exit 2; }
+    [ -f "$archive" ] || die "no image tar at $archive"
+    require_sbx
+    tar_tags=$(tar -xOf "$archive" manifest.json 2>/dev/null \
+        | sed -n 's/.*"RepoTags"[[:space:]]*:[[:space:]]*\[\([^]]*\)\].*/\1/p' \
+        | tr ',' '\n' \
+        | sed -e 's/^[[:space:]"]*//' -e 's/[[:space:]"]*$//' \
+        | sed '/^$/d')
+    # `sbx template load` stores the tar's own RepoTags; it takes no tag of its
+    # own. The pin therefore names that tag, and a tar without one is refused
+    # rather than pinned under a name the runtime never stored.
+    tag=$(printf '%s\n' "$tar_tags" | head -n 1)
+    [ -n "$tag" ] \
+        || die "cannot read an image tag from $archive; save the tar with docker image save of a tagged image"
+
+    # A load retags the runtime before the digest is known. Refuse to touch the
+    # pinned tag at all: the pin must keep resolving, and a moved tag is refused
+    # before it can orphan the pinned image.
+    pin_file=$(state_root)/image.json
+    if [ -f "$pin_file" ] && [ "$force" != "1" ]; then
+        pin_image=$(json_string "$pin_file" image)
+        if [ -n "$pin_image" ]; then
+            case " $(printf '%s' "$tar_tags" | tr '\n' ' ') " in
+                *" $pin_image "*)
+                    die "refusing to load $archive: it retags $pin_image, the pinned image tag. A moved tag is refused; re-run with --force to replace the pin"
+                    ;;
+            esac
+            if [ "$tag" = "$pin_image" ]; then
+                die "refusing to load $archive: it retags $pin_image, the pinned image tag. A moved tag is refused; re-run with --force to replace the pin"
+            fi
+        fi
+    fi
+
+    if [ -z "$probe_key_env" ] || [ -z "$probe_key" ] || [ -z "$probe_provider" ]; then
+        dir=$(image_source_dir)
+        [ -n "$probe_key_env" ] || probe_key_env=$(json_string "$dir/manifest.json" probe_api_key_env)
+        [ -n "$probe_key" ] || probe_key=$(json_string "$dir/manifest.json" probe_api_key)
+        [ -n "$probe_provider" ] || probe_provider=$(json_string "$dir/manifest.json" probe_provider)
+    fi
+    [ -n "$probe_key_env" ] && [ -n "$probe_key" ] \
+        || die "no probe credential: pass --probe-api-key-env and --probe-api-key, or run from a checkout with image/manifest.json"
+
+    load_out=$(sbx template load "$archive" 2>&1) \
+        || die "sbx template load failed for $archive: $load_out"
+    digest=$(resolve_digest "$tag" "$load_out") \
+        || die "cannot resolve the digest of $tag after sbx template load; the image is loaded but not pinned"
+    refuse_moved_pin "$digest" "$force"
+
+    probe_dir=$(state_root)/image-probe
+    probe_name=$PROBE_PREFIX$(random8)
+    if ! probe_pi "$digest" "$probe_name" "$probe_dir" "$probe_key_env" "$probe_key"; then
+        rm -rf "$probe_dir"
+        die "the loaded image $digest was not pinned: $PROBE_ERROR"
+    fi
+    write_image_pin "$tag" "$digest" "$PROBE_VERSION" "$PROBE_MODELS" \
+        "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$(default_platform 2>/dev/null || printf 'linux/%s' "$(uname -m)")" \
+        "$probe_key_env" "$probe_key" "$probe_provider"
+    rm -rf "$probe_dir"
+    printf '%s\n' "$digest"
+}
+
+image_verify() {
+    [ "$#" -eq 0 ] || { usage >&2; exit 2; }
+    read_pin
+    require_sbx
+    [ -n "$PIN_PROBE_KEY_ENV" ] && [ -n "$PIN_PROBE_KEY" ] \
+        || die "the pin $PIN_FILE records no probe credential; rebuild it with \`$NAME image build\`"
+    probe_dir=$(state_root)/image-verify
+    probe_name=$PROBE_PREFIX$(random8)
+    if ! probe_pi "$PIN_DIGEST" "$probe_name" "$probe_dir" "$PIN_PROBE_KEY_ENV" "$PIN_PROBE_KEY"; then
+        rm -rf "$probe_dir"
+        die "the pinned image $PIN_DIGEST was not verified: $PROBE_ERROR"
+    fi
+    rm -rf "$probe_dir"
+    if [ "$PROBE_VERSION" != "$PIN_PI" ]; then
+        die "the pinned image runs pi $PROBE_VERSION but the pin records $PIN_PI; rebuild it with \`$NAME image build\`"
+    fi
+    pin_models=$(make_temp) || die "cannot create a temporary file"
+    probe_models=$(make_temp) || die "cannot create a temporary file"
+    printf '%s\n' "$PIN_MODELS" | sed '/^$/d' | LC_ALL=C sort > "$pin_models"
+    printf '%s\n' "$PROBE_MODELS" | sed '/^$/d' | LC_ALL=C sort > "$probe_models"
+    if ! cmp -s "$pin_models" "$probe_models"; then
+        rm -f "$pin_models" "$probe_models"
+        die "the pinned image's model list does not match $PIN_FILE; rebuild it with \`$NAME image build\`"
+    fi
+    rm -f "$pin_models" "$probe_models"
+    printf 'image verify ok: %s pi %s (%s models)\n' \
+        "$PIN_DIGEST" "$PROBE_VERSION" "$(printf '%s\n' "$PROBE_MODELS" | sed '/^$/d' | wc -l | tr -d ' ')"
+}
+
+cmd_image() {
+    sub=${1:-}
+    if [ "$#" -gt 0 ]; then
+        shift
+    fi
+    case "$sub" in
+        build) image_build "$@" ;;
+        load) image_load "$@" ;;
+        check)
+            [ "$#" -eq 0 ] || { usage >&2; exit 2; }
+            validate_manifest "$(image_source_dir)/manifest.json"
+            ;;
+        verify) image_verify "$@" ;;
+        show|pin)
+            [ "$#" -eq 0 ] || { usage >&2; exit 2; }
+            read_pin
+            case "$sub" in
+                show) cat "$PIN_FILE" ;;
+                pin) printf '%s\n' "$PIN_DIGEST" ;;
+            esac
+            ;;
+        *)
+            usage >&2
+            exit 2
+            ;;
+    esac
+}
+
+case "${1:-}" in
+    --version|--probe|--list-models)
+        if [ "$#" -ne 1 ]; then
+            die "$1 takes no arguments"
+        fi
+        read_pin
+        case "$1" in
+            --version|--probe) printf '%s\n' "$PIN_PI" ;;
+            --list-models) if [ -n "$PIN_MODELS" ]; then printf '%s\n' "$PIN_MODELS"; fi ;;
+        esac
+        ;;
+    gc)
+        shift
+        cmd_gc "$@"
+        ;;
+    bootstrap)
+        shift
+        cmd_bootstrap "$@"
+        ;;
+    image)
+        shift
+        cmd_image "$@"
+        ;;
+    -h|--help)
+        usage
+        ;;
+    *)
+        cmd_run "$@"
+        ;;
+esac

@@ -2,14 +2,24 @@
 
 - Vocabulary: [GLOSSARY.md](../GLOSSARY.md)
 - Decisions: [docs/adr/](adr/); approved specs: [docs/specs/](specs/)
-- Verification: `cargo test`; host report: `cargo run -- doctor`; first-run setup
-  and checks: `cargo run -- init`; resolver: `cargo run -- dns`
-- The engine lives in this repository. Each project's stack is declared in its
-  own repository at `.multica/compose.yaml` plus the `x-msbx` block.
-- Contract: [specs/0001-per-epic-sandbox.md](specs/0001-per-epic-sandbox.md).
-- Env and secrets: [env.md](env.md) — the store, the render pipeline, the
-  harness envelope and its stated limits.
-- Harness wrapper: [wrapper.md](wrapper.md) — `msbx-run`, epic resolution from
-  the task branch, probe pass-through, profile wiring and rollback.
-- Remote services: [tunnels.md](tunnels.md) — the `x-msbx.tunnels` sidecar, the
-  `ssh` and `cloudflared` transports, their credentials and stated limits.
+- Contract: [specs/0003-docker-sandboxes-harness.md](specs/0003-docker-sandboxes-harness.md);
+  decision: [adr/0003-docker-sandboxes-harness.md](adr/0003-docker-sandboxes-harness.md)
+- Launcher: `bin/sbx-run` — the overlay merge, the mount set, the preflight, the
+  probes and the orphan sweep. It is the runtime profile's command.
+- Image: [image/README.md](../image/README.md) — the one locally built image
+  and `image/manifest.json`, its only version source. `sbx-run image build`
+  builds, `sbx template load`s and pins it by digest; `image check` validates the
+  manifest and `image verify` re-runs Pi from the pin.
+- Bootstrap: `sbx-run bootstrap [--check] [--repo <owner>/<repo>]...` — installs
+  `sbx` when it is missing, verifies `sbx login` (the one interactive host
+  step), adds the one global `**` TCP egress rule, and creates the global and
+  per-repository credential layout with the `kube/`, `aws/` and `gcloud/`
+  directories and the built-in `github` proxy source. `--check` reports the
+  same host state without changing it.
+- Tests: [tests/run.sh](../tests/run.sh) — the launcher's external behaviour
+  against a fake `sbx`, `multica` and `docker`; [tests/image.sh](../tests/image.sh)
+  — the manifest and Dockerfile checks; no Docker and no microVM.
+- Previous records: [adr/0001](adr/0001-per-epic-sandbox.md) and
+  [specs/0001](specs/0001-per-epic-sandbox.md) are superseded by 0003. ADR 0002
+  and spec 0002 live on the never-released `spec/mir-270` integration branch and
+  are superseded wholesale; they are not on `main`.
