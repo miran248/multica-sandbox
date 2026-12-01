@@ -46,11 +46,15 @@ usage: sbx-run [harness args...]
        sbx-run image load TAR [--force]
               [--probe-api-key-env VAR --probe-api-key KEY --probe-provider NAME]
        sbx-run image check | verify | show | pin
-       sbx-run bootstrap [--check]   (credential-layout stage)
+       sbx-run bootstrap [--check] [--repo <owner>/<repo>]...
 
 A run resolves the project, the ticket and the run, creates one Docker Sandbox
 named sbx-<project>-<ticket>-<run8>, runs .multica/preflight when present,
 execs Pi, streams the run, propagates the exit status and removes the sandbox.
+
+bootstrap verifies sbx and the login, installs the one global ** TCP egress
+rule and creates the global and per-repository credential layout. --check
+reports the same host state without changing it.
 EOF
 }
 
@@ -155,22 +159,54 @@ read_pin() {
     PIN_PROBE_KEY=$(json_string "$PIN_FILE" probe_api_key)
 }
 
-require_sbx() {
-    command -v sbx >/dev/null 2>&1 || die "sbx is not installed; install Docker Sandboxes (https://docs.docker.com/ai/sandboxes/install/) and run \`sbx login\`"
-    err_file=$(make_temp) || die "cannot create a temporary file"
-    if ! sbx ls --json >/dev/null 2>"$err_file"; then
-        err=$(cat "$err_file")
-        rm -f "$err_file"
-        case "$err" in
-            *ogin*|*ogged*|*unauthor*|*xpired*|*token*|*redential*)
-                die "sbx login is missing or expired; run \`sbx login\`"
-                ;;
-            *)
-                die "the sbx daemon is not reachable; run \`sbx daemon start\` (install: https://docs.docker.com/ai/sandboxes/install/): $err"
-                ;;
-        esac
+# sbx_state sets SBX_STATE to ok, missing, login or daemon: whether sbx is
+# installed and whether its login and daemon answer. SBX_STATE_ERROR carries
+# the failure text. It sets globals rather than printing, so the error text
+# survives the call and require_sbx does not need a second probe.
+sbx_state() {
+    SBX_STATE_ERROR=
+    if ! command -v sbx >/dev/null 2>&1; then
+        SBX_STATE_ERROR="sbx is not installed"
+        SBX_STATE=missing
+        return 0
     fi
+    err_file=$(make_temp) || {
+        SBX_STATE_ERROR="cannot create a temporary file"
+        SBX_STATE=daemon
+        return 0
+    }
+    if sbx ls --json >/dev/null 2>"$err_file"; then
+        rm -f "$err_file"
+        SBX_STATE=ok
+        return 0
+    fi
+    SBX_STATE_ERROR=$(cat "$err_file")
     rm -f "$err_file"
+    case "$SBX_STATE_ERROR" in
+        *ogin*|*ogged*|*unauthor*|*xpired*|*token*|*redential*)
+            SBX_STATE=login
+            ;;
+        *)
+            SBX_STATE=daemon
+            ;;
+    esac
+    return 0
+}
+
+require_sbx() {
+    sbx_state
+    case "$SBX_STATE" in
+        ok) ;;
+        missing)
+            die "sbx is not installed; install Docker Sandboxes (https://docs.docker.com/ai/sandboxes/install/) and run \`sbx login\`"
+            ;;
+        login)
+            die "sbx login is missing or expired; run \`sbx login\`"
+            ;;
+        *)
+            die "the sbx daemon is not reachable; run \`sbx daemon start\` (install: https://docs.docker.com/ai/sandboxes/install/): $SBX_STATE_ERROR"
+            ;;
+    esac
 }
 
 list_sandboxes() {
@@ -895,8 +931,384 @@ cmd_gc() {
     fi
 }
 
+# ------------------------------------------------------------ bootstrap ----
+
+# report prints one host-state line. The tag is a short fixed word so the output
+# stays greppable and carries no credential value.
+report() {
+    printf '[%-7s] %s\n' "$1" "$2"
+}
+
+portable_mode() {
+    if stat -c '%a' "$1" >/dev/null 2>&1; then
+        stat -c '%a' "$1"
+    else
+        stat -f '%Lp' "$1"
+    fi
+}
+
+# sbx_install_hint prints the platform's documented install command. Installing
+# sbx is the one privileged host step; bootstrap reports it instead of running
+# sudo or brew on the operator's behalf.
+sbx_install_hint() {
+    case "$(uname -s)" in
+        Darwin) printf '%s' 'brew trust docker/tap && brew install docker/tap/sbx' ;;
+        Linux) printf '%s' 'curl -fsSL https://get.docker.com | sudo SBX=1 sh' ;;
+        *) printf '%s' 'https://docs.docker.com/ai/sandboxes/install/' ;;
+    esac
+}
+
+sbx_version() {
+    version=$(sbx --version 2>/dev/null) || version=
+    version=$(printf '%s' "$version" | sed -e 's/^sbx version //')
+    if [ -n "$version" ]; then
+        printf '%s' "$version"
+    else
+        printf 'unknown'
+    fi
+}
+
+# policy_has_global_tcp_allow FILE is true when `sbx policy ls --json` already
+# reports a global network allow of ** over TCP. The rule may be the sbx default
+# or one bootstrap added; either way the egress contract holds, so bootstrap
+# never adds a duplicate.
+policy_has_global_tcp_allow() {
+    tr -d '\n' < "$1" \
+        | sed -e 's/{/\
+{\
+/g' -e 's/}/\
+}\
+/g' \
+        | awk '
+            function braces(s, c,   n, i) {
+                n = 0
+                for (i = 1; i <= length(s); i++) if (substr(s, i, 1) == c) n++
+                return n
+            }
+            function check(b,   ok) {
+                ok = (b ~ /"resource_type"[[:space:]]*:[[:space:]]*"network"/) \
+                  && (b ~ /"decision"[[:space:]]*:[[:space:]]*"allow"/) \
+                  && (b ~ /"scope"[[:space:]]*:[[:space:]]*"global"/) \
+                  && (b ~ /"resources"[[:space:]]*:[[:space:]]*\[[^]]*"[*][*]"/) \
+                  && (b ~ /"actions"[[:space:]]*:[[:space:]]*\[[^]]*"net:connect:tcp"/)
+                if (ok) found = 1
+            }
+            {
+                if (!inrules) {
+                    if ($0 ~ /"rules"[[:space:]]*:[[:space:]]*\[/) inrules = 1
+                    next
+                }
+                if (!inrule) {
+                    if ($0 ~ /^[[:space:]]*\{[[:space:]]*$/) {
+                        inrule = 1
+                        block = $0
+                        depth = braces($0, "{") - braces($0, "}")
+                        if (depth <= 0) { check(block); inrule = 0; block = "" }
+                    }
+                    next
+                }
+                block = block "\n" $0
+                depth += braces($0, "{") - braces($0, "}")
+                if (depth <= 0) { check(block); inrule = 0; block = "" }
+            }
+            END { exit(found ? 0 : 1) }
+        '
+}
+
+# ensure_dir creates a directory at PATH with mode WANT, or reports its state
+# under --check. It never changes anything when CHECK is 1.
+ensure_dir() {
+    path=$1
+    want=$2
+    if [ -d "$path" ]; then
+        mode=$(portable_mode "$path" 2>/dev/null) || mode=
+        if [ "$mode" = "$want" ]; then
+            report ok "$path $want"
+        elif [ "$CHECK" = 1 ]; then
+            report fix "$path mode $mode, want $want"
+            BOOTSTRAP_FAIL=1
+        else
+            chmod "$want" "$path" || die "cannot set mode $want on $path"
+            report fixed "$path $want"
+        fi
+    elif [ "$CHECK" = 1 ]; then
+        report missing "$path"
+        BOOTSTRAP_FAIL=1
+    else
+        mkdir -p "$path" || die "cannot create $path"
+        chmod "$want" "$path" || die "cannot set mode $want on $path"
+        report created "$path $want"
+    fi
+}
+
+# ensure_file creates a file at PATH with mode 0600 by calling WRITER, or
+# reports its state under --check. An existing file is never overwritten: the
+# credential layer is the operator's, not the bootstrap's.
+ensure_file() {
+    path=$1
+    writer=$2
+    if [ -f "$path" ]; then
+        mode=$(portable_mode "$path" 2>/dev/null) || mode=
+        if [ "$mode" = "600" ]; then
+            report ok "$path 0600"
+        elif [ "$CHECK" = 1 ]; then
+            report fix "$path mode $mode, want 0600"
+            BOOTSTRAP_FAIL=1
+        else
+            chmod 600 "$path" || die "cannot set mode 0600 on $path"
+            report fixed "$path 0600"
+        fi
+    elif [ "$CHECK" = 1 ]; then
+        report missing "$path"
+        BOOTSTRAP_FAIL=1
+    else
+        "$writer" "$path"
+        chmod 600 "$path" || die "cannot set mode 0600 on $path"
+        report created "$path 0600"
+    fi
+}
+
+write_global_skeleton() {
+    target=$1
+    old_umask=$(umask)
+    umask 077
+    cat > "$target" <<'EOF'
+# sbx global credential layer — shared host defaults for every repository.
+# Created by `sbx-run bootstrap`; keep it outside every checkout. Mode 0600.
+#
+# A credential value never belongs in this file. Name a source instead.
+#
+# Proxy (bearer-header APIs): the host proxy injects the value and the sandbox
+# sees only a sentinel. Built-in services use secrets:/bindings::
+#
+#   secrets:
+#     github:
+#       command: gh auth token
+#   bindings:
+#     github:
+#       apiKey:
+#         domains:
+#           - api.github.com
+#
+# A custom host (Terraform Cloud, Cloudflare, wrangler) is set with
+# `sbx secret set-custom` after create; see the per-repository layer.
+#
+# Read-only directories: the per-repository kube/, aws/ and gcloud/.
+#
+# Environment (the explicit exceptions): a value here reaches a sandbox only
+# when the run overlay names it.
+schemaVersion: "1"
+agent: shell
+EOF
+    umask "$old_umask"
+}
+
+write_repo_skeleton() {
+    target=$1
+    slug=${BOOTSTRAP_SLUG:?}
+    old_umask=$(umask)
+    umask 077
+    sed "s|@@SLUG@@|$slug|g" > "$target" <<'EOF'
+# sbx credential layer for @@SLUG@@ — one repository, outside every checkout,
+# mode 0600. It merges over global.yaml and under the generated run overlay:
+# a name here wins over the global layer, and the run overlay wins over both.
+#
+# Proxy: declare a built-in service in secrets: and approve its hosts in
+# bindings:; the host proxy injects the value and the sandbox sees a sentinel.
+#
+#   secrets:
+#     github:
+#       command: gh auth token
+#   bindings:
+#     github:
+#       apiKey:
+#         domains:
+#           - api.github.com
+#
+# A custom host (Terraform Cloud, Cloudflare, wrangler) is set with
+# `sbx secret set-custom --sandbox <name> --host <host> --env <name> \
+#   --command '<host command>'` after create and before the preflight.
+#
+# Read-only directories: kube/, aws/ and gcloud/ beside this file are mounted
+# read-only at their host paths; KUBECONFIG, AWS_CONFIG_FILE,
+# AWS_SHARED_CREDENTIALS_FILE and CLOUDSDK_CONFIG point at them.
+#
+# Environment (the explicit exceptions): a value here reaches a sandbox only
+# when the run overlay names it.
+schemaVersion: "1"
+agent: shell
+EOF
+    umask "$old_umask"
+}
+
+# normalize_repo_arg turns --repo <owner>/<repo> or a git URL into the same
+# normalized <owner>/<repo> key the credential layout uses.
+normalize_repo_arg() {
+    raw=$1
+    case "$raw" in
+        *://*|*@*)
+            slug=$(origin_slug "$raw")
+            [ -n "$slug" ] || die "--repo $raw does not name a repository"
+            printf '%s' "$slug"
+            ;;
+        */*)
+            owner=${raw%%/*}
+            repo=${raw#*/}
+            case "$repo" in
+                */*) die "--repo $raw is not <owner>/<repo>" ;;
+            esac
+            owner=$(sanitize "$owner")
+            repo=$(sanitize "$repo")
+            [ -n "$owner" ] && [ -n "$repo" ] \
+                || die "--repo $raw is not <owner>/<repo>"
+            printf '%s/%s' "$owner" "$repo"
+            ;;
+        *)
+            die "--repo $raw is not <owner>/<repo>"
+            ;;
+    esac
+}
+
+bootstrap_layout() {
+    ensure_dir "$BOOT_CONFIG" 700
+    if [ "$CHECK" = 1 ] && [ ! -d "$BOOT_CONFIG" ]; then
+        # The children are reported missing by their own checks; do not try to
+        # walk a directory that is not there.
+        report missing "$BOOT_CONFIG/global.yaml"
+        BOOTSTRAP_FAIL=1
+    else
+        ensure_file "$BOOT_CONFIG/global.yaml" write_global_skeleton
+    fi
+    ensure_dir "$BOOT_CONFIG/credentials" 700
+    [ -f "$BOOT_REPOS" ] || return 0
+    while IFS= read -r slug; do
+        [ -n "$slug" ] || continue
+        case "$slug" in
+            */*) ensure_dir "$BOOT_CONFIG/credentials/${slug%%/*}" 700 ;;
+        esac
+        BOOTSTRAP_SLUG=$slug
+        ensure_file "$BOOT_CONFIG/credentials/$slug.yaml" write_repo_skeleton
+        repo_dir=$BOOT_CONFIG/credentials/$slug
+        ensure_dir "$repo_dir" 700
+        ensure_dir "$repo_dir/kube" 700
+        ensure_dir "$repo_dir/aws" 700
+        ensure_dir "$repo_dir/gcloud" 700
+    done < "$BOOT_REPOS"
+}
+
+bootstrap_policy() {
+    policy_json=$(make_temp) || die "cannot create a temporary file"
+    err_file=$(make_temp) || die "cannot create a temporary file"
+    if ! sbx policy ls --json >"$policy_json" 2>"$err_file"; then
+        err=$(cat "$err_file")
+        rm -f "$policy_json" "$err_file"
+        die "cannot read the sbx policy; run \`sbx daemon start\` and \`sbx login\`: $err"
+    fi
+    rm -f "$err_file"
+    if policy_has_global_tcp_allow "$policy_json"; then
+        rm -f "$policy_json"
+        report ok 'egress: global network allow ** over tcp (existing rule)'
+        return 0
+    fi
+    rm -f "$policy_json"
+    if [ "$CHECK" = 1 ]; then
+        report missing "egress: global network allow ** over tcp; run \`sbx-run bootstrap\`"
+        BOOTSTRAP_FAIL=1
+        return 0
+    fi
+    err_file=$(make_temp) || die "cannot create a temporary file"
+    if ! sbx policy allow network --protocol tcp '**' >/dev/null 2>"$err_file"; then
+        err=$(cat "$err_file")
+        rm -f "$err_file"
+        die "could not add the global ** TCP egress rule: $err"
+    fi
+    rm -f "$err_file"
+    report added 'egress: global network allow ** over tcp'
+}
+
 cmd_bootstrap() {
-    die "the bootstrap step is delivered by the credential-layout stage; this launcher does not change the host. Run \`sbx login\` and the stage-4 \`sbx-run bootstrap\` before a run"
+    CHECK=0
+    BOOTSTRAP_FAIL=0
+    repo_args=
+    while [ "$#" -gt 0 ]; do
+        case "$1" in
+            --check) CHECK=1 ;;
+            --repo)
+                [ "$#" -ge 2 ] || { usage >&2; exit 2; }
+                slug=$(normalize_repo_arg "$2")
+                repo_args="${repo_args}${slug}
+"
+                shift
+                ;;
+            -h|--help)
+                usage
+                return 0
+                ;;
+            *)
+                usage >&2
+                exit 2
+                ;;
+        esac
+        shift
+    done
+
+    sbx_state
+    case "$SBX_STATE" in
+        missing)
+            report missing "sbx: not installed; install with \`$(sbx_install_hint)\`, then run \`sbx login\`"
+            exit 1
+            ;;
+        login)
+            report missing "sbx login: missing or expired; run \`sbx login\` (the one interactive host step)"
+            exit 1
+            ;;
+        daemon)
+            report missing "sbx daemon: not reachable; run \`sbx daemon start\`: $SBX_STATE_ERROR"
+            exit 1
+            ;;
+        *)
+            report ok "sbx $(sbx_version) (signed in)"
+            ;;
+    esac
+
+    # Without --repo, lay out the checkout bootstrap was run from. A host with
+    # no checkout gets the global layer only; --repo is repeatable for the rest.
+    if [ -z "$repo_args" ]; then
+        origin=$(git -C "$(pwd -P)" config --get remote.origin.url 2>/dev/null) || origin=
+        if [ -n "$origin" ]; then
+            slug=$(origin_slug "$origin")
+            if [ -n "$slug" ]; then
+                repo_args="${slug}
+"
+            fi
+        fi
+    fi
+    BOOT_REPOS=
+    if [ -n "$repo_args" ]; then
+        BOOT_REPOS=$(make_temp) || die "cannot create a temporary file"
+        printf '%s' "$repo_args" | sed '/^$/d' | sort -u > "$BOOT_REPOS"
+    fi
+
+    BOOT_CONFIG=$(config_root)
+    bootstrap_layout
+    bootstrap_policy
+
+    report human 'sbx login — the one interactive host step (already signed in)'
+
+    pin=$(state_root)/image.json
+    if [ -f "$pin" ] && [ -n "$(json_string "$pin" digest)" ]; then
+        report ok "image pin $(json_string "$pin" digest)"
+    else
+        report next "no image pin; run \`$NAME image build\` before a run"
+    fi
+
+    if [ -n "$BOOT_REPOS" ]; then
+        rm -f "$BOOT_REPOS"
+    fi
+    if [ "$CHECK" = 1 ] && [ "$BOOTSTRAP_FAIL" = 1 ]; then
+        exit 1
+    fi
+    exit 0
 }
 
 # ---------------------------------------------------------------- image ----

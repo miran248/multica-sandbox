@@ -10,7 +10,11 @@
   and `image/manifest.json`, its only version source. `sbx-run image build`
   builds, `sbx template load`s and pins it by digest; `image check` validates the
   manifest and `image verify` re-runs Pi from the pin.
-- Bootstrap: `sbx-run bootstrap` — the host setup and the credential groups.
+- Bootstrap: `sbx-run bootstrap [--check] [--repo <owner>/<repo>]...` — verifies
+  `sbx` and `sbx login` (the one interactive host step), adds the one global
+  `**` TCP egress rule, and creates the global and per-repository credential
+  layout with the `kube/`, `aws/` and `gcloud/` directories. `--check` reports
+  the same host state without changing it.
 - Tests: [tests/run.sh](../tests/run.sh) — the launcher's external behaviour
   against a fake `sbx`, `multica` and `docker`; [tests/image.sh](../tests/image.sh)
   — the manifest and Dockerfile checks; no Docker and no microVM.

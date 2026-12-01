@@ -56,6 +56,10 @@ new_case() {
     export SBX_DOCKER_IMAGES
     SBX_BUILD_TAG_FILE=$CASE/build-tag
     export SBX_BUILD_TAG_FILE
+    SBX_POLICY_RULES=$CASE/policy.rules
+    export SBX_POLICY_RULES
+    SBX_POLICY_LOG=$CASE/policy.log
+    export SBX_POLICY_LOG
     unset XDG_STATE_HOME XDG_CONFIG_HOME SBX_PROJECT SBX_TICKET MULTICA_TASK_ID
     unset MULTICA_TASK_CONFIG_ROOT MULTICA_AGENT_NAME SBX_RUN_KEEP
     unset SBX_LS_ERROR SBX_CREATE_FAIL SBX_PREFLIGHT_STATUS SBX_EXEC_STATUS
@@ -63,6 +67,7 @@ new_case() {
     unset SBX_IMAGE_DIR SBX_TEMPLATE_TAG SBX_TEMPLATE_DIGEST
     unset SBX_PI_VERSION SBX_PI_MODELS SBX_DOCKER_PLATFORM
     unset SBX_BUILD_DIGEST SBX_BUILD_FAIL
+    unset SBX_POLICY_ALLOW_FAIL SBX_POLICY_ERROR
     : > "$CASE/sbx.log"
     : > "$CASE/exec.log"
     : > "$CASE/rm.log"
@@ -73,6 +78,8 @@ new_case() {
     : > "$CASE/docker-images.list"
     : > "$CASE/build-tag"
     : > "$CASE/sandboxes.list"
+    : > "$CASE/policy.rules"
+    : > "$CASE/policy.log"
     : > "$CASE/status"
     : > "$CASE/out"
     : > "$CASE/err"
@@ -140,6 +147,7 @@ run_in() {
     : > "$CASE/multica.log"
     : > "$CASE/prune.log"
     : > "$CASE/docker.log"
+    : > "$CASE/policy.log"
     : > "$CASE/out"
     : > "$CASE/err"
     rm -f "$CASE/overlay.yaml"
@@ -152,6 +160,10 @@ run_in() {
         SBX_SECRET_LOG="$CASE/secret.log" \
         SBX_LIST="$CASE/sandboxes.list" \
         SBX_CAPTURE="$CASE/overlay.yaml" \
+        SBX_POLICY_RULES="$CASE/policy.rules" \
+        SBX_POLICY_LOG="$CASE/policy.log" \
+        SBX_POLICY_ALLOW_FAIL="${SBX_POLICY_ALLOW_FAIL:-0}" \
+        SBX_POLICY_ERROR="${SBX_POLICY_ERROR:-}" \
         SBX_LS_ERROR="${SBX_LS_ERROR:-}" \
         SBX_CREATE_FAIL="${SBX_CREATE_FAIL:-0}" \
         SBX_PREFLIGHT_STATUS="${SBX_PREFLIGHT_STATUS:-0}" \
@@ -614,12 +626,103 @@ case_keys() {
 }
 
 case_bootstrap() {
-    new_case bootstrap
-    write_pin
+    new_case bootstrap_check_empty
     run_in "$HOME" bootstrap --check
     assert_status 1
-    assert_err_contains "bootstrap"
-    assert_sbx_not_contains "env create"
+    assert_out_contains "sbx login"
+    assert_out_contains "egress"
+    assert_out_contains "global.yaml"
+    assert_file_absent "$HOME/.config/sbx/global.yaml"
+    assert_sbx_not_contains "policy allow"
+
+    new_case bootstrap_empty
+    run_in "$HOME" bootstrap
+    assert_status 0
+    assert_file_exists "$HOME/.config/sbx/global.yaml"
+    assert_mode "$HOME/.config/sbx/global.yaml" 600
+    assert_dir_exists "$HOME/.config/sbx/credentials"
+    assert_mode "$HOME/.config/sbx/credentials" 700
+    assert_file_contains "$HOME/.config/sbx/global.yaml" 'schemaVersion: "1"'
+    assert_sbx_contains "policy allow network --protocol tcp **"
+    assert_file_contains "$CASE/policy.rules" "allow|global|**|net:connect:tcp"
+    assert_out_contains "sbx login"
+
+    # A ready host: a repeat reads the rule back and adds no duplicate.
+    run_in "$HOME" bootstrap
+    assert_status 0
+    assert_out_contains "existing rule"
+    assert_file_empty "$CASE/policy.log"
+    assert_file_contains "$CASE/policy.rules" "allow|global|**|net:connect:tcp"
+
+    # An operator's layer is never overwritten, only its mode is enforced.
+    printf '# operator marker\n' >> "$HOME/.config/sbx/global.yaml"
+    run_in "$HOME" bootstrap
+    assert_status 0
+    assert_file_contains "$HOME/.config/sbx/global.yaml" "# operator marker"
+
+    new_case bootstrap_check_ready
+    run_in "$HOME" bootstrap
+    run_in "$HOME" bootstrap --check
+    assert_status 0
+    assert_out_contains "[ok"
+
+    new_case bootstrap_repo
+    make_repo "$HOME/work/repo"
+    run_in "$HOME/work/repo" bootstrap
+    assert_status 0
+    repo_cred=$HOME/.config/sbx/credentials/miran248
+    assert_file_exists "$repo_cred/multica-sandbox.yaml"
+    assert_mode "$repo_cred/multica-sandbox.yaml" 600
+    assert_file_contains "$repo_cred/multica-sandbox.yaml" "miran248/multica-sandbox"
+    assert_dir_exists "$repo_cred/multica-sandbox/kube"
+    assert_dir_exists "$repo_cred/multica-sandbox/aws"
+    assert_dir_exists "$repo_cred/multica-sandbox/gcloud"
+    assert_mode "$repo_cred/multica-sandbox" 700
+    assert_mode "$repo_cred/multica-sandbox/kube" 700
+    assert_file_absent "$HOME/work/repo/.config/sbx/global.yaml"
+
+    new_case bootstrap_repo_flag
+    run_in "$HOME" bootstrap --repo acme/widget
+    assert_status 0
+    assert_file_exists "$HOME/.config/sbx/credentials/acme/widget.yaml"
+    assert_mode "$HOME/.config/sbx/credentials/acme/widget.yaml" 600
+    assert_dir_exists "$HOME/.config/sbx/credentials/acme/widget/kube"
+
+    run_in "$HOME" bootstrap --repo a/b/c
+    assert_status 1
+    assert_err_contains "not <owner>/<repo>"
+
+    new_case bootstrap_policy_existing
+    printf 'allow|global|**|net:connect:tcp|network\n' > "$CASE/policy.rules"
+    run_in "$HOME" bootstrap
+    assert_status 0
+    assert_out_contains "existing rule"
+    assert_file_empty "$CASE/policy.log"
+
+    new_case bootstrap_policy_fail
+    SBX_POLICY_ALLOW_FAIL=1 run_in "$HOME" bootstrap
+    assert_status 1
+    assert_err_contains "could not add the global ** TCP egress rule"
+
+    new_case bootstrap_mode
+    mkdir -p "$HOME/.config/sbx"
+    printf 'schemaVersion: "1"\nagent: shell\n# keep me\n' > "$HOME/.config/sbx/global.yaml"
+    chmod 644 "$HOME/.config/sbx/global.yaml"
+    run_in "$HOME" bootstrap
+    assert_status 0
+    assert_mode "$HOME/.config/sbx/global.yaml" 600
+    assert_file_contains "$HOME/.config/sbx/global.yaml" "# keep me"
+
+    new_case bootstrap_no_sbx
+    PATH=/usr/bin:/bin:/usr/sbin:/sbin run_in "$HOME" bootstrap --check
+    assert_status 1
+    assert_out_contains "sbx: not installed"
+    assert_out_contains "install"
+
+    new_case bootstrap_login
+    SBX_LS_ERROR="sbx login required" run_in "$HOME" bootstrap --check
+    assert_status 1
+    assert_out_contains "sbx login"
 }
 
 case_proxy_validation() {
