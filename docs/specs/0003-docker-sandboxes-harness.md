@@ -641,10 +641,12 @@ it. It is a real change after the freeze the MIR-332 slice landed (ADR 0019), so
 a new epic owns it. The MIR-332 naming acceptance — the launcher name delivered
 by [MIR-334](https://multica.ai/miran248/issues/MIR-334) and registered by
 [MIR-337](https://multica.ai/miran248/issues/MIR-337) — is superseded by this
-amendment and cited here. Nothing else in the approved contract above moves: the
-overlay merge, the mount set, the preflight, the probes, the image pin, the
-sandbox name, the credential delivery, egress and the orphan sweep are
-unchanged, and no argument changes meaning.
+amendment and cited here. ADR 0003 records the same change as Revision 2; see
+[the revision](../adr/0003-docker-sandboxes-harness.md#launcher-revision).
+Nothing else in the approved contract above moves: the overlay merge, the mount
+set, the preflight, the probes, the image pin, the sandbox name, the credential
+delivery, egress and the orphan sweep are unchanged, and no argument changes
+meaning.
 
 ### The name
 
@@ -652,8 +654,9 @@ The launcher's command read as a subcommand of Docker's `sbx` Sandboxes CLI and
 collided with any other `sbx-*` tool on the host, so the command is now
 `multica-pi-sbx`, the executable `bin/multica-pi-sbx`, and the host install one
 copy at `~/bin/multica-pi-sbx`. The former name survives only in git history and
-in the MIR-340 record; no document in this repository names it any more, and the
-delivery child removes the last of it from `bin/`, `tests/` and `.github/`. The
+in the MIR-340 record; ADR 0003's revision record names the change without
+repeating it, and no live document names the former command. The delivery child
+removes the last live references from `bin/`, `tests/` and `.github/`. The
 launcher-specific debug switch moves with it: `MULTICA_PI_SBX_KEEP=1` keeps a
 sandbox for debugging.
 
@@ -698,11 +701,12 @@ the old file is removed.
 The rename is checked at the process boundary the suite already uses:
 shellcheck and both shell suites run at `bin/multica-pi-sbx`, `--version`,
 `--probe` and `--list-models` answer from a stub pin, and a repository grep
-proves the old command name is gone from `bin/`, `tests/`, `.github/`,
-`docs/`, `README.md`, `AGENTS.md` and `GLOSSARY.md` while the `sbx` references
-are untouched. The live evidence is the release's: one task runs Pi through
-the installed launcher, a real sandbox is created from the pinned image, and
-the profile shows the absolute path online with the five bindings.
+proves the former command name is not a live reference anywhere — not in
+`bin/`, `tests/`, `.github/`, `docs/`, `README.md`, `AGENTS.md` or
+`GLOSSARY.md` — while the `sbx` references are untouched. The live evidence is
+the release's: one task runs Pi through the installed launcher, a real sandbox
+is created from the pinned image, and the profile shows the absolute path
+online with the five bindings.
 
 ### Proposed breakdown (MIR-340)
 

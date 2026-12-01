@@ -21,7 +21,6 @@ image/
 ## Build, load and pin
 
 ```sh
-```sh
 bin/multica-pi-sbx image build     # docker buildx build --load, docker save,
                                    # sbx template load, resolve the digest,
                                    # probe, write $XDG_STATE_HOME/sbx/image.json
@@ -32,7 +31,6 @@ bin/multica-pi-sbx image load TAR  # load a tar another host built from its own
                                    # RepoTags, then pin it
 bin/multica-pi-sbx image pin       # print the pinned digest
 bin/multica-pi-sbx image show      # print the pin file
-```
 ```
 
 `image build` reads `manifest.json`, refuses an unpinned reference, passes every

@@ -1,12 +1,11 @@
 # 0003 — One Docker Sandbox per run, Pi inside, and the `msbx` box retired
 
-Status: accepted when the spec pull request for
-[spec 0003](../specs/0003-docker-sandboxes-harness.md) merged into
-`spec/mir-332`. Epic: [MIR-332](https://multica.ai/miran248/issues/MIR-332);
-amended by [MIR-340](https://multica.ai/miran248/issues/MIR-340) — the launcher
-is `multica-pi-sbx` (see
-[Amendment](#amendment--the-launcher-is-multica-pi-sbx)), approved when that
-amendment's pull request merges into `spec/mir-340`.
+Status: accepted. Revision 2 (2026-12-01) renamed the launcher's command to
+`multica-pi-sbx` and moved the profile registration to the per-machine absolute
+path; revision 1's launcher decision is recorded under "Launcher revision".
+Epic: [MIR-332](https://multica.ai/miran248/issues/MIR-332); revision 2 rides
+[MIR-340](https://multica.ai/miran248/issues/MIR-340) and is accepted when its
+spec pull request merges into `spec/mir-340`.
 Supersedes [ADR 0001](0001-per-epic-sandbox.md) and ADR 0002 wholesale.
 MIR-270's acceptance is superseded; ADR 0002's record lives on the
 `spec/mir-270` integration branch, which was never merged to `main`, and is
@@ -178,31 +177,35 @@ state.
   status. A real change after that is a new epic; the affected acceptance is
   recorded as superseded and cited.
 
-## Amendment — the launcher is `multica-pi-sbx`
+## Launcher revision
 
-Approved when its pull request merges into `spec/mir-340`. Epic:
-[MIR-340](https://multica.ai/miran248/issues/MIR-340). [Spec
-0003](../specs/0003-docker-sandboxes-harness.md) carries the contract detail;
-this amendment records what the decision above changed.
+Revision 1 registered the launcher under its bare, unqualified command name.
+That name read as a subcommand of Docker's `sbx` Sandboxes CLI, which the
+launcher itself drives, and collided with any other `sbx-*` tool on the host.
+The bare `command_name` also left the daemon resolving the command against its
+own `PATH`, which does not carry `~/bin`. The rejected alternative and the
+reasons are unchanged from revision 1; only the name moves.
 
-The decision above stands except for the launcher's command and the one host
-step that registers it. The launcher's command read as a subcommand of Docker's
-`sbx` Sandboxes CLI and collided with any other `sbx-*` tool on the host, so the
-command is now `multica-pi-sbx`. One copy is installed at
-`~/bin/multica-pi-sbx`, and the runtime profile's `command_name` is that
-absolute path — not a bare name, because the daemon resolves the command against
-its own `PATH` and does not carry `~/bin`. The Pi profile keeps its id, type,
-enabled state, empty fixed args and the five agent bindings; only `command_name`
-moves, in one `--command-name` call to that path, so the seats stay online.
+Revision 2, from [MIR-340](https://multica.ai/miran248/issues/MIR-340):
 
-The `sbx` name belongs to the substrate and stays: the `sbx` CLI and its
-subcommands, the `SBX_*` values that configure it, the sandbox name, and the
-state and config paths. `sbx login` is unchanged and is still the one
-interactive host step.
-
-The rollback is one `--command-name` call back to the previous launcher's path,
-which the release keeps in place as rollback material until the Planner's
-readback; after the readback the release is the rollback.
+- The command is `multica-pi-sbx`, the executable `bin/multica-pi-sbx`, and the
+  host keeps one copy at `~/bin/multica-pi-sbx`.
+- The profile's `command_name` is that absolute path. A fresh host uses the same
+  value with `multica runtime profile create` and `--runtime-type pi`; an
+  existing profile moves in one `multica runtime profile update <profile-id>
+  --command-name "$HOME/bin/multica-pi-sbx"` call, keeping its id, type,
+  enabled state, empty fixed args and the five agent bindings, so the seats
+  stay online. `multica runtime profile set-path` is state of the CLI profile
+  it runs against, not of the daemon's, so it is not the registration
+  mechanism.
+- The `sbx` name stays with the substrate: the `sbx` CLI and its subcommands,
+  the `SBX_*` values that configure it, the sandbox name
+  `sbx-<project>-<ticket>-<run8>`, and the state and config paths. `sbx login`
+  is unchanged and remains the one interactive host step. `SBX_PROJECT` and
+  `SBX_TICKET` remain the launcher's contract inputs.
+- The rollback is one `--command-name` call back to the previous launcher's
+  path, which the release keeps in place as rollback material until the
+  Planner's readback; after the readback the release is the rollback.
 
 ### Rejected alternative — keeping the bare `sbx-*` name
 
