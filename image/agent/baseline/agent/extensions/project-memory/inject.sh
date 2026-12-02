@@ -4,15 +4,16 @@
 # index.ts runs this at run start with the run's working directory and puts the
 # output into the `project-memory` prompt section. The store is two Multica
 # documents per repository (spec 0004, D1); this script resolves the repository
-# from a checkout under the working directory, reads the pair, and prints the
-# section — or prints nothing and exits 0 after exactly one line on stderr.
+# from a checkout under the working directory, reads the pair, prints the
+# section — or prints nothing and exits 0 after exactly one line on stderr —
+# and stamps the revision it read onto the ticket the run serves.
 #
 # Nothing here may fail a run. A missing checkout, a missing pair, a missing
-# CLI, a refused connection or a malformed document is a diagnostic and a
-# silent section, never a non-zero exit.
+# CLI, a refused connection, a malformed document or a refused stamp is a
+# diagnostic and nothing more, never a non-zero exit.
 #
-# `MULTICA_MEMORY_DISABLE=1` returns before anything is read or logged, so the
-# off arm differs from the on arm in exactly one observable: no section.
+# `MULTICA_MEMORY_DISABLE=1` returns before anything is read, stamped or logged,
+# so the off arm differs from the on arm in exactly one observable: no section.
 
 set -u
 
@@ -123,6 +124,28 @@ doc_id() {
         | jq -r --arg t "$1" '[.. | objects | select((.title? // "") == $t) | .id? // empty] | first // empty' 2>/dev/null
 }
 
+# stamp writes this run's revision onto the ticket the run serves: both
+# document revisions and a short hash of the text that was actually injected
+# (spec 0004, D8). The key comes from the launcher's overlay; a chat run has no
+# ticket and stamps nothing. A refused or failed write is one line in the run
+# log and the run continues — the stamp is evidence, never a gate on delivery.
+stamp() {
+    [ -n "${MULTICA_TICKET:-}" ] || return 0
+    digest=$(printf '%s' "$1" | sha256sum 2>/dev/null | cut -c1-12)
+    if [ -z "$digest" ]; then
+        printf 'project-memory: cannot hash the injected text (sha256sum is missing); memory-revision not stamped on %s\n' \
+            "$MULTICA_TICKET" >&2
+        return 0
+    fi
+    $CLI issue metadata set "$MULTICA_TICKET" \
+        --key memory-revision \
+        --value "$facts_revision/$lessons_revision/$digest" \
+        --type string --output json >/dev/null 2>&1 \
+        || printf 'project-memory: could not stamp memory-revision on %s; the run continues\n' \
+            "$MULTICA_TICKET" >&2
+    return 0
+}
+
 # read_doc sets doc_content and doc_revision from the document with id $1.
 read_doc() {
     body=$($CLI doc get "$1" --output json 2>/dev/null) || return 1
@@ -168,9 +191,16 @@ read_doc "$lessons_id" \
 lessons_content=$doc_content
 lessons_revision=$doc_revision
 
-printf 'Curated project memory for %s — the facts and lessons earlier runs proved and cited. Facts: revision %s (%s of %s bytes). Lessons: revision %s (%s of %s bytes). Every entry names its source ticket and verification status; re-verify anything that is not marked verified by execution.\n\n' \
-    "$slug" \
-    "$facts_revision" "$(bytes "$facts_content")" "$FACTS_BUDGET" \
-    "$lessons_revision" "$(bytes "$lessons_content")" "$LESSONS_BUDGET"
-printf '## Facts — revision %s\n\n%s\n\n' "$facts_revision" "$(budgeted "$facts_content" "$FACTS_BUDGET")"
-printf '## Lessons — revision %s\n\n%s\n' "$lessons_revision" "$(budgeted "$lessons_content" "$LESSONS_BUDGET")"
+# The section is composed once and printed once, so the stamp hashes exactly
+# the text the prompt carries: the harness trims the script's own trailing
+# newline, and the body below is what remains of it.
+section=$(
+    printf 'Curated project memory for %s — the facts and lessons earlier runs proved and cited. Facts: revision %s (%s of %s bytes). Lessons: revision %s (%s of %s bytes). Every entry names its source ticket and verification status; re-verify anything that is not marked verified by execution.\n\n' \
+        "$slug" \
+        "$facts_revision" "$(bytes "$facts_content")" "$FACTS_BUDGET" \
+        "$lessons_revision" "$(bytes "$lessons_content")" "$LESSONS_BUDGET"
+    printf '## Facts — revision %s\n\n%s\n\n' "$facts_revision" "$(budgeted "$facts_content" "$FACTS_BUDGET")"
+    printf '## Lessons — revision %s\n\n%s\n' "$lessons_revision" "$(budgeted "$lessons_content" "$LESSONS_BUDGET")"
+)
+printf '%s\n' "$section"
+stamp "$section"

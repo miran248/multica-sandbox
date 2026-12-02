@@ -12,6 +12,8 @@
 #   memory check              validate the pair; non-zero names the offending
 #                             entry or document
 #   memory read               print the pair as injection carries it
+#   memory audit <project>    join each delivered ticket's revision stamp to
+#                             its review send-backs and its usage
 #
 # The write is one anchored edit on the document's end marker, never a whole
 # document rewrite: each append replaces only the marker, so two concurrent
@@ -53,6 +55,7 @@ USAGE
                        --source <TICKET> [--repo <owner>/<repo>]
   memory check [--repo <owner>/<repo>]
   memory read [--repo <owner>/<repo>]
+  memory audit <project>
 
 The repository is resolved from the remote of a checkout under the working
 directory, exactly as injection resolves it; --repo names one outright.
@@ -107,9 +110,35 @@ WHAT CHECK FAILS
   malformed heading or field, a document with no end marker or more than one, a
   document over its budget, and an entry whose title a tombstone names.
 
+THE AUDIT
+  `memory audit <project>` is the readback that makes keep-or-drop a join
+  rather than a judgement. It lists the project's delivered tickets (`done`),
+  one page at a time, and prints one line per ticket:
+
+    TICKET     MEMORY REVISION             SEND-BACKS  TOKENS
+    MIR-373    5/6/1a2b3c4d5e6f            1           150384 in / 142067 out / 15203968 cache-read
+    MIR-372    unstamped                   0           0 in / 0 out / 0 cache-read
+
+  The revision is the ticket's `memory-revision` metadata, as injection stamped
+  it: facts revision, lessons revision and a short hash of the injected text. A
+  ticket without one is reported as `unstamped`, never omitted. The send-back
+  count is the ticket's timeline filtered to status changes out of a review
+  status and back into the matching progress status — `in_review` to
+  `in_progress`, `spec_review` to `spec_progress`, and a workflow's own pair —
+  which is the transition the recorded baseline counted. The tokens are the
+  aggregate `issue usage` reports. The last line is the summary:
+
+    summary: 40 delivered tickets, 13 with at least one send-back, 22 send-backs, 0.55 per ticket, 27 unstamped
+
+  The audit writes nothing: it reads `issue list`, `issue timeline` and
+  `issue usage` and no more, so running it again over the same project is the
+  same evidence. A timeline or usage read that fails prints `?` in its column
+  and does not stop the readback.
+
 EXIT STATUS
-  0 accepted; 1 an append was refused or the store fails its check; 2 usage, or
-  the store could not be reached.
+  0 accepted, or the audit printed its readback; 1 an append was refused, the
+  store fails its check, or the audit could not read the project's tickets;
+  2 usage, or the store could not be reached.
 EOF
 }
 
@@ -453,6 +482,96 @@ next_id() {
     ' "$2"
 }
 
+# count_sendbacks prints one ticket's review send-backs: the status changes out
+# of a review status and back into the matching progress status, matched by
+# their shared stem rather than by naming any workflow's statuses.
+# `in_review → in_progress` is the pair the recorded baseline counted; a
+# project's `spec_review → spec_progress` is the same transition at a spec.
+# A timeline that cannot be read is `?` and never stops the readback.
+count_sendbacks() {
+    body=$($CLI issue timeline "$1" --activity-only --action status_changed --output json 2>/dev/null) \
+        || { printf '?'; return 0; }
+    printf '%s' "$body" | jq -r '
+        [.[]? | select(.action == "status_changed")
+            | (.details // {})
+            | select(((.from // "") | endswith("_review")))
+            | select(((.to // "") | endswith("_progress")))
+            | select(((.from | sub("_review$"; "")) == (.to | sub("_progress$"; ""))))] | length' 2>/dev/null \
+        || printf '?'
+}
+
+# token_counts prints one ticket's usage as three counts, or `?` when the usage
+# cannot be read.
+token_counts() {
+    body=$($CLI issue usage "$1" --output json 2>/dev/null) \
+        || { printf '?'; return 0; }
+    printf '%s' "$body" | jq -r \
+        '"\(.total_input_tokens // 0) in / \(.total_output_tokens // 0) out / \(.total_cache_read_tokens // 0) cache-read"' \
+        2>/dev/null || printf '?'
+}
+
+# cmd_audit is the readback: it joins each delivered ticket's revision stamp to
+# the review outcome the platform already records. It writes nothing, so
+# running it again over the same project is the same evidence, and it works
+# from records that predate the stamp — such a ticket is reported unstamped
+# rather than dropped.
+cmd_audit() {
+    [ -n "$project_value" ] \
+        || usage_error "audit needs a project: memory audit <project>"
+
+    # One page at a time: the server caps a page at 100, and a project can have
+    # more delivered tickets than that.
+    : > "$TMP/issues.jsonl"
+    offset=0
+    while :; do
+        page=$($CLI issue list --project "$project_value" --status "done" \
+            --limit 100 --offset "$offset" \
+            --fields id,identifier,status,metadata --output json 2>/dev/null) \
+            || die "cannot list the delivered tickets of $project_value with $CLI"
+        printf '%s' "$page" | jq -e . >/dev/null 2>&1 \
+            || die "cannot parse the ticket list from $CLI"
+        printf '%s' "$page" \
+            | jq -c '.issues[]? | {id, identifier, metadata}' >> "$TMP/issues.jsonl"
+        n=$(printf '%s' "$page" | jq -r '(.issues // []) | length')
+        more=$(printf '%s' "$page" | jq -r '(.has_more // false) | tostring')
+        [ "$more" = "true" ] && [ "$n" -gt 0 ] || break
+        offset=$((offset + n))
+    done
+
+    total=0
+    sum_sendbacks=0
+    with_sendback=0
+    unstamped=0
+
+    printf '%-10s %-26s %-11s %s\n' TICKET 'MEMORY REVISION' 'SEND-BACKS' TOKENS
+    while IFS= read -r row; do
+        [ -n "$row" ] || continue
+        id=$(printf '%s' "$row" | jq -r '.id // empty')
+        ident=$(printf '%s' "$row" | jq -r '.identifier // "?"')
+        revision=$(printf '%s' "$row" | jq -r '.metadata["memory-revision"] // empty | tostring')
+        if [ -z "$revision" ]; then
+            revision=unstamped
+            unstamped=$((unstamped + 1))
+        fi
+        sendbacks=$(count_sendbacks "$id")
+        tokens=$(token_counts "$id")
+        total=$((total + 1))
+        case $sendbacks in
+            ''|*[!0-9]*) : ;;
+            *)
+                sum_sendbacks=$((sum_sendbacks + sendbacks))
+                [ "$sendbacks" -eq 0 ] || with_sendback=$((with_sendback + 1))
+                ;;
+        esac
+        printf '%-10s %-26s %-11s %s\n' "$ident" "$revision" "$sendbacks" "$tokens"
+    done < "$TMP/issues.jsonl"
+
+    rate=$(awk -v s="$sum_sendbacks" -v t="$total" \
+        'BEGIN { printf "%.2f", (t > 0 ? s / t : 0) }')
+    printf 'summary: %s delivered tickets, %s with at least one send-back, %s send-backs, %s per ticket, %s unstamped\n' \
+        "$total" "$with_sendback" "$sum_sendbacks" "$rate" "$unstamped"
+}
+
 # replace_marker copies stdin to stdout with the end marker replaced by entry
 # file $1 followed by the marker. The marker is the only text replaced, which is
 # what makes two concurrent appends compose.
@@ -671,6 +790,7 @@ validate() {
 
 cmd=
 repo_option=
+project_value=
 title_value=
 claim_value=
 verified_value=
@@ -685,7 +805,7 @@ case ${1:-} in
         usage
         exit 0
         ;;
-    append-fact|append-lesson|check|read)
+    append-fact|append-lesson|check|read|audit)
         cmd=$1
         shift
         ;;
@@ -707,7 +827,16 @@ while [ $# -gt 0 ]; do
         --observed) [ $# -ge 2 ] || usage_error "--observed needs a value"; observed_value=$2; shift 2 ;;
         -h|--help) usage; exit 0 ;;
         -*) usage_error "unknown option: $1" ;;
-        *) usage_error "unexpected argument: $1" ;;
+        *)
+            # `audit` is the one command that takes an argument: the project it
+            # reads. Everything else refuses one.
+            if [ "$cmd" = audit ] && [ -z "$project_value" ]; then
+                project_value=$1
+                shift
+            else
+                usage_error "unexpected argument: $1"
+            fi
+            ;;
     esac
 done
 
@@ -720,6 +849,9 @@ case $cmd in
         ;;
     read)
         cmd_read
+        ;;
+    audit)
+        cmd_audit
         ;;
     append-fact)
         [ -n "$title_value" ] || usage_error "--title is required: the entry's heading, one line"

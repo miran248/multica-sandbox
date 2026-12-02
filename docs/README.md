@@ -6,7 +6,10 @@
   decision: [adr/0003-docker-sandboxes-harness.md](adr/0003-docker-sandboxes-harness.md)
 - Launcher: `bin/multica-pi-sbx` — the overlay merge, the mount set, the
   preflight, the probes and the orphan sweep. It is the runtime profile's
-  command.
+  command. The overlay exports the ticket it resolved as `MULTICA_TICKET`, in
+  the same lowercase form the sandbox name uses, so a run names the ticket it
+  serves without re-deriving it from a branch or a marker file; a chat run
+  resolves to a session key, not a ticket, and exports nothing.
 - Image: [image/README.md](../image/README.md) — the one locally built image
   and `image/manifest.json`, its only version source.
   `multica-pi-sbx image build` builds, `sbx template load`s and pins it by
@@ -28,11 +31,11 @@
   changing it.
 - Tests: [tests/run.sh](../tests/run.sh) — the launcher's external behaviour
   against a fake `sbx`, `multica` and `docker`; [tests/image.sh](../tests/image.sh)
-  — the manifest and Dockerfile checks, the injection driven against a fake
-  `multica`, and the seed rule driven through the real entrypoint;
-  [tests/memory.sh](../tests/memory.sh) — the memory writer against a fake
-  `multica` whose edit keeps the real CLI's anchored semantics; no Docker, no
-  microVM and no network.
+  — the manifest and Dockerfile checks, the injection and its revision stamp
+  driven against a fake `multica`, and the seed rule driven through the real
+  entrypoint; [tests/memory.sh](../tests/memory.sh) — the memory writer and its
+  audit against a fake `multica` whose edit keeps the real CLI's anchored
+  semantics; no Docker, no microVM and no network.
 - Memory: [spec 0004](specs/0004-project-memory.md) — the two documents per
   repository, injected at run start by an extension in the image, written only
   where a run proved something, revised under a budget the check enforces.
@@ -41,7 +44,7 @@
   writer, seeded into every seat's agent dir as `~/.pi/agent/bin/memory` and
   documented by `memory --help`. `append-fact` and `append-lesson` write one
   attributed entry; `check` validates the pair; `read` prints it as injection
-  carries it. An entry is a `## F<n> — <title>` (or `## L<n> — <title>`) heading
+  carries it; `audit` is the readback described below. An entry is a `## F<n> — <title>` (or `## L<n> — <title>`) heading
   and one field per line — facts carry `claim`, `verified by`, `source`,
   `status`, `date`; lessons carry `trigger`, `rule`, `predicted`, `observed`,
   `source`, `status`, `date`. `status` is `verified by execution` or `observed
@@ -62,6 +65,19 @@
   the document store escapes markdown's bracket characters and drops HTML
   comments, so `[memory:end]` and `<!-- memory:end -->` do not survive a write
   and cannot anchor an edit.
+- Memory audit: `bin/memory audit <project>` — the join that makes keep-or-drop
+  a query over records the platform already keeps. It lists the project's
+  delivered tickets one page at a time and prints one line per ticket: the
+  `memory-revision` stamp injection wrote (or `unstamped`, never an omitted
+  row), the number of review send-backs in its timeline, and the token counts
+  from its usage. A send-back is a status change out of a review status and
+  back into the matching progress status — `in_review` to `in_progress`,
+  `spec_review` to `spec_progress` — so a workflow's own pair counts without
+  the command naming any workflow's statuses. The last line is the summary, in
+  the shape of the recorded baseline: `summary: 40 delivered tickets, 13 with
+  at least one send-back, 22 send-backs, 0.55 per ticket, 20 unstamped`. It
+  writes nothing, works from records that predate the stamp, and prints `?` in
+  a column whose read failed rather than stopping the readback.
 - Injection: `image/agent/baseline/agent/extensions/project-memory/` — one
   `before_agent_start` section named `project-memory`, added to Pi's structured
   prompt sections rather than forced, so an unchanged memory is not a cache
@@ -73,8 +89,14 @@
   document over its budget is clipped to it with a line that says so. No
   checkout, no pair, a missing CLI or `jq`, a refused connection or a malformed
   document means no section and exactly one line in the run log, and the run
-  completes. `MULTICA_MEMORY_DISABLE=1` returns before anything is read, so it
-  logs nothing and changes nothing else — the memory-off arm of a comparison.
+  completes. On a successful read `inject.sh` stamps `memory-revision` on the
+  ticket the launcher resolved, as `<facts-rev>/<lessons-rev>/<hash>` — the
+  hash is 12 hex of the exact text the prompt carries — so a later audit can
+  name the revision a delivery read. A chat run has no ticket and stamps
+  nothing; a refused write is one line in the run log and the section still
+  reaches the prompt, because no stamp can fail a run.
+  `MULTICA_MEMORY_DISABLE=1` returns before anything is read, stamped or logged,
+  so it changes nothing else — the memory-off arm of a comparison.
   The store's text is content, not code: it lives in Multica docs, never in this
   repository or the image.
 - Previous records: [adr/0001](adr/0001-per-epic-sandbox.md) and

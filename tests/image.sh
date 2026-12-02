@@ -171,6 +171,7 @@ mkdir -p "$WORK/bin" "$WORK/plain"
 # without them is reported here rather than as a quietly empty section.
 check "the checks have jq" command -v jq
 check "the checks have git" command -v git
+check "the checks have sha256sum" command -v sha256sum
 cat > "$WORK/bin/multica" <<'FAKE'
 #!/bin/sh
 [ "${FAKE_MULTICA_FAIL:-0}" = "1" ] && exit 1
@@ -180,6 +181,22 @@ case "$1 $2" in
     "doc get")
         [ "${FAKE_DOC_GARBAGE:-0}" = "1" ] && { printf 'not json\n'; exit 0; }
         cat "$FAKE_DOC_DIR/$3.json" ;;
+    "issue metadata")
+        # `issue metadata set <ticket> --key <key> --value <value> ...`: the
+        # stamp the injection writes. The log is the assertion surface.
+        [ "${FAKE_METADATA_FAIL:-0}" = "1" ] && exit 1
+        ticket=$4
+        shift 4
+        key= value=
+        while [ $# -gt 0 ]; do
+            case $1 in
+                --key) key=$2; shift 2 ;;
+                --value) value=$2; shift 2 ;;
+                *) shift ;;
+            esac
+        done
+        printf '%s %s %s\n' "$ticket" "$key" "$value" >> "${FAKE_METADATA_LOG:?}"
+        printf '{"key":"%s","value":"%s"}\n' "$key" "$value" ;;
     *) exit 2 ;;
 
 esac
@@ -255,6 +272,101 @@ export MULTICA_CLI_PATH
 FAKE_DOC_LIST=$STORE/list.json
 FAKE_DOC_DIR=$STORE/docs
 export FAKE_DOC_LIST FAKE_DOC_DIR
+
+# ---------------------------------------------------------------------------
+# The stamp: both revisions and a short hash of the text that was injected,
+# written onto the ticket the launcher resolved (spec 0004, D8). The fake
+# records every metadata write, so the assertions read what a later audit would
+# read off the ticket.
+# ---------------------------------------------------------------------------
+
+METADATA_LOG=$WORK/metadata.log
+FAKE_METADATA_LOG=$METADATA_LOG
+export FAKE_METADATA_LOG
+
+# stamped — the last stamp the fake recorded, as `<ticket> <key> <value>`.
+stamped() {
+    tail -n 1 "$METADATA_LOG" 2>/dev/null
+}
+
+# section_hash — the short hash of the section that was just injected, taken
+# from the section itself, which is what "the text actually injected" means.
+section_hash() {
+    printf '%s' "$OUT" | sha256sum | cut -c1-12
+}
+
+: > "$METADATA_LOG"
+unset FAKE_METADATA_FAIL
+MULTICA_TICKET=mir-374
+export MULTICA_TICKET
+inject "$CHECKS"
+check "a run on a ticket stamps its revision" \
+    grep -Eq '^mir-374 memory-revision 4/2/[0-9a-f]{12}$' "$METADATA_LOG"
+check "the stamp carries the hash of the injected text" \
+    grep -Fq "4/2/$(section_hash)" "$METADATA_LOG"
+check "the stamp is written before the section is read as missing nothing" \
+    test -n "$OUT"
+check "a stamped run injects the section as it would without a ticket" \
+    grep -Fq 'Facts: revision 4' "$WORK/out"
+
+# The same ticket, delivered again under a different pair of revisions: the
+# stamp names what that run read, so the two are different.
+first_stamp=$(stamped)
+NEWER=$WORK/newer-store
+content "$NEWER"
+store "$NEWER"
+for doc in facts lessons; do
+    case $doc in
+        facts) revision=5 ;;
+        *) revision=3 ;;
+    esac
+    jq --argjson r "$revision" '.revision = $r' "$NEWER/docs/$doc-id.json" \
+        > "$WORK/doc.json"
+    mv "$WORK/doc.json" "$NEWER/docs/$doc-id.json"
+done
+FAKE_DOC_LIST=$NEWER/list.json
+FAKE_DOC_DIR=$NEWER/docs
+export FAKE_DOC_LIST FAKE_DOC_DIR
+inject "$CHECKS"
+if [ "$(stamped)" = "$first_stamp" ]; then
+    not_ok "a second delivery under other revisions carries a different stamp"
+else
+    ok "a second delivery under other revisions carries a different stamp"
+fi
+check "the second stamp names the revisions it read" \
+    grep -Fq "mir-374 memory-revision 5/3/$(section_hash)" "$METADATA_LOG"
+FAKE_DOC_LIST=$STORE/list.json
+FAKE_DOC_DIR=$STORE/docs
+export FAKE_DOC_LIST FAKE_DOC_DIR
+
+# A chat run has no ticket: nothing is stamped and the section is unchanged.
+: > "$METADATA_LOG"
+unset MULTICA_TICKET
+inject "$CHECKS"
+check "a run with no ticket stamps nothing" test ! -s "$METADATA_LOG"
+check "a run with no ticket still injects" grep -Fq 'Facts: revision 4' "$WORK/out"
+
+# The stamp cannot fail a run: a refused write is one line and the section
+# still reaches the prompt.
+MULTICA_TICKET=mir-374
+FAKE_METADATA_FAIL=1
+export MULTICA_TICKET FAKE_METADATA_FAIL
+inject "$CHECKS"
+check "a refused stamp keeps the section" grep -Fq 'Facts: revision 4' "$WORK/out"
+check "a refused stamp exits 0" test "$STATUS" -eq 0
+check "a refused stamp is logged once, naming the ticket" \
+    test "$(printf '%s\n' "$ERR" | grep -c -- 'memory-revision on mir-374')" -eq 1
+unset FAKE_METADATA_FAIL
+
+# The kill switch suppresses the stamp too: the off arm differs in one
+# observable, the section, and the ticket is left as it was.
+: > "$METADATA_LOG"
+MULTICA_MEMORY_DISABLE=1
+export MULTICA_MEMORY_DISABLE
+inject "$CHECKS"
+check "the kill switch stamps nothing" test ! -s "$METADATA_LOG"
+unset MULTICA_MEMORY_DISABLE
+unset MULTICA_TICKET
 
 inject "$CHECKS"
 if [ "$STATUS" -eq 0 ] && [ -z "$ERR" ]; then

@@ -63,11 +63,45 @@ DOC_DIR=${FAKE_DOC_DIR:?}
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/fake-multica.XXXXXX") || exit 1
 trap 'rm -rf "$TMP"' 0
 
+printf '%s\n' "$*" >> "${MULTICA_LOG:-/dev/null}"
+
 [ "${FAKE_MULTICA_FAIL:-0}" = 1 ] && exit 1
 
 case "${1:-} ${2:-}" in
     "doc list")
         cat "${FAKE_DOC_LIST:?}"
+        ;;
+    "issue list")
+        # The delivered tickets, paged the way the server pages: the fixture is
+        # one array, FAKE_PAGE_MAX caps a page below what the audit asks for so
+        # the offset loop is exercised.
+        limit=100
+        offset=0
+        shift 2
+        while [ $# -gt 0 ]; do
+            case $1 in
+                --limit) limit=$2; shift 2 ;;
+                --offset) offset=$2; shift 2 ;;
+                *) shift ;;
+            esac
+        done
+        cap=${FAKE_PAGE_MAX:-100}
+        [ "$limit" -le "$cap" ] || limit=$cap
+        jq -c --argjson limit "$limit" --argjson offset "$offset" \
+            '{issues: .[$offset:($offset + $limit)], total: length,
+              limit: $limit, offset: $offset,
+              has_more: (($offset + $limit) < length)}' \
+            "${FAKE_ISSUES:?}" 2>/dev/null || exit 1
+        ;;
+    "issue timeline")
+        [ $# -ge 3 ] || exit 2
+        [ -f "${FAKE_TIMELINE_DIR:?}/$3.json" ] || exit 1
+        cat "$FAKE_TIMELINE_DIR/$3.json"
+        ;;
+    "issue usage")
+        [ $# -ge 3 ] || exit 2
+        [ -f "${FAKE_USAGE_DIR:?}/$3.json" ] || exit 1
+        cat "$FAKE_USAGE_DIR/$3.json"
         ;;
     "doc get")
         [ $# -ge 3 ] || exit 2
@@ -295,7 +329,8 @@ git -C "$WORK/checkout" remote add origin "https://github.com/$REPO_KEY.git"
 
 MULTICA_CLI_PATH=$FAKE
 FAKE_EDIT_LOG=$WORK/edits.log
-export MULTICA_CLI_PATH FAKE_EDIT_LOG
+MULTICA_LOG=$WORK/multica.log
+export MULTICA_CLI_PATH FAKE_EDIT_LOG MULTICA_LOG
 
 # memory [args] — run the command from the checkout, which is how a run calls
 # it: no --repo, the repository resolved from the remote.
@@ -939,6 +974,153 @@ for role in planner release general; do
     check "the $role overlay appends nothing" \
         grep -Fq 'you append nothing' "$ROLES/$role/agent/APPEND_SYSTEM.md"
 done
+
+# ---------------------------------------------------------------------------
+# audit: the readback that joins a ticket's revision stamp to the review
+# outcome the platform already records.
+#
+# The fixture project reproduces the recorded baseline exactly — 40 delivered
+# tickets, 13 of them with at least one review send-back, 22 send-backs in all,
+# 0.55 per ticket — so the summary is checked against the number the spec
+# recorded, not against whatever the command happens to print.
+# ---------------------------------------------------------------------------
+
+AUDIT=$WORK/audit
+mkdir -p "$AUDIT/timeline" "$AUDIT/usage"
+jq -n '[range(1; 41) as $n
+    | {id: ("issue-" + ($n | tostring)),
+       identifier: ("MIR-" + ($n | tostring)),
+       status: "done",
+       metadata: (if $n <= 20
+                  then {"memory-revision": ((("000000000000" + ($n | tostring)) | .[-12:]) | "5/6/" + .)}
+                  else {} end)}]' > "$AUDIT/issues.json"
+for n in $(seq 1 40); do
+    # 13 tickets carry at least one send-back: 1..9 carry two, 10..13 carry one.
+    back=0
+    [ "$n" -le 13 ] && back=1
+    [ "$n" -le 9 ] && back=2
+    jq -n --argjson b "$back" '
+        [{type: "activity", action: "created", details: {}},
+         {type: "activity", action: "status_changed", details: {from: "todo", to: "in_progress"}}]
+        + [range(0; $b) | {type: "activity", action: "status_changed",
+                           details: {from: "in_review", to: "in_progress"}}]
+        + [{type: "activity", action: "status_changed",
+            details: {from: "in_review", to: "awaiting_merge"}}]' \
+        > "$AUDIT/timeline/issue-$n.json"
+    jq -n --argjson n "$n" \
+        '{total_input_tokens: ($n * 100), total_output_tokens: ($n * 10),
+          total_cache_read_tokens: ($n * 1000), task_count: 1,
+          terminal_task_count: 1}' > "$AUDIT/usage/issue-$n.json"
+done
+FAKE_ISSUES=$AUDIT/issues.json
+FAKE_TIMELINE_DIR=$AUDIT/timeline
+FAKE_USAGE_DIR=$AUDIT/usage
+export FAKE_ISSUES FAKE_TIMELINE_DIR FAKE_USAGE_DIR
+
+: > "$MULTICA_LOG"
+memory audit proj-baseline
+check "audit exits 0" test "$STATUS" -eq 0
+check "audit names its columns" grep -Fq 'MEMORY REVISION' "$WORK/out"
+check "audit prints one line per delivered ticket" \
+    test "$(grep -c '^MIR-' "$WORK/out")" -eq 40
+check "audit scopes the list to the project" grep -Fq 'proj-baseline' "$MULTICA_LOG"
+check "audit reads the project's delivered tickets" grep -Fq -- '--status done' "$MULTICA_LOG"
+check "audit reproduces the recorded baseline" \
+    grep -Fq 'summary: 40 delivered tickets, 13 with at least one send-back, 22 send-backs, 0.55 per ticket, 20 unstamped' "$WORK/out"
+check "a stamped ticket prints the stamp injection wrote" \
+    grep -Fq '5/6/000000000007' "$WORK/out"
+check "a ticket with no stamp is reported, not omitted" \
+    test "$(awk '$1 == "MIR-30" { print $2 }' "$WORK/out")" = unstamped
+check "the send-back count comes from the timeline" \
+    test "$(awk '$1 == "MIR-1" { print $3 }' "$WORK/out")" -eq 2
+check "a ticket with one send-back counts one" \
+    test "$(awk '$1 == "MIR-13" { print $3 }' "$WORK/out")" -eq 1
+check "a ticket with none counts none" \
+    test "$(awk '$1 == "MIR-14" { print $3 }' "$WORK/out")" -eq 0
+check "the token counts come from usage" \
+    grep -Fq '100 in / 10 out / 1000 cache-read' "$WORK/out"
+check "the audit writes nothing" \
+    test -z "$(grep -E 'doc edit|metadata set' "$MULTICA_LOG")"
+
+# More delivered tickets than one page: the audit advances the offset rather
+# than reporting the first page as the whole project.
+: > "$MULTICA_LOG"
+FAKE_PAGE_MAX=25
+export FAKE_PAGE_MAX
+memory audit proj-baseline
+unset FAKE_PAGE_MAX
+check "a paged project still prints every ticket" \
+    test "$(grep -c '^MIR-' "$WORK/out")" -eq 40
+check "the audit pages with an offset" grep -Fq -- '--offset 25' "$MULTICA_LOG"
+check "the audit stops at the last page" \
+    test -z "$(grep -F 'issue list' "$MULTICA_LOG" | grep -F -- '--offset 50')"
+
+# What counts as a send-back: a review status back to its own progress status,
+# matched by stem so a workflow's spec or human pair counts and a mismatched
+# one does not.
+RULE=$WORK/audit-rule
+mkdir -p "$RULE/timeline" "$RULE/usage"
+jq -n '[900, 901, 902, 903, 904]
+    | map({id: ("rule-" + tostring), identifier: ("MIR-" + tostring),
+           status: "done", metadata: {}})' > "$RULE/issues.json"
+rule_timeline() {
+    jq -n --arg from "$2" --arg to "$3" '
+        [{type: "activity", action: "priority_changed", details: {}},
+         {type: "activity", action: "task_completed", details: {}},
+         {type: "activity", action: "status_changed", details: {from: $from, to: $to}}]' \
+        > "$RULE/timeline/$1.json"
+}
+rule_timeline rule-900 in_review in_progress
+rule_timeline rule-901 spec_review spec_progress
+rule_timeline rule-902 human_review in_progress
+rule_timeline rule-903 todo in_progress
+rule_timeline rule-904 in_review awaiting_merge
+for n in 900 901 902 903 904; do
+    jq -n '{total_input_tokens: 1, total_output_tokens: 1, total_cache_read_tokens: 1}' \
+        > "$RULE/usage/rule-$n.json"
+done
+FAKE_ISSUES=$RULE/issues.json
+FAKE_TIMELINE_DIR=$RULE/timeline
+FAKE_USAGE_DIR=$RULE/usage
+export FAKE_ISSUES FAKE_TIMELINE_DIR FAKE_USAGE_DIR
+
+memory audit proj-rule
+check "a review status back to its own progress status is one send-back" \
+    test "$(awk '$1 == "MIR-900" { print $3 }' "$WORK/out")" -eq 1
+check "a spec review send-back is the same transition" \
+    test "$(awk '$1 == "MIR-901" { print $3 }' "$WORK/out")" -eq 1
+check "a review status back to a different progress status is not a send-back" \
+    test "$(awk '$1 == "MIR-902" { print $3 }' "$WORK/out")" -eq 0
+check "a status change that is not out of a review status is not a send-back" \
+    test "$(awk '$1 == "MIR-903" { print $3 }' "$WORK/out")" -eq 0
+check "a review status that did not go back is not a send-back" \
+    test "$(awk '$1 == "MIR-904" { print $3 }' "$WORK/out")" -eq 0
+check "the rule's summary counts two send-backs over five tickets" \
+    grep -Fq 'summary: 5 delivered tickets, 2 with at least one send-back, 2 send-backs, 0.40 per ticket, 5 unstamped' "$WORK/out"
+
+# A ticket whose outcome cannot be read is `?` in its column, and the readback
+# carries on: one unreadable record does not hide the others.
+rm -f "$RULE/timeline/rule-904.json"
+memory audit proj-rule
+check "an unreadable timeline does not stop the readback" test "$STATUS" -eq 0
+check "the unreadable column is a question mark" \
+    test "$(awk '$1 == "MIR-904" { print $3 }' "$WORK/out")" = '?'
+check "the other rows still print" test "$(grep -c '^MIR-' "$WORK/out")" -eq 5
+
+jq -n '[]' > "$WORK/audit-empty.json"
+FAKE_ISSUES=$WORK/audit-empty.json
+memory audit proj-empty
+check "an empty project is a summary of zero, not a failure" test "$STATUS" -eq 0
+check "the empty summary divides by zero safely" \
+    grep -Fq 'summary: 0 delivered tickets, 0 with at least one send-back, 0 send-backs, 0.00 per ticket, 0 unstamped' "$WORK/out"
+
+memory audit
+check "audit without a project is a usage error" test "$STATUS" -eq 2
+check "the usage error asks for the project" grep -Fq 'audit needs a project' "$WORK/err"
+
+check "the help documents the audit" grep -Fq 'memory audit <project>' "$REPO/image/agent/baseline/agent/bin/memory"
+check "the audit reads the key injection writes" \
+    grep -Fq 'memory-revision' "$REPO/image/agent/baseline/agent/extensions/project-memory/inject.sh"
 
 printf '# %s passed, %s failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]

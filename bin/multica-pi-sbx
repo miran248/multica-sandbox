@@ -645,12 +645,24 @@ write_overlay() {
         value=${entry#*=}
         case "$key" in
             MULTICA_*)
-                [ "$key" = "MULTICA_CLI_PATH" ] && continue
+                # Two names are the launcher's to write, never to inherit: the
+                # CLI path it maps, and the ticket this run serves, which a
+                # nested run must not copy from the run that started it.
+                case "$key" in
+                    MULTICA_CLI_PATH|MULTICA_TICKET) continue ;;
+                esac
                 emit_env "$key" "$value"
                 ;;
         esac
     done
     emit_env MULTICA_CLI_PATH "$IN_IMAGE_CLI"
+    # The resolved ticket key, in the lowercase form the sandbox name uses, so
+    # a run names the ticket it serves without re-deriving it (spec 0004, D8).
+    # A chat run resolves to a session key, not a ticket: TICKET is empty there
+    # and the overlay exports nothing.
+    if [ -n "$TICKET" ]; then
+        emit_env MULTICA_TICKET "$TICKET"
+    fi
     # The image entrypoint seeds this dir once and points Pi's ~/.pi at it.
     emit_env SBX_AGENT_DIR "$AGENT_DIR"
     emit_env SBX_IMAGE_DIGEST "$PIN_DIGEST"
@@ -822,6 +834,12 @@ cmd_run() {
     ticket=$(resolve_ticket) || die "cannot resolve the ticket from .multica/daemon_task_context.json, the worktree branch or SBX_TICKET; set SBX_TICKET=mir-<n> and retry"
     printf '%s' "$ticket" | grep -Eq '^[a-z0-9][a-z0-9-]*$' \
         || die "the resolved ticket '$ticket' is not a lowercase key"
+    # Only a ticket key is exported into the run; a chat run resolves to
+    # `chat-<session>` and has no ticket to stamp (spec 0004, D8).
+    TICKET=
+    if printf '%s' "$ticket" | grep -Eq '^[a-z][a-z0-9]*-[0-9]+$'; then
+        TICKET=$ticket
+    fi
 
     run8=
     if [ -n "${MULTICA_TASK_ID:-}" ]; then
