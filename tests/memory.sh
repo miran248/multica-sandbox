@@ -1,0 +1,944 @@
+#!/bin/sh
+# tests/memory.sh — the project-memory writer and its check.
+#
+# Every case drives `image/agent/baseline/agent/bin/memory` through its process
+# boundary: a fake `multica` CLI that serves the store from fixture documents
+# and applies an edit with the real CLI's anchored semantics (the quoted text
+# must occur exactly once, and nothing else is rewritten). The assertions read
+# what landed in the documents, what the check accepts or rejects, the exit
+# status and the diagnostic. No network, no Docker and no sandbox.
+
+set -u
+
+HERE=$(cd "$(dirname "$0")" && pwd -P) || exit 1
+REPO=$(cd "$HERE/.." && pwd -P) || exit 1
+MEMORY=${MULTICA_MEMORY_BIN:-$REPO/image/agent/baseline/agent/bin/memory}
+REPO_KEY=miran248/multica-sandbox
+
+WORK=$(mktemp -d "${TMPDIR:-/tmp}/sbx-memory-tests.XXXXXX") || exit 1
+trap 'rm -rf "$WORK"' 0
+
+PASS=0
+FAIL=0
+
+ok() {
+    PASS=$((PASS + 1))
+    printf 'ok - %s\n' "$1"
+}
+
+not_ok() {
+    FAIL=$((FAIL + 1))
+    printf 'not ok - %s\n' "$1"
+}
+
+check() {
+    label=$1
+    shift
+    if "$@"; then
+        ok "$label"
+    else
+        not_ok "$label"
+    fi
+}
+
+file_bytes() {
+    LC_ALL=C wc -c < "$1" | tr -cd '0-9'
+}
+
+# ---------------------------------------------------------------------------
+# The fake CLI. The store is two JSON documents in $FAKE_DOC_DIR and a list in
+# $FAKE_DOC_LIST, in the shapes the real CLI prints.
+# ---------------------------------------------------------------------------
+
+mkdir -p "$WORK/bin"
+FAKE=$WORK/bin/multica
+cat > "$FAKE" <<'FAKE_CLI'
+#!/bin/sh
+# A fake `multica` for the memory checks: `doc list`, `doc get` and `doc edit`.
+# `doc edit` applies the real CLI's rule -- the quoted text must occur exactly
+# once in the live document, and only that text is replaced.
+set -u
+
+DOC_DIR=${FAKE_DOC_DIR:?}
+TMP=$(mktemp -d "${TMPDIR:-/tmp}/fake-multica.XXXXXX") || exit 1
+trap 'rm -rf "$TMP"' 0
+
+[ "${FAKE_MULTICA_FAIL:-0}" = 1 ] && exit 1
+
+case "${1:-} ${2:-}" in
+    "doc list")
+        cat "${FAKE_DOC_LIST:?}"
+        ;;
+    "doc get")
+        [ $# -ge 3 ] || exit 2
+        [ -f "$DOC_DIR/$3.json" ] || exit 1
+        cat "$DOC_DIR/$3.json"
+        ;;
+    "doc edit")
+        [ $# -ge 3 ] || exit 2
+        id=$3
+        shift 3
+        old= new=
+        while [ $# -gt 0 ]; do
+            case $1 in
+                --old-file) [ $# -ge 2 ] || exit 2; old=$2; shift 2 ;;
+                --new-file) [ $# -ge 2 ] || exit 2; new=$2; shift 2 ;;
+                --message) [ $# -ge 2 ] || exit 2; shift 2 ;;
+                --output) [ $# -ge 2 ] || exit 2; shift 2 ;;
+                *) printf 'fake multica: unsupported argument %s\n' "$1" >&2; exit 2 ;;
+            esac
+        done
+        [ -n "$old" ] && [ -n "$new" ] || exit 2
+        [ -f "$DOC_DIR/$id.json" ] || exit 1
+        # The record the checks assert on: an append must quote the end marker
+        # alone, never the document.
+        if [ -n "${FAKE_EDIT_LOG:-}" ]; then
+            cat "$old" >> "$FAKE_EDIT_LOG"
+        fi
+        # A sibling run's append landing between this run's read and its edit:
+        # the sibling wrote through the same anchor, so the marker is still
+        # there exactly once and both entries must survive.
+        if [ -n "${FAKE_CONCURRENT_ENTRY:-}" ]; then
+            jq -j '.content // empty' "$DOC_DIR/$id.json" > "$TMP/sibling"
+            awk -v e="$FAKE_CONCURRENT_ENTRY" -v marker='end of memory' '
+                $0 == marker { printf "%s\n\n", e }
+                { print }
+            ' "$TMP/sibling" > "$TMP/sibling-edit" || exit 1
+            jq --rawfile c "$TMP/sibling-edit" '.content = $c | .revision = (.revision + 1)' \
+                "$DOC_DIR/$id.json" > "$TMP/sibling-doc.json" || exit 1
+            mv "$TMP/sibling-doc.json" "$DOC_DIR/$id.json"
+        fi
+        jq -j '.content // empty' "$DOC_DIR/$id.json" > "$TMP/content"
+        awk -v cf="$TMP/content" -v of="$old" -v nf="$new" -v out="$TMP/edited" '
+        function slurp(f,   line, s) {
+            s = ""
+            while ((getline line < f) > 0) s = s line "\n"
+            close(f)
+            return s
+        }
+        BEGIN {
+            content = slurp(cf)
+            o = slurp(of)
+            n = slurp(nf)
+            if (o == "") {
+                print "doc edit: the quoted text is empty" > "/dev/stderr"
+                exit 2
+            }
+            rest = content
+            result = ""
+            count = 0
+            while ((i = index(rest, o)) > 0 && count < 2) {
+                result = result substr(rest, 1, i - 1) n
+                rest = substr(rest, i + length(o))
+                count++
+            }
+            if (count == 0) {
+                print "doc edit: the quoted text is gone" > "/dev/stderr"
+                exit 1
+            }
+            if (count > 1) {
+                print "doc edit: the quoted text appears more than once" > "/dev/stderr"
+                exit 1
+            }
+            printf "%s", result rest > out
+        }' || exit 1
+        jq --rawfile c "$TMP/edited" '.content = $c | .revision = ((.revision // 0) + 1)' \
+            "$DOC_DIR/$id.json" > "$TMP/doc.json" || exit 1
+        mv "$TMP/doc.json" "$DOC_DIR/$id.json"
+        jq -n --arg id "$id" --slurpfile d "$DOC_DIR/$id.json" \
+            '{id: $id, revision: $d[0].revision}'
+        ;;
+    *)
+        exit 2
+        ;;
+esac
+FAKE_CLI
+chmod 0755 "$FAKE"
+
+# ---------------------------------------------------------------------------
+# Store fixtures.
+# ---------------------------------------------------------------------------
+
+# use_store <dir> — point the fake CLI at one store.
+use_store() {
+    FAKE_DOC_DIR=$1/docs
+    FAKE_DOC_LIST=$1/list.json
+    export FAKE_DOC_DIR FAKE_DOC_LIST
+}
+
+# publish <dir> — build the JSON the CLI serves from <dir>/content/*.md.
+publish() {
+    dir=$1
+    mkdir -p "$dir/docs"
+    jq -n --rawfile c "$dir/content/facts.md" \
+        '{id:"facts-id",title:"memory — miran248/multica-sandbox (facts)",revision:1,content:$c}' \
+        > "$dir/docs/facts-id.json"
+    jq -n --rawfile c "$dir/content/lessons.md" \
+        '{id:"lessons-id",title:"memory — miran248/multica-sandbox (lessons)",revision:1,content:$c}' \
+        > "$dir/docs/lessons-id.json"
+    jq -n '{folders:[{id:"memory-folder",title:"memory"}],
+            docs:[{id:"facts-id",title:"memory — miran248/multica-sandbox (facts)",revision:1,folder_id:"memory-folder"},
+                  {id:"lessons-id",title:"memory — miran248/multica-sandbox (lessons)",revision:1,folder_id:"memory-folder"}]}' \
+        > "$dir/list.json"
+}
+
+# good_store <dir> — a well-formed pair: two facts (one with a wrapped claim)
+# and one lesson, in the shape this repository's own store uses.
+good_store() {
+    dir=$1
+    mkdir -p "$dir/content"
+    cat > "$dir/content/facts.md" <<'FACTS'
+# Facts — miran248/multica-sandbox
+
+## F1 — The check is shellcheck plus two shell suites
+
+claim: The checks are shellcheck over every shell file plus tests/run.sh and
+tests/image.sh, and neither suite needs Docker.
+verified by: `shellcheck ... && tests/run.sh && tests/image.sh`
+source: MIR-372
+status: verified by execution
+date: 2026-12-02
+
+## F2 — The image's versions have one source
+
+claim: Every version and checksum the build uses lives in image/manifest.json.
+verified by: `multica-pi-sbx image check` accepting the manifest
+source: MIR-372
+status: verified by execution
+date: 2026-12-02
+
+end of memory
+FACTS
+    cat > "$dir/content/lessons.md" <<'LESSONS'
+# Lessons — miran248/multica-sandbox
+
+## L1 — A seed gate keyed on a marker's existence ignores later images
+
+trigger: an image change that must reach a directory seeded by an earlier image
+rule: gate the seed on the image digest, not on the marker's presence
+predicted: an existing agent dir keeps the old baseline forever
+observed: the marker was written but never compared, so a new extension never
+reached a seat whose dir already existed
+source: MIR-372
+status: observed in review
+date: 2026-12-02
+
+end of memory
+LESSONS
+    publish "$dir"
+}
+
+# variant <name> <facts|lessons> — copy the good store and rewrite one document
+# from stdin; used for every malformed-store case.
+variant() {
+    dir=$WORK/$1
+    cp -R "$GOOD" "$dir"
+    cat > "$dir/content/$2.md"
+    rm -rf "$dir/docs"
+    publish "$dir"
+    use_store "$dir"
+}
+
+# padded <file> <target bytes> <facts|lessons> — a single-entry document padded
+# to a target size, so an append can be proven to cross the budget.
+padded() {
+    out=$1
+    target=$2
+    kind=$3
+    if [ "$kind" = facts ]; then
+        heading='# Facts — miran248/multica-sandbox'
+        entry='## F1 — A padded fact that fills the budget'
+        lead='claim: '
+        rest='verified by: nothing; the padding exists only to fill the budget\nsource: MIR-372\nstatus: verified by execution\ndate: 2026-12-02'
+    else
+        heading='# Lessons — miran248/multica-sandbox'
+        entry='## L1 — A padded lesson that fills the budget'
+        lead='rule: '
+        rest='trigger: nothing; the padding exists only to fill the budget\npredicted: the budget is not exercised\nobserved: the budget is exercised\nsource: MIR-372\nstatus: observed in review\ndate: 2026-12-02'
+    fi
+    printf '%s\n\n%s\n\n' "$heading" "$entry" > "$out"
+    base=$(file_bytes "$out")
+    tail=$(printf '%b\n\nend of memory\n' "$rest")
+    tail_len=$(printf '%s' "$tail" | LC_ALL=C wc -c | tr -cd '0-9')
+    pad=$((target - base - tail_len - 8))
+    [ "$pad" -gt 0 ] || pad=1
+    awk -v lead="$lead" -v n="$pad" \
+        'BEGIN { s = ""; for (i = 0; i < n; i++) s = s "x"; printf "%s%s\n", lead, s }' >> "$out"
+    printf '%s\n' "$tail" >> "$out"
+}
+
+# content_of <dir> <facts|lessons> — the document's text.
+content_of() {
+    jq -r '.content' "$1/docs/$2-id.json"
+}
+
+# refresh <dir> — materialize the live documents beside their seed, so the
+# assertions read what a later run would be served.
+refresh() {
+    for doc in facts lessons; do
+        jq -j '.content // empty' "$1/docs/$doc-id.json" > "$1/content/$doc.md"
+    done
+}
+
+# revision_of <dir> <facts|lessons> — the document's revision.
+revision_of() {
+    jq -r '.revision' "$1/docs/$2-id.json"
+}
+
+# ---------------------------------------------------------------------------
+# Running the command under test.
+# ---------------------------------------------------------------------------
+
+mkdir -p "$WORK/checkout"
+git -C "$WORK/checkout" init -q
+git -C "$WORK/checkout" remote add origin "https://github.com/$REPO_KEY.git"
+
+MULTICA_CLI_PATH=$FAKE
+FAKE_EDIT_LOG=$WORK/edits.log
+export MULTICA_CLI_PATH FAKE_EDIT_LOG
+
+# memory [args] — run the command from the checkout, which is how a run calls
+# it: no --repo, the repository resolved from the remote.
+memory() {
+    ( cd "$WORK/checkout" && "$MEMORY" "$@" ) > "$WORK/out" 2> "$WORK/err"
+    STATUS=$?
+    OUT=$(cat "$WORK/out")
+    ERR=$(cat "$WORK/err")
+}
+
+# fails <label> <needle> — the command exited non-zero and said why.
+fails() {
+    label=$1
+    needle=$2
+    if [ "$STATUS" -eq 0 ]; then
+        not_ok "$label: exited 0: $OUT"
+    elif ! printf '%s' "$ERR" | grep -Fq -e "$needle"; then
+        not_ok "$label: the diagnostic does not carry \"$needle\": $ERR"
+    else
+        ok "$label"
+    fi
+}
+
+# broken <label> <doc> <entry> <cause> — check fails, naming the entry and the
+# cause, on the store the stdin document builds.
+broken() {
+    label=$1
+    doc=$2
+    entry_needle=$3
+    cause_needle=$4
+    name=$(printf '%s' "$label" | tr ' /' '__')
+    variant "$name" "$doc"
+    memory check
+    fails "$label" "$entry_needle"
+    if printf '%s' "$ERR" | grep -Fq -e "$cause_needle"; then
+        ok "$label (the cause is named)"
+    else
+        not_ok "$label (the cause is named): $ERR"
+    fi
+}
+
+check "the command is executable" test -x "$MEMORY"
+check "the command is a shell script" grep -Fq '#!/bin/sh' "$MEMORY"
+check "the budgets are the ones injection carries" \
+    grep -Fq 'FACTS_BUDGET=2560' "$MEMORY"
+check "the lessons budget is injection's" grep -Fq 'LESSONS_BUDGET=1536' "$MEMORY"
+check "injection injects under the same facts budget" \
+    grep -Fq 'FACTS_BUDGET=2560' "$REPO/image/agent/baseline/agent/extensions/project-memory/inject.sh"
+check "injection injects under the same lessons budget" \
+    grep -Fq 'LESSONS_BUDGET=1536' "$REPO/image/agent/baseline/agent/extensions/project-memory/inject.sh"
+
+# ---------------------------------------------------------------------------
+# check: a well-formed store passes, and every broken one names its entry.
+# ---------------------------------------------------------------------------
+
+GOOD=$WORK/good
+good_store "$GOOD"
+use_store "$GOOD"
+
+memory check
+if [ "$STATUS" -eq 0 ] && [ -z "$ERR" ]; then
+    ok "check accepts a well-formed store"
+else
+    not_ok "check accepts a well-formed store: $ERR"
+fi
+check "check reports each document by title and revision" \
+    grep -Fq 'memory — miran248/multica-sandbox (lessons) — revision 1' "$WORK/out"
+check "check counts the entries" grep -Fq '2 entries' "$WORK/out"
+
+check "check resolves the repository from the checkout's remote" \
+    grep -Fq "$REPO_KEY" "$WORK/out"
+
+# A field that wraps over several lines is a curated entry, not a broken one:
+# the good store's F1 claim and L1 observation both wrap and check passes.
+
+broken "check fails an entry with no source ticket" facts 'entry F2' 'no source ticket' <<'EOF'
+# Facts — miran248/multica-sandbox
+
+## F1 — The check is shellcheck plus two shell suites
+
+claim: The checks are shellcheck plus tests/run.sh and tests/image.sh.
+verified by: `shellcheck ... && tests/run.sh && tests/image.sh`
+source: MIR-372
+status: verified by execution
+date: 2026-12-02
+
+## F2 — A fact nobody can attribute
+
+claim: The entrypoint seeds the agent dir from the image.
+verified by: `image/entrypoint.sh`
+status: verified by execution
+date: 2026-12-02
+
+end of memory
+EOF
+
+broken "check fails a lesson with no status" lessons 'entry L1' 'no verification status' <<'EOF'
+# Lessons — miran248/multica-sandbox
+
+## L1 — A lesson with no status
+
+trigger: a review finding that is not recorded as a class
+rule: record the status of every lesson
+predicted: an entry nobody can trust
+observed: the lesson was written without a status
+source: MIR-372
+date: 2026-12-02
+
+end of memory
+EOF
+
+broken "check fails a status outside the two" facts 'entry F1' 'observed in review' <<'EOF'
+# Facts — miran248/multica-sandbox
+
+## F1 — A fact with an invented status
+
+claim: The check is shellcheck plus tests/run.sh.
+verified by: `tests/run.sh`
+source: MIR-372
+status: probably true
+date: 2026-12-02
+
+end of memory
+EOF
+
+broken "check fails an entry with no date" facts 'entry F1' 'no date' <<'EOF'
+# Facts — miran248/multica-sandbox
+
+## F1 — A fact with no date
+
+claim: The check is shellcheck plus tests/run.sh.
+verified by: `tests/run.sh`
+source: MIR-372
+status: verified by execution
+
+end of memory
+EOF
+
+broken "check fails a lesson with no observation" lessons 'entry L1' 'no observation' <<'EOF'
+# Lessons — miran248/multica-sandbox
+
+## L1 — A lesson with no observation
+
+trigger: a finding recorded without what it produced
+rule: record every part of the lesson
+predicted: a lesson nobody can act on
+source: MIR-372
+status: observed in review
+date: 2026-12-02
+
+end of memory
+EOF
+
+broken "check fails a source that is not a ticket key" facts 'entry F1' 'is not a ticket key' <<'EOF'
+# Facts — miran248/multica-sandbox
+
+## F1 — A fact attributed to a branch
+
+claim: The check is shellcheck plus tests/run.sh.
+verified by: `tests/run.sh`
+source: main
+status: verified by execution
+date: 2026-12-02
+
+end of memory
+EOF
+
+broken "check fails a heading that is not an entry number" facts 'entry 1' 'the heading is not' <<'EOF'
+# Facts — miran248/multica-sandbox
+
+## 1 — A heading with no kind letter
+
+claim: The check is shellcheck plus tests/run.sh.
+verified by: `tests/run.sh`
+source: MIR-372
+status: verified by execution
+date: 2026-12-02
+
+end of memory
+EOF
+
+broken "check fails an unknown field" facts 'entry F1' 'an unknown field' <<'EOF'
+# Facts — miran248/multica-sandbox
+
+## F1 — A fact with a field the shape has no room for
+
+claim: The check is shellcheck plus tests/run.sh.
+verified by: `tests/run.sh`
+source: MIR-372
+status: verified by execution
+date: 2026-12-02
+confidence: high
+
+end of memory
+EOF
+
+broken "check fails a document with no end marker" facts 'end marker, so an append has no anchor' 'has no anchor' <<'EOF'
+# Facts — miran248/multica-sandbox
+
+## F1 — A fact in a document that lost its anchor
+
+claim: The check is shellcheck plus tests/run.sh.
+verified by: `tests/run.sh`
+source: MIR-372
+status: verified by execution
+date: 2026-12-02
+EOF
+
+broken "check fails a document with two end markers" facts 'end markers' 'anchors on exactly one' <<'EOF'
+# Facts — miran248/multica-sandbox
+
+## F1 — A fact with a stray anchor
+
+claim: The check is shellcheck plus tests/run.sh.
+verified by: `tests/run.sh`
+source: MIR-372
+status: verified by execution
+date: 2026-12-02
+
+end of memory
+
+end of memory
+EOF
+
+broken "check fails a fact filed in the lessons document" lessons 'entry F1' 'the heading is not' <<'EOF'
+# Lessons — miran248/multica-sandbox
+
+## F1 — A fact in the wrong document
+
+claim: The check is shellcheck plus tests/run.sh.
+verified by: `tests/run.sh`
+source: MIR-372
+status: verified by execution
+date: 2026-12-02
+
+end of memory
+EOF
+
+broken "check fails a re-added tombstoned entry" facts 'entry F3' 'a re-added tombstoned entry' <<'EOF'
+# Facts — miran248/multica-sandbox
+
+## F1 — The check is shellcheck plus two shell suites
+
+claim: The checks are shellcheck plus tests/run.sh and tests/image.sh.
+verified by: `shellcheck ... && tests/run.sh && tests/image.sh`
+source: MIR-372
+status: verified by execution
+date: 2026-12-02
+
+## F2 — (tombstone) The seed gate is keyed on the marker's presence
+
+tombstone: The seed gate is keyed on the marker's presence
+evicted: 2
+source: MIR-372
+
+## F3 — The seed gate is keyed on the marker's presence
+
+claim: The seed gate is keyed on the marker's presence.
+verified by: `image/entrypoint.sh`
+source: MIR-372
+status: verified by execution
+date: 2026-12-02
+
+end of memory
+EOF
+
+# Budget: a document over its cap fails and names the fold.
+FAT_FACTS=$WORK/fat-facts
+mkdir -p "$FAT_FACTS/content"
+padded "$FAT_FACTS/content/facts.md" 2700 facts
+cp "$GOOD/content/lessons.md" "$FAT_FACTS/content/lessons.md"
+publish "$FAT_FACTS"
+use_store "$FAT_FACTS"
+check "the fat facts fixture is over the budget" test "$(file_bytes "$FAT_FACTS/content/facts.md")" -gt 2560
+memory check
+fails "check fails an over-budget facts document" '2560-byte budget'
+check "the over-budget message names the fold" \
+    grep -Fq 'fold two entries into one' "$WORK/err"
+
+FAT_LESSONS=$WORK/fat-lessons
+mkdir -p "$FAT_LESSONS/content"
+cp "$GOOD/content/facts.md" "$FAT_LESSONS/content/facts.md"
+padded "$FAT_LESSONS/content/lessons.md" 1700 lessons
+publish "$FAT_LESSONS"
+use_store "$FAT_LESSONS"
+check "the fat lessons fixture is over the budget" test "$(file_bytes "$FAT_LESSONS/content/lessons.md")" -gt 1536
+memory check
+fails "check fails an over-budget lessons document" '1536-byte budget'
+
+# A tombstone on its own, and a folded entry that keeps both source tickets, are
+# both well-formed: folding is how a document gets smaller under the budget.
+FOLDED=$WORK/folded
+mkdir -p "$FOLDED/content"
+cat > "$FOLDED/content/facts.md" <<'EOF'
+# Facts — miran248/multica-sandbox
+
+## F1 — The check is shellcheck plus two shell suites
+
+claim: The checks are shellcheck plus tests/run.sh and tests/image.sh.
+verified by: `shellcheck ... && tests/run.sh && tests/image.sh`
+source: MIR-372, MIR-373
+status: verified by execution
+date: 2026-12-02
+
+end of memory
+EOF
+cp "$GOOD/content/lessons.md" "$FOLDED/content/lessons.md"
+publish "$FOLDED"
+use_store "$FOLDED"
+memory check
+check "a folded entry with both source tickets passes check" test "$STATUS" -eq 0
+check "folding reduced the document" \
+    test "$(file_bytes "$FOLDED/content/facts.md")" -lt "$(file_bytes "$GOOD/content/facts.md")"
+
+TOMBSTONE=$WORK/tombstone
+mkdir -p "$TOMBSTONE/content"
+cat > "$TOMBSTONE/content/facts.md" <<'EOF'
+# Facts — miran248/multica-sandbox
+
+## F1 — (tombstone) The seed gate is keyed on the marker's presence
+
+tombstone: The seed gate is keyed on the marker's presence
+evicted: 2
+source: MIR-372
+
+end of memory
+EOF
+cp "$GOOD/content/lessons.md" "$TOMBSTONE/content/lessons.md"
+publish "$TOMBSTONE"
+use_store "$TOMBSTONE"
+memory check
+check "a tombstone on its own passes check" test "$STATUS" -eq 0
+
+# The store cannot be read at all: the check says so and fails.
+FAKE_MULTICA_FAIL=1
+export FAKE_MULTICA_FAIL
+memory check
+fails "check fails when the CLI cannot answer" 'cannot read the document list'
+unset FAKE_MULTICA_FAIL
+
+# ---------------------------------------------------------------------------
+# append: one attributed entry, anchored on the end marker.
+# ---------------------------------------------------------------------------
+
+APPEND=$WORK/append
+good_store "$APPEND"
+use_store "$APPEND"
+: > "$FAKE_EDIT_LOG"
+
+memory append-fact \
+    --title 'The entrypoint seeds the agent dir from the image digest' \
+    --claim 'The entrypoint re-seeds the agent dir when SBX_IMAGE_DIGEST differs from .sbx-seed.' \
+    --verified 'tests/image.sh: an older digest gains the extension' \
+    --source MIR-373
+check "append-fact exits 0" test "$STATUS" -eq 0
+refresh "$APPEND"
+check "append-fact names the entry it wrote" grep -Fq 'appended F3' "$WORK/out"
+check "the fact landed with its heading" \
+    grep -Fq '## F3 — The entrypoint seeds the agent dir from the image digest' "$APPEND/content/facts.md"
+check "the fact carries the command that proved it" \
+    grep -Fq 'verified by: tests/image.sh: an older digest gains the extension' "$APPEND/content/facts.md"
+check "the fact carries its source ticket" \
+    grep -Fq 'source: MIR-373' "$APPEND/content/facts.md"
+check "the fact carries the status of a proven fact" \
+    grep -Fq 'status: verified by execution' "$APPEND/content/facts.md"
+check "the fact carries today's date" \
+    grep -Fq "date: $(date -u +%Y-%m-%d)" "$APPEND/content/facts.md"
+check "the first fact is intact after the append" \
+    grep -Fq 'claim: The checks are shellcheck over every shell file plus tests/run.sh and' "$APPEND/content/facts.md"
+check "the end marker is still the last line" \
+    test "$(tail -n 1 "$APPEND/content/facts.md")" = 'end of memory'
+check "the document's revision advanced" test "$(revision_of "$APPEND" facts)" -eq 2
+check "the append quoted the end marker alone, never the document" \
+    test "$(tr -d '\n' < "$FAKE_EDIT_LOG")" = 'end of memory'
+
+# The appended document is one the check accepts.
+memory check
+check "the store still passes check after an append" test "$STATUS" -eq 0
+
+# A second append leaves the first intact and takes the next number.
+memory append-fact \
+    --title 'A second fact lands beside the first' \
+    --claim 'Two appends leave both entries in the document.' \
+    --verified 'tests/memory.sh: two appends, both entries read back' \
+    --source MIR-373
+refresh "$APPEND"
+check "a second append exits 0" test "$STATUS" -eq 0
+check "the second append takes the next number" grep -Fq 'appended F4' "$WORK/out"
+check "the first appended fact survives the second append" \
+    grep -Fq '## F3 — The entrypoint seeds the agent dir from the image digest' "$APPEND/content/facts.md"
+check "both appended facts are present" \
+    test "$(LC_ALL=C grep -c '^## F' "$APPEND/content/facts.md")" -eq 4
+
+# A lesson appends to the other document with a reviewer's status.
+memory append-lesson \
+    --title 'A check must not learn an output shape by creating the object' \
+    --trigger 'a test that creates a real workspace object to learn its JSON shape' \
+    --rule 'carry the shape as a fixture and let the code tolerate the documented fields' \
+    --predicted 'the test passes but leaves objects nobody can delete' \
+    --observed 'an unremovable duplicate folder was left in the workspace' \
+    --source MIR-373
+refresh "$APPEND"
+check "append-lesson exits 0" test "$STATUS" -eq 0
+check "the lesson takes the next number" grep -Fq 'appended L2' "$WORK/out"
+check "the lesson carries the reviewer's status" \
+    grep -Fq 'status: observed in review' "$APPEND/content/lessons.md"
+check "the lesson carries all four parts" \
+    grep -Fq 'predicted: the test passes but leaves objects nobody can delete' "$APPEND/content/lessons.md"
+check "the facts document was not touched by a lesson append" \
+    test "$(revision_of "$APPEND" facts)" -eq 3
+
+# The document store hands a document back without a trailing newline; an
+# append must work there too, which is where the live store is.
+NOEOL=$WORK/no-eol
+cp -R "$GOOD" "$NOEOL"
+rm -rf "$NOEOL/docs"
+printf '%s' "$(cat "$GOOD/content/facts.md")" > "$NOEOL/content/facts.md"
+publish "$NOEOL"
+use_store "$NOEOL"
+check "the no-newline fixture really ends without one" \
+    test -n "$(tail -c 1 "$NOEOL/content/facts.md")"
+memory append-fact \
+    --title 'An append to a document that ends without a newline' \
+    --claim 'The anchor works whether or not the document ends with a newline.' \
+    --verified 'tests/memory.sh: a document with no trailing newline' \
+    --source MIR-373
+refresh "$NOEOL"
+check "an append to a document with no trailing newline exits 0" test "$STATUS" -eq 0
+check "the entry landed above the marker" \
+    grep -Fq '## F3 — An append to a document that ends without a newline' "$NOEOL/content/facts.md"
+check "the marker is still the last line there" \
+    test "$(tail -n 1 "$NOEOL/content/facts.md")" = 'end of memory'
+memory check
+check "the no-newline store passes check after an append" test "$STATUS" -eq 0
+
+# An append that would cross the budget refuses, names the fold and writes
+# nothing.
+BUDGET=$WORK/budget
+mkdir -p "$BUDGET/content"
+padded "$BUDGET/content/facts.md" 2400 facts
+cp "$GOOD/content/lessons.md" "$BUDGET/content/lessons.md"
+publish "$BUDGET"
+use_store "$BUDGET"
+before=$(revision_of "$BUDGET" facts)
+memory append-fact \
+    --title 'A fact that does not fit' \
+    --claim 'The document is nearly full and this entry would take it over the budget it is injected under.' \
+    --verified 'tests/memory.sh: an append that would cross the budget' \
+    --source MIR-373
+fails "an append over the budget refuses" 'refusing to append'
+check "the refusal names the fold requirement" grep -Fq 'Fold two entries into one' "$WORK/err"
+check "the refusal names the budget" grep -Fq '2560-byte budget' "$WORK/err"
+check "a refused append writes nothing" test "$(revision_of "$BUDGET" facts)" -eq "$before"
+check "a refused append leaves no entry" \
+    test "$(LC_ALL=C grep -c '^## F' "$BUDGET/content/facts.md")" -eq 1
+
+# The lessons document has its own, smaller budget, and the same refusal.
+BUDGET_LESSONS=$WORK/budget-lessons
+mkdir -p "$BUDGET_LESSONS/content"
+cp "$GOOD/content/facts.md" "$BUDGET_LESSONS/content/facts.md"
+padded "$BUDGET_LESSONS/content/lessons.md" 1400 lessons
+publish "$BUDGET_LESSONS"
+use_store "$BUDGET_LESSONS"
+before=$(revision_of "$BUDGET_LESSONS" lessons)
+memory append-lesson \
+    --title 'A lesson that does not fit' \
+    --trigger 'a lessons document already near its budget' \
+    --rule 'fold two lessons into one before appending a third' \
+    --predicted 'the document is injected clipped and the last lesson is not read' \
+    --observed 'the append was refused and nothing was written' \
+    --source MIR-373
+fails "a lesson append over the budget refuses" 'refusing to append'
+check "the lesson refusal names the 1536-byte budget" grep -Fq '1536-byte budget' "$WORK/err"
+check "a refused lesson append writes nothing" \
+    test "$(revision_of "$BUDGET_LESSONS" lessons)" -eq "$before"
+
+# A tombstoned subject cannot be re-introduced by an append.
+use_store "$TOMBSTONE"
+memory append-fact \
+    --title 'The seed gate is keyed on the marker'"'"'s presence' \
+    --claim 'The seed gate is keyed on the marker presence.' \
+    --verified 'tests/memory.sh: a tombstoned subject' \
+    --source MIR-373
+fails "an append of a tombstoned subject refuses" 'is tombstoned'
+check "the tombstoned append wrote nothing" \
+    test "$(LC_ALL=C grep -c '^## F' "$TOMBSTONE/content/facts.md")" -eq 1
+
+# A document whose anchor is missing cannot be appended to.
+NOANCHOR=$WORK/noanchor
+cp -R "$GOOD" "$NOANCHOR"
+rm -rf "$NOANCHOR/docs"
+grep -v -F -e 'end of memory' "$GOOD/content/facts.md" > "$NOANCHOR/content/facts.md"
+publish "$NOANCHOR"
+use_store "$NOANCHOR"
+memory append-fact \
+    --title 'Nothing anchors this append' \
+    --claim 'The document has no end marker, so an append has nothing to anchor on.' \
+    --verified 'tests/memory.sh: a document with no anchor' \
+    --source MIR-373
+fails "an append to a document with no anchor refuses" 'end markers'
+
+# Two appends at the same moment: a sibling lands its entry after this run has
+# read the document, and both must survive. The fake writes the sibling's entry
+# in through the same anchor before applying the requested edit.
+CONCURRENT=$WORK/concurrent
+good_store "$CONCURRENT"
+use_store "$CONCURRENT"
+FAKE_CONCURRENT_ENTRY='## F3 — A fact a sibling run appended
+
+claim: A sibling run appended this fact while the first run was reading.
+verified by: tests/memory.sh, a concurrent append
+source: MIR-373
+status: verified by execution
+date: 2026-12-02'
+export FAKE_CONCURRENT_ENTRY
+memory append-fact \
+    --title 'A fact that races a sibling run' \
+    --claim 'The anchor keeps both entries when two runs append at once.' \
+    --verified 'tests/memory.sh: two appends, one marker' \
+    --source MIR-373
+unset FAKE_CONCURRENT_ENTRY
+refresh "$CONCURRENT"
+check "an append that races a sibling still exits 0" test "$STATUS" -eq 0
+check "the racing append is present" \
+    grep -Fq '## F3 — A fact that races a sibling run' "$CONCURRENT/content/facts.md"
+check "the sibling's racing append is present too" \
+    grep -Fq '## F3 — A fact a sibling run appended' "$CONCURRENT/content/facts.md"
+memory check
+check "a store two runs appended to at once still passes check" test "$STATUS" -eq 0
+
+# A repository with no store says which document is missing instead of writing
+# a store of its own.
+EMPTY=$WORK/empty
+mkdir -p "$EMPTY/docs"
+jq -n '{folders:[],docs:[]}' > "$EMPTY/list.json"
+use_store "$EMPTY"
+memory append-fact \
+    --title 'A fact for a repository with no store' \
+    --claim 'A repository with no memory documents cannot be appended to.' \
+    --verified 'tests/memory.sh: an absent store' \
+    --source MIR-373
+fails "an append to a repository with no store refuses" 'no facts document'
+check "the refusal names the title the curator must create" \
+    grep -Fq 'memory — miran248/multica-sandbox (facts)' "$WORK/err"
+memory check
+fails "check on a repository with no store fails" 'no facts document'
+
+# ---------------------------------------------------------------------------
+# Usage: nothing enters the store without the parts the shape requires.
+# ---------------------------------------------------------------------------
+
+use_store "$APPEND"
+before=$(revision_of "$APPEND" facts)
+
+memory append-fact \
+    --title 'A fact with no source' \
+    --claim 'An entry with no source ticket is not an entry.' \
+    --verified 'tests/memory.sh'
+check "an append with no --source is a usage error" test "$STATUS" -eq 2
+check "the usage error names --source" grep -Fq -- '--source is required' "$WORK/err"
+
+memory append-fact \
+    --title 'A fact with a bad source' \
+    --claim 'The source must be a ticket key.' \
+    --verified 'tests/memory.sh' \
+    --source not-a-ticket
+check "an append with a non-ticket source is a usage error" test "$STATUS" -eq 2
+check "the usage error names the bad source" grep -Fq 'is not a ticket key' "$WORK/err"
+
+memory append-fact \
+    --title 'A fact with no claim' \
+    --verified 'tests/memory.sh' \
+    --source MIR-373
+check "an append with no --claim is a usage error" test "$STATUS" -eq 2
+check "the usage error names --claim" grep -Fq -- '--claim is required' "$WORK/err"
+
+memory append-lesson \
+    --title 'A lesson with no rule' \
+    --trigger 'a trigger' \
+    --predicted 'a prediction' \
+    --observed 'an observation' \
+    --source MIR-373
+check "an append with no --rule is a usage error" test "$STATUS" -eq 2
+check "the usage error names --rule" grep -Fq -- '--rule is required' "$WORK/err"
+
+memory append-fact \
+    --title 'A fact on two lines' \
+    --claim 'a claim
+and a second line' \
+    --verified 'tests/memory.sh' \
+    --source MIR-373
+check "an append with a multi-line field is a usage error" test "$STATUS" -eq 2
+check "the usage error says the field is one line" grep -Fq 'must be one line' "$WORK/err"
+
+check "no usage error wrote to the document" test "$(revision_of "$APPEND" facts)" -eq "$before"
+
+memory frobnicate
+check "an unknown command is a usage error" test "$STATUS" -eq 2
+
+# ---------------------------------------------------------------------------
+# read: the pair as injection carries it, and --repo instead of a checkout.
+# ---------------------------------------------------------------------------
+
+use_store "$GOOD"
+memory read
+check "read exits 0" test "$STATUS" -eq 0
+check "read names both documents and their revisions" \
+    grep -Fq 'memory — miran248/multica-sandbox (facts) — revision 1' "$WORK/out"
+check "read carries the facts text" \
+    grep -Fq 'The checks are shellcheck over every shell file' "$WORK/out"
+check "read carries the lessons text" \
+    grep -Fq 'gate the seed on the image digest' "$WORK/out"
+
+mkdir -p "$WORK/elsewhere"
+( cd "$WORK/elsewhere" && "$MEMORY" check --repo "$REPO_KEY" ) > "$WORK/out" 2> "$WORK/err"
+check "--repo names the repository outside a checkout" test $? -eq 0
+
+( cd "$WORK/elsewhere" && "$MEMORY" check ) > "$WORK/out" 2> "$WORK/err"
+check "check without a checkout or --repo is a failure" test $? -ne 0
+check "the failure says how to name the repository" \
+    grep -Fq -- '--repo' "$WORK/err"
+
+# ---------------------------------------------------------------------------
+# The seats' write discipline: two append, three do not.
+# ---------------------------------------------------------------------------
+
+ROLES=$REPO/image/agent/roles
+check "the implementer overlay names the only writer" \
+    grep -Fq 'agent/bin/memory' "$ROLES/implementer/agent/APPEND_SYSTEM.md"
+check "the implementer overlay states what must hold before an append" \
+    grep -Fq 'only when all of this holds' "$ROLES/implementer/agent/APPEND_SYSTEM.md"
+check "the implementer overlay names the append command and its source ticket" \
+    grep -Fq -- '--source <this ticket>' "$ROLES/implementer/agent/APPEND_SYSTEM.md"
+check "the reviewer overlay gates a lesson on a blocking finding" \
+    grep -Fq 'only when you write a blocking finding' "$ROLES/reviewer/agent/APPEND_SYSTEM.md"
+check "the reviewer overlay writes the class, not the instance" \
+    grep -Fq 'never append the instance' "$ROLES/reviewer/agent/APPEND_SYSTEM.md"
+check "the reviewer overlay names the append command" \
+    grep -Fq 'append-lesson' "$ROLES/reviewer/agent/APPEND_SYSTEM.md"
+for role in planner release general; do
+    check "the $role overlay appends nothing" \
+        grep -Fq 'you append nothing' "$ROLES/$role/agent/APPEND_SYSTEM.md"
+done
+
+printf '# %s passed, %s failed\n' "$PASS" "$FAIL"
+[ "$FAIL" -eq 0 ]

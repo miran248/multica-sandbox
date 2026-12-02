@@ -1,0 +1,740 @@
+#!/bin/sh
+# memory — the only supported writer of a repository's project memory.
+#
+# Project memory is two Multica documents per repository, `memory — <owner>/<repo>
+# (facts)` and `(lessons)`, injected into every seat's prompt at run start (spec
+# 0004). This command is what writes them:
+#
+#   memory append-fact ...    one attributed fact, appended by the run that
+#                             proved it by running something
+#   memory append-lesson ...  one attributed lesson, appended by the review that
+#                             wrote a blocking finding
+#   memory check              validate the pair; non-zero names the offending
+#                             entry or document
+#   memory read               print the pair as injection carries it
+#
+# The write is one anchored edit on the document's end marker, never a whole
+# document rewrite: each append replaces only the marker, so two concurrent
+# appends cannot lose each other (spec 0004, D7). An append that would take a
+# document over its budget is refused with the fold requirement named — nothing
+# is evicted silently — and a subject a tombstone names is refused too, so an
+# entry evicted twice cannot be re-derived.
+#
+# The entry shape, the budget and the tombstone are spec 0004's, not this
+# command's invention; `memory --help` states them in full.
+
+set -u
+
+# The split budget (spec 0004, D7): the same numbers `inject.sh` injects under.
+FACTS_BUDGET=2560
+LESSONS_BUDGET=1536
+
+# An append anchors on this line. It must occur exactly once in a document and
+# must be the last thing in it; `check` enforces both. The marker is plain text
+# on purpose: the document store escapes markdown's bracket characters and drops
+# HTML comments, so neither `[memory:end]` nor an HTML comment survives a write
+# and either one would anchor nothing.
+END_MARKER='end of memory'
+
+CLI=${MULTICA_CLI_PATH:-multica}
+
+TMP=$(mktemp -d "${TMPDIR:-/tmp}/memory.XXXXXX") || exit 1
+trap 'rm -rf "$TMP"' 0
+
+usage() {
+    cat <<'EOF'
+memory — write and check a repository's project memory.
+
+USAGE
+  memory append-fact --title <line> --claim <text> --verified <command>
+                     --source <TICKET> [--repo <owner>/<repo>]
+  memory append-lesson --title <line> --trigger <text> --rule <text>
+                       --predicted <text> --observed <text>
+                       --source <TICKET> [--repo <owner>/<repo>]
+  memory check [--repo <owner>/<repo>]
+  memory read [--repo <owner>/<repo>]
+
+The repository is resolved from the remote of a checkout under the working
+directory, exactly as injection resolves it; --repo names one outright.
+
+THE STORE
+  Two Multica documents per repository, in a `memory` folder:
+
+    memory — <owner>/<repo> (facts)      up to 2560 bytes
+    memory — <owner>/<repo> (lessons)    up to 1536 bytes
+
+  Each ends with one `end of memory` line. An append replaces that line
+  with the new entry followed by the line again, so nothing else in the document
+  is rewritten and a concurrent append is not lost.
+
+AN ENTRY
+  A heading, then one field per line:
+
+    ## F4 — The check is shellcheck plus two shell suites
+
+    claim: <what is true>
+    verified by: <the command or check that proved it>
+    source: MIR-373
+    status: verified by execution
+    date: 2026-12-02
+
+  Facts are numbered F1, F2, ...; lessons L1, L2, ... and carry
+  trigger / rule / predicted / observed instead of claim / verified by. Both
+  carry `source:` (one or more ticket keys), `status:` (`verified by execution`
+  or `observed in review`) and `date:`. A field may continue on following lines
+  in a curated document; `memory append-*` writes each on one line.
+
+TOMBSTONES
+  Folding is the curator's act: two entries become one that keeps both source
+  tickets (`source: MIR-1, MIR-2`). An entry evicted twice stays in the document
+  as a tombstone in place of its live fields:
+
+    ## F2 — (tombstone) The seed gate is keyed on the marker's presence
+
+    tombstone: The seed gate is keyed on the marker's presence
+    evicted: 2
+    source: MIR-372
+
+  The tombstone repeats the evicted entry's title, so `check` can name a re-add
+  and `append-*` refuses that title outright. The title, not the number, is the
+  entry's identity: an append takes the next number off the document it read, so
+  two runs that append at the same moment can land the same number — the anchor
+  keeps both entries, and neither becomes unreachable.
+
+WHAT CHECK FAILS
+  An entry with no source ticket, an entry with no status (or a status outside
+  the two), an entry with no date, an entry missing its kind's fields, a
+  malformed heading or field, a document with no end marker or more than one, a
+  document over its budget, and an entry whose title a tombstone names.
+
+EXIT STATUS
+  0 accepted; 1 an append was refused or the store fails its check; 2 usage, or
+  the store could not be reached.
+EOF
+}
+
+die() {
+    printf 'memory: %s\n' "$*" >&2
+    exit 1
+}
+
+usage_error() {
+    printf 'memory: %s\n' "$*" >&2
+    printf 'memory: see memory --help for the flags and the entry shape\n' >&2
+    exit 2
+}
+
+# origin_slug and sanitize mirror the launcher's and `inject.sh`'s, which is how
+# the credential layer and the injection both key a repository: `.git` stripped,
+# credentials and a host-looking first segment dropped, then `<owner>/<repo>`
+# lowercased with non-alphanumerics collapsed to `-`. Three copies, one rule:
+# change one, change all three.
+sanitize() {
+    printf '%s' "$1" \
+        | LC_ALL=C tr '[:upper:]' '[:lower:]' \
+        | LC_ALL=C sed -e 's/[^a-z0-9-]/-/g' -e 's/--*/-/g' -e 's/^-//' -e 's/-$//'
+}
+
+origin_slug() {
+    url=$1
+    url=${url%.git}
+    url=${url#*://}
+    case "$url" in
+        *@*) url=${url#*@} ;;
+    esac
+    case "$url" in
+        *:*) path=${url#*:} ;;
+        *) path=$url ;;
+    esac
+    case "$path" in
+        */*/*)
+            first=${path%%/*}
+            case "$first" in
+                *.*) path=${path#*/} ;;
+            esac
+            ;;
+    esac
+    case "$path" in
+        */*) owner=$(sanitize "${path%%/*}"); repo=$(sanitize "${path##*/}") ;;
+        *) owner=""; repo=$(sanitize "$path") ;;
+    esac
+    if [ -n "$owner" ]; then
+        printf '%s/%s' "$owner" "$repo"
+    else
+        printf '%s' "$repo"
+    fi
+}
+
+# repository_url prints the remote of the run's checkout: the working directory
+# itself, else a checkout directly below it — which is how the launcher mounts a
+# run's directory.
+repository_url() {
+    workdir=$1
+    for git in "$workdir/.git" "$workdir"/*/.git; do
+        [ -e "$git" ] || continue
+        dir=${git%/.git}
+        url=$(git -C "$dir" config --get remote.origin.url 2>/dev/null) || continue
+        [ -n "$url" ] || continue
+        printf '%s\n' "$url"
+        return 0
+    done
+    return 1
+}
+
+file_bytes() {
+    LC_ALL=C wc -c < "$1" | tr -cd '0-9'
+}
+
+# title_for prints the store document's title for a repository and a kind.
+title_for() {
+    printf 'memory — %s (%s)' "$1" "$2"
+}
+
+# resolve_slug sets $slug from --repo, else from the checkout under $PWD.
+resolve_slug() {
+    if [ -n "$repo_option" ]; then
+        slug=$repo_option
+        return 0
+    fi
+    url=$(repository_url "$PWD") \
+        || die "no git checkout with a remote under $PWD; pass --repo <owner>/<repo>"
+    slug=$(origin_slug "$url")
+    [ -n "$slug" ] || die "the remote $url does not name a repository; pass --repo <owner>/<repo>"
+}
+
+# doc_id prints the id of the one document titled exactly $1.
+doc_id() {
+    printf '%s' "$list" \
+        | jq -r --arg t "$1" '[.. | objects | select((.title? // "") == $t) | .id? // empty] | first // empty' 2>/dev/null
+}
+
+# load_pair resolves the repository's two documents, or says which one is
+# missing. The pair is the curator's to create; this slice seeds one repository
+# only, and a command that invented documents would be a writer nobody audited.
+load_pair() {
+    list=$($CLI doc list --output json 2>/dev/null) \
+        || die "cannot read the document list with $CLI; is the Multica CLI reachable?"
+    printf '%s' "$list" | jq -e . >/dev/null 2>&1 \
+        || die "cannot parse the document list from $CLI"
+    facts_title=$(title_for "$slug" facts)
+    lessons_title=$(title_for "$slug" lessons)
+    facts_id=$(doc_id "$facts_title")
+    lessons_id=$(doc_id "$lessons_title")
+    [ -n "$facts_id" ] \
+        || die "$slug has no facts document ($facts_title); its curator creates the pair"
+    [ -n "$lessons_id" ] \
+        || die "$slug has no lessons document ($lessons_title); its curator creates the pair"
+}
+
+# read_doc writes the content of document $1 to file $2 and sets $revision.
+read_doc() {
+    body=$($CLI doc get "$1" --output json 2>/dev/null) || return 1
+    printf '%s' "$body" | jq -e . >/dev/null 2>&1 || return 1
+    printf '%s' "$body" | jq -j '.content // empty' > "$2" 2>/dev/null || return 1
+    revision=$(printf '%s' "$body" | jq -r '.revision // empty' 2>/dev/null) || return 1
+    [ -n "$revision" ] || return 1
+}
+
+cmd_check() {
+    resolve_slug
+    load_pair
+    read_doc "$facts_id" "$TMP/facts.md" || die "cannot read $facts_title"
+    facts_revision=$revision
+    read_doc "$lessons_id" "$TMP/lessons.md" || die "cannot read $lessons_title"
+    lessons_revision=$revision
+
+    failed=0
+    for kind in facts lessons; do
+        case $kind in
+            facts)
+                budget=$FACTS_BUDGET
+                title=$facts_title
+                file=$TMP/facts.md
+                ;;
+            *)
+                budget=$LESSONS_BUDGET
+                title=$lessons_title
+                file=$TMP/lessons.md
+                ;;
+        esac
+        size=$(file_bytes "$file")
+        if [ "$size" -gt "$budget" ]; then
+            printf '%s: %s bytes, over its %s-byte budget; fold two entries into one that keeps both source tickets before evicting anything\n' \
+                "$title" "$size" "$budget" >&2
+            failed=1
+        fi
+        report=$(validate "$kind" "$title" "$file") || {
+            printf '%s\n' "$report" >&2
+            failed=1
+        }
+    done
+    [ "$failed" -eq 0 ] || exit 1
+
+    printf 'ok: %s — revision %s, %s of %s bytes, %s entries\n' \
+        "$facts_title" "$facts_revision" "$(file_bytes "$TMP/facts.md")" \
+        "$FACTS_BUDGET" "$(LC_ALL=C grep -c '^## ' "$TMP/facts.md" | tr -cd '0-9')"
+    printf 'ok: %s — revision %s, %s of %s bytes, %s entries\n' \
+        "$lessons_title" "$lessons_revision" "$(file_bytes "$TMP/lessons.md")" \
+        "$LESSONS_BUDGET" "$(LC_ALL=C grep -c '^## ' "$TMP/lessons.md" | tr -cd '0-9')"
+}
+
+cmd_read() {
+    resolve_slug
+    load_pair
+    read_doc "$facts_id" "$TMP/facts.md" || die "cannot read $facts_title"
+    facts_revision=$revision
+    read_doc "$lessons_id" "$TMP/lessons.md" || die "cannot read $lessons_title"
+    lessons_revision=$revision
+    printf '%s — revision %s, %s of %s bytes\n\n' \
+        "$facts_title" "$facts_revision" "$(file_bytes "$TMP/facts.md")" "$FACTS_BUDGET"
+    cat "$TMP/facts.md"
+    printf '%s — revision %s, %s of %s bytes\n\n' \
+        "$lessons_title" "$lessons_revision" "$(file_bytes "$TMP/lessons.md")" "$LESSONS_BUDGET"
+    cat "$TMP/lessons.md"
+}
+
+# cmd_append appends one entry to one of the pair's documents.
+#
+# $1 is the kind. Every refusal happens before the document is touched, so a
+# refused append writes nothing.
+cmd_append() {
+    kind=$1
+    case $kind in
+        facts)
+            budget=$FACTS_BUDGET
+            status='verified by execution'
+            one_line '--title' "$title_value"
+            one_line '--claim' "$claim_value"
+            one_line '--verified' "$verified_value"
+            ;;
+        *)
+            budget=$LESSONS_BUDGET
+            status='observed in review'
+            one_line '--title' "$title_value"
+            one_line '--trigger' "$trigger_value"
+            one_line '--rule' "$rule_value"
+            one_line '--predicted' "$predicted_value"
+            one_line '--observed' "$observed_value"
+            ;;
+    esac
+    check_sources "$source_value"
+
+    resolve_slug
+    load_pair
+    case $kind in
+        facts) doc=$facts_id; doc_title=$facts_title ;;
+        *) doc=$lessons_id; doc_title=$lessons_title ;;
+    esac
+    current=$TMP/current.md
+    read_doc "$doc" "$current" || die "cannot read $doc_title"
+
+    markers=$(LC_ALL=C grep -c -x -F -e "$END_MARKER" "$current") || markers=0
+    [ "$markers" = 1 ] \
+        || die "refusing to append: $doc_title has $markers end markers and an append anchors on exactly one; run \`memory check\`"
+
+    if tombstoned "$title_value" "$current"; then
+        die "refusing to append: \"$title_value\" is tombstoned — it was evicted twice, and a tombstoned entry is never re-added"
+    fi
+
+    case $kind in
+        facts) id=$(next_id F "$current") ;;
+        *) id=$(next_id L "$current") ;;
+    esac
+
+    entry=$TMP/entry.md
+    {
+        printf '## %s — %s\n\n' "$id" "$title_value"
+        if [ "$kind" = facts ]; then
+            printf 'claim: %s\n' "$claim_value"
+            printf 'verified by: %s\n' "$verified_value"
+        else
+            printf 'trigger: %s\n' "$trigger_value"
+            printf 'rule: %s\n' "$rule_value"
+            printf 'predicted: %s\n' "$predicted_value"
+            printf 'observed: %s\n' "$observed_value"
+        fi
+        printf 'source: %s\n' "$source_value"
+        printf 'status: %s\n' "$status"
+        printf 'date: %s\n' "$(date -u +%Y-%m-%d)"
+    } > "$entry"
+
+    next=$TMP/next.md
+    replace_marker "$entry" < "$current" > "$next"
+
+    size=$(file_bytes "$next")
+    if [ "$size" -gt "$budget" ]; then
+        die "refusing to append: $doc_title would be $size bytes, over its $budget-byte budget. Fold two entries into one that keeps both source tickets — an eviction is recorded as a tombstone, never by silently dropping an entry — then append again"
+    fi
+
+    # The anchor is the marker line and the newline before it, not the marker
+    # alone: the store may or may not end the document with a newline, and a
+    # longer quoted text cannot match a phrase that merely ends with the marker.
+    printf '\n%s' "$END_MARKER" > "$TMP/old-anchor.txt"
+    {
+        printf '\n'
+        cat "$entry"
+        printf '\n%s' "$END_MARKER"
+    } > "$TMP/new-anchor.txt"
+    $CLI doc edit "$doc" \
+        --old-file "$TMP/old-anchor.txt" \
+        --new-file "$TMP/new-anchor.txt" \
+        --message "memory: append $kind $id from $source_value" \
+        --output json >/dev/null 2>&1 \
+        || die "the append to $doc_title failed; nothing was written. Run \`memory check\` and append again"
+
+    printf '%s: appended %s — %s (%s of %s bytes, %s bytes of room left)\n' \
+        "$doc_title" "$id" "$title_value" "$size" "$budget" "$((budget - size))"
+}
+
+# one_line refuses a value that would break the field it belongs to.
+one_line() {
+    lines=$(printf '%s' "$2" | LC_ALL=C awk 'END { print NR }')
+    [ "$lines" -le 1 ] || usage_error "$1 must be one line; a field may not carry a newline"
+    [ -n "$2" ] || usage_error "$1 must not be empty"
+}
+
+# check_sources refuses a source that is not one or more ticket keys.
+check_sources() {
+    bad=$(printf '%s' "$1" | tr ',' ' ' | tr ' ' '\n' \
+        | LC_ALL=C grep -v '^$' \
+        | LC_ALL=C grep -v -E '^[A-Za-z][A-Za-z0-9]*-[0-9]+$' | head -n 1)
+    [ -z "$bad" ] || usage_error "--source is not a ticket key: $bad"
+}
+
+# tombstoned reports whether $1, normalized, is a subject a tombstone in file $2
+# names. It reads the same `tombstone:` field the validator does, so an entry
+# cannot dodge the guard by being malformed elsewhere.
+tombstoned() {
+    LC_ALL=C awk -v subject="$1" '
+    function norm(s) {
+        gsub(/[[:space:]]+/, " ", s)
+        sub(/^ /, "", s)
+        sub(/ $/, "", s)
+        return tolower(s)
+    }
+    function test() {
+        if (tomb && norm(value) == norm(subject)) found = 1
+    }
+    $0 ~ /^## / {
+        test()
+        tomb = 0
+        value = ""
+        next
+    }
+    $0 ~ /^[A-Za-z][A-Za-z0-9 ]*: / {
+        test()
+        key = $0
+        sub(/: .*/, "", key)
+        if (key == "tombstone") {
+            value = $0
+            sub(/^[A-Za-z][A-Za-z0-9 ]*: /, "", value)
+            tomb = 1
+        } else {
+            tomb = 0
+            value = ""
+        }
+        next
+    }
+    tomb && $0 !~ /^[[:space:]]*$/ { value = value " " $0 }
+    END { test(); exit found ? 0 : 1 }
+    ' "$2"
+}
+
+# next_id prints the next free entry number for a document.
+next_id() {
+    LC_ALL=C awk -v prefix="$1" '
+    $0 ~ "^## " prefix "[0-9]+ " {
+        rest = substr($0, 4)
+        sub(/ .*/, "", rest)
+        n = substr(rest, length(prefix) + 1) + 0
+        if (n > max) max = n
+    }
+    END { printf "%s%d\n", prefix, max + 1 }
+    ' "$2"
+}
+
+# replace_marker copies stdin to stdout with the end marker replaced by entry
+# file $1 followed by the marker. The marker is the only text replaced, which is
+# what makes two concurrent appends compose.
+replace_marker() {
+    LC_ALL=C awk -v entry_file="$1" -v marker="$END_MARKER" '
+    $0 == marker && !done {
+        while ((getline line < entry_file) > 0) print line
+        print ""
+        print marker
+        done = 1
+        next
+    }
+    { print }
+    '
+}
+
+# validate prints one line per problem in a document and exits non-zero when
+# there is one. $1 is the kind (facts or lessons), $2 the document's title as a
+# label, $3 the file.
+#
+# Only the document's external shape is read: the heading, the entries, their
+# fields and the end marker. Every problem names the entry it belongs to,
+# because the message a run sees is the only thing that gets the entry fixed.
+validate() {
+    LC_ALL=C awk -v kind="$1" -v label="$2" -v marker="$END_MARKER" '
+    function norm(s) {
+        gsub(/[[:space:]]+/, " ", s)
+        sub(/^ /, "", s)
+        sub(/ $/, "", s)
+        return tolower(s)
+    }
+    function bad(msg) {
+        printf "%s: %s\n", label, msg
+        problems = 1
+    }
+    function entry_bad(msg) {
+        printf "%s: entry %s (\"%s\"): %s\n", label, eid, etitle, msg
+        problems = 1
+    }
+    function start_entry(line) {
+        flush_entry()
+        count++
+        header = substr(line, 4)
+        if (index(header, " — ") > 0) {
+            eid = header
+            sub(/ — .*$/, "", eid)
+            etitle = header
+            sub(/^[^ ]+ — /, "", etitle)
+        } else {
+            eid = ""
+            etitle = header
+        }
+        split("", field)
+        last = ""
+        in_entry = 1
+        if (eid !~ ("^" prefix "[0-9]+$"))
+            entry_bad("the heading is not `## " prefix "<n> — <title>`")
+        if (etitle == "")
+            entry_bad("a heading with no title")
+    }
+    function require_field(key, what) {
+        if (!(key in field) || field[key] == "")
+            entry_bad("no " what " (`" key ":` is missing or empty)")
+    }
+    function flush_entry(   istomb, parts, i, n, found) {
+        if (!in_entry) return
+        in_entry = 0
+        istomb = ("tombstone" in field) && field["tombstone"] != ""
+        if (istomb) {
+            require_field("source", "source ticket")
+            if (!("evicted" in field) || field["evicted"] == "")
+                entry_bad("a tombstone with no `evicted:` count")
+            else if (field["evicted"] !~ /^[0-9]+$/)
+                entry_bad("`evicted:` is not a count: " field["evicted"])
+            else if (field["evicted"] + 0 < 2)
+                entry_bad("a tombstone records two evictions; `evicted:` is " field["evicted"])
+            if (kind == "facts") {
+                if (("claim" in field) || ("verified by" in field))
+                    entry_bad("a tombstone carrying live fact fields")
+            } else if (("rule" in field) || ("trigger" in field)) {
+                entry_bad("a tombstone carrying live lesson fields")
+            }
+        } else {
+            if (kind == "facts") {
+                require_field("claim", "claim")
+                require_field("verified by", "verification")
+            } else {
+                require_field("trigger", "trigger")
+                require_field("rule", "rule")
+                require_field("predicted", "prediction")
+                require_field("observed", "observation")
+            }
+            require_field("source", "source ticket")
+            require_field("status", "verification status")
+            require_field("date", "date")
+            if (("tombstone" in field) || ("evicted" in field))
+                entry_bad("`tombstone:` or `evicted:` on an entry with live fields")
+        }
+        if (("source" in field) && field["source"] != "") {
+            n = split(field["source"], parts, /[,[:space:]]+/)
+            found = 0
+            for (i = 1; i <= n; i++) {
+                if (parts[i] == "") continue
+                if (parts[i] ~ /^[A-Za-z][A-Za-z0-9]*-[0-9]+$/) found++
+                else entry_bad("`source:` is not a ticket key: " parts[i])
+            }
+            if (found == 0) entry_bad("no source ticket")
+        }
+        if (!istomb && ("status" in field) && field["status"] != "" &&
+            field["status"] != "verified by execution" &&
+            field["status"] != "observed in review")
+            entry_bad("`status:` must be `verified by execution` or `observed in review`, not `" field["status"] "`")
+        if (!istomb && ("date" in field) && field["date"] != "" &&
+            field["date"] !~ /^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]$/)
+            entry_bad("`date:` is not YYYY-MM-DD: " field["date"])
+        if (istomb) {
+            tomb[++tomb_count] = norm(field["tombstone"])
+        } else if (etitle != "") {
+            live_title[++live_count] = norm(etitle)
+            live_id[live_count] = eid
+        }
+    }
+    BEGIN {
+        prefix = (kind == "facts") ? "F" : "L"
+        want = (kind == "facts") ? "# Facts — " : "# Lessons — "
+        problems = 0
+        in_entry = 0
+        count = 0
+        live_count = 0
+        tomb_count = 0
+        end_markers = 0
+        after_end = 0
+        seen_heading = 0
+        split("", field)
+        split("", tomb)
+        split("", live_title)
+        split("", live_id)
+        if (kind == "facts") {
+            known["claim"] = 1; known["verified by"] = 1
+        } else {
+            known["trigger"] = 1; known["rule"] = 1; known["predicted"] = 1; known["observed"] = 1
+        }
+        known["source"] = 1; known["status"] = 1; known["date"] = 1
+        known["tombstone"] = 1; known["evicted"] = 1
+    }
+    {
+        line = $0
+        if (!seen_heading) {
+            if (line ~ /^[[:space:]]*$/) next
+            seen_heading = 1
+            if (index(line, want) != 1)
+                bad("the document does not open with `" want "<repository>`")
+            next
+        }
+        if (line == marker) {
+            flush_entry()
+            end_markers++
+            after_end = 1
+            next
+        }
+        if (after_end) {
+            if (line ~ /^[[:space:]]*$/) next
+            bad("content after the end marker: " line)
+            next
+        }
+        if (line ~ /^## /) {
+            start_entry(line)
+            next
+        }
+        if (!in_entry) {
+            if (line ~ /^[[:space:]]*$/) next
+            if (count == 0) next
+            bad("a line outside an entry: " line)
+            next
+        }
+        if (line ~ /^[[:space:]]*$/) {
+            last = ""
+            next
+        }
+        if (match(line, /^[A-Za-z][A-Za-z0-9 ]*: /)) {
+            key = substr(line, 1, RLENGTH - 2)
+            value = substr(line, RLENGTH + 1)
+            if (!(key in known)) {
+                entry_bad("an unknown field: `" key ":`")
+                last = ""
+                next
+            }
+            field[key] = value
+            last = key
+            next
+        }
+        if (last == "") {
+            entry_bad("a line before the entry first field: " line)
+            next
+        }
+        field[last] = field[last] " " line
+    }
+    END {
+        flush_entry()
+        if (!seen_heading)
+            bad("the document is empty")
+        if (end_markers == 0)
+            bad("no `" marker "` end marker, so an append has no anchor")
+        else if (end_markers > 1)
+            bad(end_markers " end markers; an append anchors on exactly one")
+        for (i = 1; i <= live_count; i++)
+            for (j = 1; j <= tomb_count; j++)
+                if (live_title[i] == tomb[j]) {
+                    printf "%s: entry %s (\"%s\"): a re-added tombstoned entry\n", label, live_id[i], live_title[i]
+                    problems = 1
+                }
+        exit problems ? 1 : 0
+    }
+    ' "$3"
+}
+
+cmd=
+repo_option=
+title_value=
+claim_value=
+verified_value=
+source_value=
+trigger_value=
+rule_value=
+predicted_value=
+observed_value=
+
+case ${1:-} in
+    ''|-h|--help|help)
+        usage
+        exit 0
+        ;;
+    append-fact|append-lesson|check|read)
+        cmd=$1
+        shift
+        ;;
+    *)
+        usage_error "unknown command: $1"
+        ;;
+esac
+
+while [ $# -gt 0 ]; do
+    case $1 in
+        --repo) [ $# -ge 2 ] || usage_error "--repo needs a value"; repo_option=$2; shift 2 ;;
+        --title) [ $# -ge 2 ] || usage_error "--title needs a value"; title_value=$2; shift 2 ;;
+        --claim) [ $# -ge 2 ] || usage_error "--claim needs a value"; claim_value=$2; shift 2 ;;
+        --verified) [ $# -ge 2 ] || usage_error "--verified needs a value"; verified_value=$2; shift 2 ;;
+        --source) [ $# -ge 2 ] || usage_error "--source needs a value"; source_value=$2; shift 2 ;;
+        --trigger) [ $# -ge 2 ] || usage_error "--trigger needs a value"; trigger_value=$2; shift 2 ;;
+        --rule) [ $# -ge 2 ] || usage_error "--rule needs a value"; rule_value=$2; shift 2 ;;
+        --predicted) [ $# -ge 2 ] || usage_error "--predicted needs a value"; predicted_value=$2; shift 2 ;;
+        --observed) [ $# -ge 2 ] || usage_error "--observed needs a value"; observed_value=$2; shift 2 ;;
+        -h|--help) usage; exit 0 ;;
+        -*) usage_error "unknown option: $1" ;;
+        *) usage_error "unexpected argument: $1" ;;
+    esac
+done
+
+command -v jq >/dev/null 2>&1 || die "jq is not available, and the store is read as JSON with it"
+command -v "$CLI" >/dev/null 2>&1 || die "the Multica CLI ($CLI) is not available"
+
+case $cmd in
+    check)
+        cmd_check
+        ;;
+    read)
+        cmd_read
+        ;;
+    append-fact)
+        [ -n "$title_value" ] || usage_error "--title is required: the entry's heading, one line"
+        [ -n "$claim_value" ] || usage_error "--claim is required: what is true, one line"
+        [ -n "$verified_value" ] || usage_error "--verified is required: the command or check that proved it"
+        [ -n "$source_value" ] || usage_error "--source is required: the ticket that owns the claim"
+        cmd_append facts
+        ;;
+    append-lesson)
+        [ -n "$title_value" ] || usage_error "--title is required: the entry's heading, one line"
+        [ -n "$trigger_value" ] || usage_error "--trigger is required: what made the defect possible"
+        [ -n "$rule_value" ] || usage_error "--rule is required: what to do instead, at the class"
+        [ -n "$predicted_value" ] || usage_error "--predicted is required: what goes wrong without the rule"
+        [ -n "$observed_value" ] || usage_error "--observed is required: what the review observed"
+        [ -n "$source_value" ] || usage_error "--source is required: the ticket the finding belongs to"
+        cmd_append lessons
+        ;;
+esac
