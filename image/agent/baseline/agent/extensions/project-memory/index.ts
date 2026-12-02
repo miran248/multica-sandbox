@@ -2,8 +2,9 @@
  * project-memory — add the repository's curated memory as one prompt section.
  *
  * Runs at every seat's run start. `inject.sh` beside this file resolves the
- * repository from a checkout under the run's working directory and prints the
- * section (spec 0004, D2); this file only runs it, puts the output into
+ * repository from a checkout under the run's working directory, prints the
+ * section (spec 0004, D2) and stamps the revision it read onto the ticket the
+ * launcher resolved; this file only runs it, puts the output into
  * `systemPromptOptions.sections["project-memory"]` and relays its one
  * diagnostic line. A section rather than a forced system prompt: Pi diffs
  * sections, so an unchanged memory is not a cache miss.
