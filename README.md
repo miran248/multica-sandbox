@@ -33,9 +33,14 @@ curated facts and lessons into every seat's prompt at run start. [Spec
 0004](docs/specs/0004-project-memory.md) is proposed on the epic's `MIR-368`
 branch and approved when its spec pull request merges;
 [ADR 0004](docs/adr/0004-project-memory.md) records the decision and
-supersedes two clauses of ADR 0003 without editing it. The children in stage
-order are the injection extension, the write discipline and its check, the
-revision stamp with its audit, the root and artifact graph, and the release.
+supersedes two clauses of ADR 0003 without editing it. That epic's children in
+stage order are the injection extension, the write discipline and its check, the
+revision stamp with its audit, and the release. The root and artifact graph is
+the specification's second slice:
+[MIR-383](https://multica.ai/miran248/issues/MIR-383) delivers it from its own
+integration branch, after this slice's release, under the same spec and ADR —
+the graph reads and writes no memory content, and a consumer that needs only the
+store does not wait for it.
 
 ## Project memory
 
