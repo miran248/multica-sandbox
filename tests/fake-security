@@ -1,0 +1,63 @@
+#!/bin/sh
+# fake-security — the test double for macOS `security`.
+#
+# It answers the two lookups the launcher makes for the keychain token:
+#
+#   security find-generic-password -s SERVICE            # the item's attributes
+#   security find-generic-password -s SERVICE -a ACCOUNT -w   # the token
+#
+# Environment switches:
+#
+#   FAKE_KEYCHAIN_ACCOUNT   the account attribute `-s SERVICE` prints; unset
+#                           means the item does not exist (exit 44)
+#   FAKE_KEYCHAIN_TOKEN     the token `-w` prints
+#   FAKE_KEYCHAIN_LOG       one line per invocation
+
+set -u
+
+if [ -n "${FAKE_KEYCHAIN_LOG:-}" ]; then
+    printf '%s\n' "$*" >> "$FAKE_KEYCHAIN_LOG"
+fi
+
+service=
+account=
+want_value=0
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        -s)
+            service=${2:-}
+            shift 2 || shift
+            ;;
+        -a)
+            account=${2:-}
+            shift 2 || shift
+            ;;
+        -w)
+            want_value=1
+            shift
+            ;;
+        *)
+            shift
+            ;;
+    esac
+done
+
+[ -n "$service" ] || exit 2
+[ -n "${FAKE_KEYCHAIN_ACCOUNT:-}" ] || exit 44
+if [ -n "$account" ] && [ "$account" != "$FAKE_KEYCHAIN_ACCOUNT" ]; then
+    exit 44
+fi
+
+if [ "$want_value" = "1" ]; then
+    [ -n "${FAKE_KEYCHAIN_TOKEN:-}" ] || exit 44
+    printf '%s' "$FAKE_KEYCHAIN_TOKEN"
+    exit 0
+fi
+
+cat <<EOF
+keychain: "/Users/fixture/Library/Keychains/login.keychain-db"
+class: "genp"
+attributes:
+    "acct"<blob>="$FAKE_KEYCHAIN_ACCOUNT"
+    "svce"<blob>="$service"
+EOF
