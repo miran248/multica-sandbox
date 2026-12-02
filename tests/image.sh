@@ -62,6 +62,8 @@ check "the probe key is a placeholder" contains '"probe_api_key": "image-probe"'
 # tool is installed by the build rather than at run time.
 for tool in \
     'ARG PI_VERSION' \
+    'ARG PI_SUBAGENTS_VERSION' \
+    'ARG PI_WEB_ACCESS_VERSION' \
     'ARG MULTICA_VERSION' \
     'ARG TERRAFORM_VERSION' \
     'ARG WRANGLER_VERSION' \
@@ -88,6 +90,8 @@ for tool in \
 done
 
 check "the build asserts Pi's version" contains 'test "$(pi --version)" = "$PI_VERSION"' "$DOCKERFILE"
+check "the build asserts pi-web-access's version" contains 'pi-web-access/package.json' "$DOCKERFILE"
+check "the image label names both pinned packages" contains 'com.sbx.pi.packages="$PI_SUBAGENTS_VERSION $PI_WEB_ACCESS_VERSION"' "$DOCKERFILE"
 check "the build asserts terraform" contains 'terraform version | grep -F "Terraform v$TERRAFORM_VERSION"' "$DOCKERFILE"
 check "the build asserts Docker Compose" contains 'docker compose version | grep -F "$COMPOSE_VERSION"' "$DOCKERFILE"
 check "the build asserts the in-sandbox engine" contains 'dockerd --version | grep -F "$DOCKER_VERSION"' "$DOCKERFILE"
@@ -118,6 +122,8 @@ check "the baseline settings load the pinned packages" contains '/opt/sbx/pi-pac
 check "the baseline settings load pi-web-access" contains '/opt/sbx/pi-packages/node_modules/pi-web-access' "$REPO/image/agent/baseline/agent/settings.json"
 check "the baseline settings tune deepseek-flash compaction" contains 'deepseek/deepseek-flash' "$REPO/image/agent/baseline/agent/settings.json"
 check "the baseline settings reserve 200k for the 1M models" contains '"reserveTokens": 200000' "$REPO/image/agent/baseline/agent/settings.json"
+check "the baseline settings tune deepseek-v4-pro compaction" contains 'deepseek/deepseek-v4-pro' "$REPO/image/agent/baseline/agent/settings.json"
+check "the baseline settings keep 100k of recent context" contains '"keepRecentTokens": 100000' "$REPO/image/agent/baseline/agent/settings.json"
 for role in general planner implementer reviewer release; do
     check "the $role role overlay exists" test -f "$REPO/image/agent/roles/$role/agent/APPEND_SYSTEM.md"
 done
