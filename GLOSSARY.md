@@ -65,8 +65,8 @@ per-run **sandbox**, and the `msbx` service box is retired.
 - **Memory revision** — the pair of document revisions a run read, plus a short
   hash of the injected text, stamped on the ticket as `memory-revision`. It is
   what the audit joins to a review outcome.
-- **Root** — the issue or chat session a run belongs to, and the document that
-  lists its runs and their artifacts. A root outlives every run under it.
+- **Root** — the ticket, chat session or epic a run belongs to, and the document
+  that lists its runs and their artifacts. A root outlives every run under it.
 - **Artifact** — something a run produced or fetched that a later reader may
   need: a URL, a path, a finding. It is recorded under the root, with the run
   that produced it.
