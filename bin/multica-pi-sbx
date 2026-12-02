@@ -194,8 +194,61 @@ sbx_state() {
     return 0
 }
 
+# keychain_signin signs sbx in again from a Docker access token kept as a
+# generic password, so a run never stops for a host prompt. The item is named
+# after the launcher and its account is the Docker username:
+#
+#   security add-generic-password -s multica-pi-sbx -a <docker-user> -w
+#
+# MULTICA_PI_SBX_KEYCHAIN_SERVICE overrides the service name and
+# MULTICA_PI_SBX_KEYCHAIN_ACCOUNT the account; without an account the item's
+# own account attribute is used. The token travels on stdin only — never in
+# argv, a file, or this process's output. KEYCHAIN_ERROR carries the reason
+# when the item cannot be read or the sign-in fails, and the run stops with it.
+keychain_signin() {
+    KEYCHAIN_ERROR=
+    if ! command -v security >/dev/null 2>&1; then
+        KEYCHAIN_ERROR="\`security\` is not on PATH"
+        return 1
+    fi
+    KEYCHAIN_SERVICE=${MULTICA_PI_SBX_KEYCHAIN_SERVICE:-$NAME}
+    account=${MULTICA_PI_SBX_KEYCHAIN_ACCOUNT:-}
+    if [ -z "$account" ]; then
+        account=$(security find-generic-password -s "$KEYCHAIN_SERVICE" 2>/dev/null \
+            | sed -n 's/^ *"acct"<blob>="\(.*\)"$/\1/p' | head -n 1) || account=
+    fi
+    if [ -z "$account" ]; then
+        KEYCHAIN_ERROR="no keychain item for service $KEYCHAIN_SERVICE"
+        return 1
+    fi
+    token=$(security find-generic-password -s "$KEYCHAIN_SERVICE" -a "$account" -w 2>/dev/null) || token=
+    if [ -z "$token" ]; then
+        KEYCHAIN_ERROR="cannot read the keychain item $KEYCHAIN_SERVICE/$account"
+        return 1
+    fi
+    err=$(make_temp) || {
+        KEYCHAIN_ERROR="cannot create a temporary file"
+        return 1
+    }
+    if ! printf '%s' "$token" \
+        | sbx login --username "$account" --password-stdin >/dev/null 2>"$err"; then
+        KEYCHAIN_ERROR=$(cat "$err")
+        rm -f "$err"
+        return 1
+    fi
+    rm -f "$err"
+    return 0
+}
+
 require_sbx() {
     sbx_state
+    if [ "$SBX_STATE" = "login" ]; then
+        if keychain_signin && sbx_state && [ "$SBX_STATE" = "ok" ]; then
+            note "the sbx session was missing or expired; signed in from the keychain"
+        else
+            die "sbx login is missing or expired and the keychain sign-in failed (${KEYCHAIN_ERROR:-sbx still reports no session}); sign in on the host with \`sbx login\`, or add the token: security add-generic-password -s $NAME -a <docker-user> -w"
+        fi
+    fi
     case "$SBX_STATE" in
         ok) ;;
         missing)
@@ -1126,8 +1179,11 @@ write_global_skeleton() {
 #
 # Read-only directories: the per-repository kube/, aws/ and gcloud/.
 #
-# Environment (the explicit exceptions): a value here reaches a sandbox only
-# when the run overlay names it.
+# Model provider keys are custom secrets, not env values. Register the source
+# on the host so the sandbox sees only a placeholder and the proxy injects it:
+#
+#   printf '%s' "$DEEPSEEK_API_KEY" | sbx secret set-custom \
+#     --host api.deepseek.com --env DEEPSEEK_API_KEY --value-stdin
 schemaVersion: "1"
 agent: shell
 EOF
@@ -1157,8 +1213,7 @@ write_repo_skeleton() {
 # read-only at their host paths; KUBECONFIG, AWS_CONFIG_FILE,
 # AWS_SHARED_CREDENTIALS_FILE and CLOUDSDK_CONFIG point at them.
 #
-# Environment (the explicit exceptions): a value here reaches a sandbox only
-# when the run overlay names it. The model provider key is one.
+# Model provider keys are custom secrets, not env values; see global.yaml.
 schemaVersion: "1"
 agent: shell
 secrets:
@@ -1396,6 +1451,7 @@ validate_manifest() {
         git_version gh_version jq_version ripgrep_version sudo_version \
         docker_version compose_version rust_image rust_version pi_version \
         pi_subagents_version pi_subagents_url pi_subagents_sha256 \
+        pi_web_access_version pi_web_access_url pi_web_access_sha256 \
         multica_version terraform_version wrangler_version hcloud_version \
         scw_version kubectl_version probe_provider probe_api_key_env \
         probe_api_key; do
@@ -1409,12 +1465,14 @@ validate_manifest() {
         esac
         digest_ok "$digest" || die "$file: $key digest '$digest' is not sha256:<64 hex>"
     done
-    case "$(json_string "$file" pi_subagents_url)" in
-        https://*) ;;
-        *) die "$file: pi_subagents_url is not an https URL" ;;
-    esac
-    sha256_ok "$(json_string "$file" pi_subagents_sha256)" \
-        || die "$file: pi_subagents_sha256 is not a sha256 checksum"
+    for pkg in pi_subagents pi_web_access; do
+        case "$(json_string "$file" "${pkg}_url")" in
+            https://*) ;;
+            *) die "$file: ${pkg}_url is not an https URL" ;;
+        esac
+        sha256_ok "$(json_string "$file" "${pkg}_sha256")" \
+            || die "$file: ${pkg}_sha256 is not a sha256 checksum"
+    done
     printf '%s' "$(json_string "$file" probe_api_key_env)" \
         | grep -Eq '^[A-Z][A-Z0-9_]*$' \
         || die "$file: probe_api_key_env is not an environment variable name"
@@ -1807,6 +1865,9 @@ image_build() {
         --build-arg "PI_SUBAGENTS_VERSION=$(json_string "$manifest" pi_subagents_version)" \
         --build-arg "PI_SUBAGENTS_URL=$(json_string "$manifest" pi_subagents_url)" \
         --build-arg "PI_SUBAGENTS_SHA256=$(json_string "$manifest" pi_subagents_sha256)" \
+        --build-arg "PI_WEB_ACCESS_VERSION=$(json_string "$manifest" pi_web_access_version)" \
+        --build-arg "PI_WEB_ACCESS_URL=$(json_string "$manifest" pi_web_access_url)" \
+        --build-arg "PI_WEB_ACCESS_SHA256=$(json_string "$manifest" pi_web_access_sha256)" \
         --build-arg "MULTICA_VERSION=$(json_string "$manifest" multica_version)" \
         --build-arg "TERRAFORM_VERSION=$(json_string "$manifest" terraform_version)" \
         --build-arg "WRANGLER_VERSION=$(json_string "$manifest" wrangler_version)" \

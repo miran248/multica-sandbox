@@ -13,18 +13,22 @@ decision and the rejected alternatives are
 
 ## Status
 
-Spec 0003 is approved and released to `main` as `95c9fc9`. The current slice,
-[MIR-340](https://multica.ai/miran248/issues/MIR-340), renames the launcher to
-`multica-pi-sbx`: the spec amendment and these documents into `spec/mir-340`
-first, then the launcher, the shell suites and CI, then the host reinstall and
-the release to `main`. The previous slice (`spec/mir-332`) delivered the
-launcher, the image, the host bootstrap and the cutover; the `msbx` engine is
-gone.
+Spec 0003 is approved and released to `main` as `95c9fc9`. The first amendment,
+[MIR-340](https://multica.ai/miran248/issues/MIR-340), renamed the launcher to
+`multica-pi-sbx` and is released to `main` as `f1cb3d6`
+([MIR-343](https://multica.ai/miran248/issues/MIR-343)). The current slice,
+[MIR-357](https://multica.ai/miran248/issues/MIR-357), amends the spec for
+keychain sign-in, the image configuration and the cutover runbook: the spec
+amendment and these documents into `MIR-357` first, then the image and launcher
+children, then the release to `main` and the host cutover. The previous slice
+(MIR-332) delivered the launcher, the image, the host bootstrap and the
+cutover; the `msbx` engine is gone.
 
 ## A run
 
 ```
 daemon → multica-pi-sbx (host)
+       → renew an expired sbx session from the keychain
        → resolve project + ticket + run
        → merge global → per-repository → run overlays
        → sbx env create --name sbx-<project>-<ticket>-<run8> --force <global> <repo> <run>
@@ -164,7 +168,9 @@ On a fresh host:
    - macOS: `brew trust docker/tap && brew install docker/tap/sbx`
    - Ubuntu: `curl -fsSL https://get.docker.com | sudo SBX=1 sh`
 2. `sbx login` — the one interactive host step; it stores the Docker account
-   credential in the host keychain.
+   credential in the host keychain. Add a read-scoped access token as the
+   keychain item so the launcher renews the session (see
+   [Session renewal](#session-renewal)).
 3. `multica-pi-sbx bootstrap` again — verify the login and add the one global
    `**` TCP egress rule. A repeat run reads the existing active rule and adds no
    duplicate. `--check` reports the same host state without changing anything.
@@ -189,15 +195,40 @@ scriptable and idempotent.
 path as the rollback half until the release readback, so the rollback is one
 `--command-name` call back to it; the release records the path.
 
+## Session renewal
+
+A run does not stop for a host prompt. When `sbx` reports no session, the
+launcher reads a Docker access token from a macOS generic-password item and
+signs in again before it creates the sandbox:
+
+```sh
+security add-generic-password -s multica-pi-sbx -a <docker-user> -w
+```
+
+The service defaults to `multica-pi-sbx` and the account to the item's own
+account attribute, which must be the Docker login;
+`MULTICA_PI_SBX_KEYCHAIN_SERVICE` and `MULTICA_PI_SBX_KEYCHAIN_ACCOUNT` override
+them. The token needs Docker Hub read scope and reaches
+`sbx login --username <account> --password-stdin` on stdin only — never argv,
+the environment, a file or the launcher's output. Without the item the run
+stops with both recoveries named: `sbx login` on the host, or add the item.
+
+The item is read by the launcher, the host process the daemon starts — not by
+the agent's tool sandbox, whose file policy cannot write the login keychain
+(`UNIX[Operation not permitted]`). Renewing the session from the host is
+therefore the scriptable second half of the one interactive step.
+
 ## Cutover and rollback
 
 Cutover builds and pins the image, registers the Pi profile, binds the five
-agents, proves one real ticket end to end, removes the DSH profile and host
-install, and merges `spec/mir-332` into `main`. The rollback pair — the previous
-profile, a DSH archive and the previous image digest — lives outside every
-checkout at `$XDG_CONFIG_HOME/sbx/rollback/` until the first green `main`; after
-that the release is the rollback. See the spec for the ordered steps and the
-recorded checks.
+agents, proves one real ticket end to end, and merges MIR-332 into `main`. The
+DSH profile and `~/bin/dsh` stay on the host as the rollback until one real
+delivery ticket runs green on Pi; rollback is one
+`multica agent update <id> --runtime-id <dsh>` per seat plus re-pinning the
+previous image digest (`1.6.0-11`) from the rollback record. The retired
+`sbx-run` is not a rollback path. The ordered cutover and readback are in the
+spec; after the first green delivery ticket, the release is the rollback and
+the Dsh retirement removes the pair.
 
 ## Repository
 

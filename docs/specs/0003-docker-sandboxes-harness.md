@@ -1,16 +1,21 @@
 # 0003 — Sandbox-native harness: Pi per run in Docker Sandboxes
 
-Status: approved; merged into `spec/mir-332` and released to `main` as
-`95c9fc9`. Amended by [MIR-340](https://multica.ai/miran248/issues/MIR-340):
-the launcher is `multica-pi-sbx` — see
-[Amendment](#amendment--the-launcher-is-multica-pi-sbx). The amendment is
-approved when its pull request merges into `spec/mir-340`.
-Epic: [MIR-332](https://multica.ai/miran248/issues/MIR-332); the amendment's
-epic is [MIR-340](https://multica.ai/miran248/issues/MIR-340).
-integration: MIR-332. Integration branch: `spec/mir-332`. Amendment
-integration: MIR-340; branch `spec/mir-340`.
+Status: approved; merged into MIR-332 and released to `main` as `95c9fc9`.
+The first amendment ([MIR-340](https://multica.ai/miran248/issues/MIR-340))
+renamed the launcher to `multica-pi-sbx` — see
+[Amendment](#amendment--the-launcher-is-multica-pi-sbx); it is approved and
+released to `main` as `f1cb3d6`
+([MIR-343](https://multica.ai/miran248/issues/MIR-343)).
+The second amendment ([MIR-357](https://multica.ai/miran248/issues/MIR-357))
+settles keychain sign-in, the image configuration and the cutover runbook — see
+[Amendment](#amendment--keychain-sign-in-image-configuration-and-the-cutover).
+Epic: [MIR-332](https://multica.ai/miran248/issues/MIR-332); the first
+amendment's epic is [MIR-340](https://multica.ai/miran248/issues/MIR-340); the
+second amendment's epic is [MIR-357](https://multica.ai/miran248/issues/MIR-357).
+integration: MIR-332. Integration branch: MIR-332. First amendment integration:
+MIR-340; branch MIR-340. Second amendment integration: MIR-357; branch MIR-357.
 Supersedes [ADR 0001](../adr/0001-per-epic-sandbox.md), ADR 0002 (recorded on
-the never-released `spec/mir-270` integration branch) and
+the never-released MIR-270 integration branch) and
 [spec 0001](0001-per-epic-sandbox.md).
 [ADR 0003](../adr/0003-docker-sandboxes-harness.md) records the decision and
 the rejected alternatives.
@@ -59,7 +64,9 @@ locally built image serves every repository and is loaded with
 
 The host keeps Docker, `sbx`, `multica-pi-sbx` and the image. It keeps no
 `msbx` box, resolver, port block, tunnel, lease, store or service state.
-`sbx login` is the one human host step; every other host step is scriptable.
+`sbx login` is the one interactive host step; the launcher renews an expired
+session from a keychain token kept on the host, and every other host step is
+scriptable.
 
 ## User Stories
 
@@ -381,12 +388,22 @@ One locally built image for every repository, pinned by digest.
   engine-enabled `-docker` template variants; a plain Debian base has no
   daemon and cannot run the project's Compose services.
 - **Contents.** Pi at a pinned version and its
-  pinned packages (including `pi-subagents`); the in-image `multica` CLI at the
-  workspace version; git, gh, jq, ripgrep, socat, ca-certificates; terraform,
-  wrangler, hcloud, scw, kubectl; Docker CLI and Compose; `sudo`; the
-  workspace's language toolchains (Node with pnpm, Rust with rustfmt and
+  pinned packages (`pi-subagents` and `pi-web-access`); the in-image `multica`
+  CLI at the workspace version; git, gh, jq, ripgrep, socat, ca-certificates;
+  terraform, wrangler, hcloud, scw, kubectl; Docker CLI and Compose; `sudo`;
+  the workspace's language toolchains (Node with pnpm, Rust with rustfmt and
   clippy, Go matching the product module, Python 3); the entrypoint; the
   baseline agent dir and role overlays.
+- **Baseline settings.** `image/agent/baseline/agent/settings.json` carries the
+  compaction override for the 1M-window DeepSeek models: `reserveTokens`
+  200000 and `keepRecentTokens` 100000 for `deepseek/deepseek-flash` and
+  `deepseek/deepseek-v4-pro`. With a 1M window that compacts at 800k and keeps
+  100k of recent context; the 16384/20000 defaults would summarise about 963k
+  and keep about 2%, which is the opposite of what the bigger window is for.
+  The image entrypoint seeds an agent dir once (`.sbx-seed`), so an existing
+  dir keeps its old settings across an image change; a release that changes the
+  baseline re-seeds a stale dir (the role overlay is reapplied on every run and
+  the session history stays), and a fresh dir seeds from the new image.
 - **Build and load.** `bin/multica-pi-sbx image build` builds the image, tags
   `sbx-pi:<pi>-<n>`, saves it as a tar, runs `sbx template load <tar>`, resolves
   the digest, records `pi --version` and `pi --list-models` once in a throwaway
@@ -448,7 +465,7 @@ orphan before it creates, so a repeated run cannot accumulate sandboxes.
 | Situation | Result |
 | --- | --- |
 | `sbx` missing, daemon stopped | exit 1, name the install/start command, no fallback |
-| `sbx login` missing or expired | exit 1, name `sbx login` |
+| `sbx login` missing or expired | renew once from the keychain token; absent item or refused login: exit 1 naming both recoveries |
 | image pin or template missing | exit 1, name `multica-pi-sbx image build\|load\|pin` |
 | workdir outside `$HOME` or under `~/projects` | exit 1 before create |
 | ticket unresolved | exit 1, name the marker, the branch and the fix |
@@ -487,13 +504,16 @@ the profile exists.
 
 ### Cutover and rollback
 
-`sbx login` is the one human host step. Everything else is scriptable:
+`sbx login` is the one interactive host step. Everything else is scriptable,
+and the launcher renews an expired session from the keychain token:
 
 1. **Bootstrap the host** — `multica-pi-sbx bootstrap` installs `sbx`
    non-interactively (the one privileged step; it prints the platform command
    instead when its installer or the privilege is unavailable), then
-   `sbx login` is the one human step. Re-running it installs the global egress
-   rule, creates the credential layout (`~/.config/sbx/global.yaml`,
+   `sbx login` is the one interactive step; keep a read-scoped Docker access
+   token as the keychain item so a run renews it. Re-running it installs the
+   global egress rule, creates the credential layout
+   (`~/.config/sbx/global.yaml`,
    `~/.config/sbx/credentials/<owner>/<repo>.yaml`, the `kube/`, `aws/` and
    `gcloud/` directories) with the files mode 0600 and the directories 0700,
    and writes the built-in `github` proxy source (`command: gh auth token`)
@@ -504,24 +524,30 @@ the profile exists.
 2. **Build, load and pin the image** — record the digest and the probe manifest.
 3. **Register the profile** — confirm `--version`, `--probe`, `--list-models`
    and one probe launch answer from the image.
-4. **Bind the five agents** to the Pi runtime; remove the DSH profile.
+4. **Bind the five agents** to the Pi runtime; keep the DSH profile as the
+   rollback seat.
 5. **Prove one real ticket end to end** — the preflight starts the services,
    Pi runs in the sandbox, the in-image CLI reaches the daemon, a published
    role is reachable inside the sandbox, a follow-up resumes the session, and a
    file written through the workdir is owned by the host user.
-6. **Remove the DSH host install** (`~/.dsh`, the wrapper and the runtime
-   directory), leaving one online runtime.
-7. **Merge `spec/mir-332` into `main`** as one squash of the slice.
+6. **Keep the DSH host install** — the DSH profile and `~/bin/dsh` stay until
+   one real delivery ticket runs green on Pi; the Dsh retirement owns their
+   removal, and the retired `sbx-run` is not a rollback path.
+7. **Merge MIR-332 into `main`** as one squash of the slice.
 
-Rollback material is kept outside every checkout at
-`$XDG_CONFIG_HOME/sbx/rollback/` until the first green `main`: the previous
-profile, an archive of the DSH profile and host install, and the previous image
-digest. Before DSH removal, rollback is re-binding the agents to DSH. After
-removal, rollback is restoring the archive, creating the profile and
-re-binding. The `msbx` configuration and state (`~/.config/msbx`,
+The current cutover is the MIR-357 one, recorded in [the
+amendment](#amendment--keychain-sign-in-image-configuration-and-the-cutover):
+it runs after the release merge, from a run still on Dsh, and every host step
+precedes `just sync`.
+
+The rollback boundary is the host, not an archive. The DSH profile and
+`~/bin/dsh` stay installed until one real delivery ticket runs green on Pi.
+Rollback is one `multica agent update <id> --runtime-id <dsh>` per seat plus
+re-pinning `1.6.0-11` from the rollback record at
+`$XDG_CONFIG_HOME/sbx/rollback/`; after that readback passes, the release is the
+rollback. The `msbx` configuration and state (`~/.config/msbx`,
 `~/.local/state/msbx`) are archived there and removed only after the first
-green ticket. After the first green `main`, the release is the rollback and the
-archive is removed.
+green ticket.
 
 ## Testing Decisions
 
@@ -561,8 +587,9 @@ and a fake `multica` are on `PATH`; fixtures are tiny repositories with a
 - `sbx template load` loads the locally built image; a run that names the pinned
   digest uses it; re-loading a different image under the same tag does not
   change the pinned run, and a moved tag is refused.
-- `sbx login` is the only human host step; every other host step in cutover is
-  scriptable, and `bootstrap --check` reports without changing the host.
+- `sbx login` is the only interactive host step; the launcher renews it from
+  the keychain token, every other host step in cutover is scriptable, and
+  `bootstrap --check` reports without changing the host.
 - `--probe` and `--list-models` answer with no project and no sandbox, and exit
   0; a missing pin exits 1 with the build instruction.
 - `multica-pi-sbx gc --dry-run` finds a sandbox whose run record is stale and a
@@ -588,22 +615,22 @@ and a fake `multica` are on `PATH`; fixtures are tiny repositories with a
 
 | Stage | Ticket | Blocked by | Delivers |
 | --- | --- | --- | --- |
-| 1 | [MIR-333](https://multica.ai/miran248/issues/MIR-333) | — | This spec, ADR 0003, the vocabulary retirement and the proposed breakdown; closes on merge into `spec/mir-332`. |
+| 1 | [MIR-333](https://multica.ai/miran248/issues/MIR-333) | — | This spec, ADR 0003, the vocabulary retirement and the proposed breakdown; closes on merge into MIR-332. |
 | 2 | [MIR-334](https://multica.ai/miran248/issues/MIR-334) | — | `bin/multica-pi-sbx` with the overlay merge, mount set, naming, preflight, probe, failure modes and orphan sweep; the Cargo workspace, box, resolver, ports, tunnels, leases, store and msbx docs are deleted. |
 | 3 | [MIR-335](https://multica.ai/miran248/issues/MIR-335) | — | The one pinned image: Pi, the in-image CLI, the tools and toolchains; build, `sbx template load`, digest pin and the probe manifest. |
-| 4 | [MIR-336](https://multica.ai/miran248/issues/MIR-336) | — | Host bootstrap and the credential group layout: `sbx login` as the one human step, the `**` egress rule, the global/per-repository files and directories, and the proxy/dir/env delivery. |
-| 5 | [MIR-337](https://multica.ai/miran248/issues/MIR-337) | — | The release: cut over to the Pi profile, prove one real ticket, remove DSH, merge `spec/mir-332` into `main`, and keep the rollback pair. |
+| 4 | [MIR-336](https://multica.ai/miran248/issues/MIR-336) | — | Host bootstrap and the credential group layout: `sbx login` as the one interactive step, the `**` egress rule, the global/per-repository files and directories, and the proxy/dir/env delivery. |
+| 5 | [MIR-337](https://multica.ai/miran248/issues/MIR-337) | — | The release: cut over to the Pi profile, prove one real ticket, keep the DSH rollback pair, and merge MIR-332 into `main`. |
 
-This is the MIR-332 set, delivered; the MIR-340 amendment's set is at the end
-of this document. The merge approved this spec and the set. Every child was
-published `backlog` before the pull request left `spec_progress`; the release
-child is last and final-stage. The stage barrier is the platform's; there is no
-cross-slice blocker in this slice.
+This is the MIR-332 set, delivered; the MIR-340 and MIR-357 amendments' sets are
+at the end of this document. The merge approved this spec and the set. Every
+child was published `backlog` before the pull request left `spec_progress`; the
+release child is last and final-stage. The stage barrier is the platform's;
+there is no cross-slice blocker in this slice.
 
 ## Further Notes
 
 The repository's `main` is the last `msbx` release (MIR-263). The MIR-270
-container work lives only on its never-released `spec/mir-270` integration
+container work lives only on its never-released MIR-270 integration
 branch; ADR 0002 and spec 0002 are kept there as history. This spec supersedes
 them wholesale and re-records the decisions that survive with *run* replacing
 *scope*, so the new integration branch does not carry the abandoned container
@@ -624,8 +651,11 @@ Risks to record and watch:
   is a deliberate v1 choice, not an accident.
 - The sandbox's private Docker daemon costs boot time and disk per run; a
   stateful database outside is the only state that survives.
-- `sbx login` can expire. The failure is loud and one command from fixed; there
-  is no cached fallback.
+- `sbx login` can expire. The launcher renews the session once from the Docker
+  access token kept as a keychain generic password (service `multica-pi-sbx`,
+  account = the Docker login), so a run does not stop for a host prompt.
+  Without the item the failure is loud and names both recoveries, and there is
+  no other fallback.
 
 After the release merge, the Planner's acceptance reads back the cutover on
 the released head; the cancelled sweep runs in the run that cancels the epic.
@@ -634,9 +664,9 @@ recorded as superseded and cited.
 
 ## Amendment — the launcher is `multica-pi-sbx`
 
-integration: MIR-340; integration branch `spec/mir-340`. Approved when this
-amendment's pull request merges into `spec/mir-340`. Epic:
-[MIR-340](https://multica.ai/miran248/issues/MIR-340).
+integration: MIR-340; integration branch MIR-340. Approved and released to
+`main` as `f1cb3d6` ([MIR-343](https://multica.ai/miran248/issues/MIR-343)).
+Epic: [MIR-340](https://multica.ai/miran248/issues/MIR-340).
 
 This amendment changes one command name and the one host step that points at
 it. It is a real change after the freeze the MIR-332 slice landed (ADR 0019), so
@@ -714,11 +744,128 @@ online with the five bindings.
 
 | Stage | Ticket | Blocked by | Delivers |
 | --- | --- | --- | --- |
-| 1 | [MIR-341](https://multica.ai/miran248/issues/MIR-341) | — | This amendment: the ADR and spec naming, `README.md`, `AGENTS.md`, `GLOSSARY.md`, `docs/` and `image/`; closes on merge into `spec/mir-340`. |
+| 1 | [MIR-341](https://multica.ai/miran248/issues/MIR-341) | — | This amendment: the ADR and spec naming, `README.md`, `AGENTS.md`, `GLOSSARY.md`, `docs/` and `image/`; closes on merge into MIR-340. |
 | 2 | [MIR-342](https://multica.ai/miran248/issues/MIR-342) | — | `bin/multica-pi-sbx` with its usage, prints and switch, the shell suites and CI at the new path; no behaviour change. |
-| 3 | [MIR-343](https://multica.ai/miran248/issues/MIR-343) | — | The release: the host reinstall at `~/bin/multica-pi-sbx`, the one `--command-name` call, the end-to-end proof and the squash of `spec/mir-340` into `main`. |
+| 3 | [MIR-343](https://multica.ai/miran248/issues/MIR-343) | — | The release: the host reinstall at `~/bin/multica-pi-sbx`, the one `--command-name` call, the end-to-end proof and the squash of MIR-340 into `main`. |
 
 The merge of this amendment's pull request approves this set. Every child is
 published `backlog` before that pull request leaves `spec_progress`; the release
 child is last and final-stage. The stage barrier is the platform's; there is no
 cross-slice blocker in this slice.
+
+## Amendment — keychain sign-in, image configuration and the cutover
+
+integration: MIR-357; integration branch MIR-357. Approved when this
+amendment's pull request merges into MIR-357. Epic:
+[MIR-357](https://multica.ai/miran248/issues/MIR-357).
+
+This amendment changes the launcher's sign-in, the image's package set and
+baseline settings, and the cutover and rollback boundary. It keeps the approved
+direction: the per-run sandbox, the closed mount set, the overlay order, the
+preflight, the probes, the image pin, the credential delivery, the egress rule
+and the orphan sweep are unchanged, and no argument changes meaning. It is a
+real change after the freeze the MIR-332 slice landed, so a new epic owns it;
+the MIR-332 acceptance that the cutover removes the DSH host install is
+superseded and cited here.
+
+### The sign-in contract
+
+A run does not stop for a host prompt. Before it creates the sandbox the
+launcher checks the `sbx` session; when the session is absent or expired it
+renews it once from a macOS Keychain generic-password item.
+
+- The item is service `multica-pi-sbx`, account = the Docker login. The
+  explicit read is
+  `security find-generic-password -s <service> -a <account> -w`.
+- The sign-in is `sbx login --username <account> --password-stdin`. The token
+  travels on stdin only — never argv, the environment, a file, the launcher's
+  output or a log line.
+- `MULTICA_PI_SBX_KEYCHAIN_SERVICE` and `MULTICA_PI_SBX_KEYCHAIN_ACCOUNT`
+  override the service and the account. Without the account override the
+  launcher uses the item's own account attribute, which is the Docker username.
+- The token is a Docker Hub access token with read scope. It is a host
+  credential: it lives only in the login keychain and is revoked with the
+  account.
+
+The sign-in lives in the launcher because the launcher is the host process the
+daemon starts. The agent's tool sandbox cannot write the login keychain — a
+login attempted there fails with `UNIX[Operation not permitted]` — while the
+read works from anywhere. The launcher therefore reads the item and drives
+`sbx login` on the host; a task command cannot.
+
+A missing item, a wrong account or a refused login is a loud failure: the run
+exits 1 before the sandbox is created and names both recoveries — sign in on the
+host with `sbx login`, or add the item, for example
+`security add-generic-password -s multica-pi-sbx -a <account> -w`. There is no
+cached fallback and no retry loop; the renewal is attempted once per launch.
+`sbx login` stays the one interactive host step; adding the item is the
+scriptable second half.
+
+### The image configuration
+
+The image carries `pi-web-access` in its pinned package set beside
+`pi-subagents`. Both are installed at build time from a pinned URL and sha256,
+recorded in the image manifest, and loaded by the baseline settings by path;
+nothing installs a package at run time. The build asserts the installed
+versions and the image's package label names both.
+
+The baseline settings tune compaction for the 1M-window models. For
+`deepseek/deepseek-flash` and `deepseek/deepseek-v4-pro`, `reserveTokens` is
+200000 and `keepRecentTokens` is 100000, so a 1M-window run compacts at 800k
+and keeps 100k of recent context. The 16384/20000 defaults were tuned for a
+smaller window: on a 1M model they would summarise about 963k tokens and keep
+about 2%, which makes the summary late, large and almost the whole run — the
+opposite of what the bigger window is for. Reserving 200k leaves room for the
+next turn and compaction's own output; keeping 100k preserves 10% as working
+context.
+
+The baseline seeds an agent dir once: the image entrypoint copies it into
+`$SBX_AGENT_DIR` only when `.sbx-seed` is absent. An agent dir that already
+exists therefore keeps its old settings across an image change; a release that
+changes the baseline re-seeds a stale dir (the role overlay is reapplied on
+every run and the session history stays), and a fresh dir seeds from the new
+image. A run never edits the image's baseline.
+
+### The cutover runbook
+
+The cutover runs after the release merge, from a run still on Dsh. `just sync`
+flips the five seats to the Pi runtime, so every host step precedes it.
+
+1. Rebuild the image from `main` and pin it as `1.6.0-13`; keep `1.6.0-11`
+   recorded as the rollback pin.
+2. Confirm the installed `~/bin/multica-pi-sbx` matches the release commit; the
+   host must run the reviewed launcher, not the branch install left ahead of
+   `main`.
+3. `just sync`.
+4. Verify all five agents report the Pi runtime with `deepseek/deepseek-flash`
+   and thinking `high`.
+5. Start one run through the launcher and confirm it reaches `completed`.
+6. Re-enable the Daily catalog sync autopilot.
+
+The order is the contract: a host step after `just sync` would have to run from
+a seat that is already on Pi, and the run that flips the seats must not be cut
+in half.
+
+### The rollback boundary
+
+The DSH profile and `~/bin/dsh` stay installed until one real delivery ticket
+runs green on Pi. The cutover does not remove them; the MIR-332 step that
+removed the DSH host install is superseded and cited here. Rollback is one
+`multica agent update <id> --runtime-id <dsh>` per seat plus re-pinning
+`1.6.0-11` from the rollback record at `$XDG_CONFIG_HOME/sbx/rollback/`. The
+retired `sbx-run` is not a rollback path. After the first green delivery
+ticket, the release is the rollback and the Dsh retirement removes the pair.
+
+### Proposed breakdown (MIR-357)
+
+| Stage | Ticket | Blocked by | Delivers |
+| --- | --- | --- | --- |
+| 2 | [MIR-359](https://multica.ai/miran248/issues/MIR-359) | — | `pi-web-access` in the pinned package set and the 1M compaction overrides for `deepseek/deepseek-flash` and `deepseek/deepseek-v4-pro`; `image check` and `tests/image.sh`. |
+| 2 | [MIR-360](https://multica.ai/miran248/issues/MIR-360) | — | The launcher's keychain renewal: read the Docker token, sign in with `--password-stdin` once, name both recoveries on failure; `shellcheck` and `tests/run.sh`. |
+| 3 | [MIR-361](https://multica.ai/miran248/issues/MIR-361) | — | The release: the integration branch into `main`, the host cutover and the Planner's readback. |
+
+The merge of this amendment's pull request approves this set. Every child is
+published `backlog` before that pull request leaves `spec_progress`; the release
+child is last and final-stage. The two stage-2 children are independent — image
+versus launcher — and the release waits for both. The stage barrier is the
+platform's; there is no cross-slice blocker in this slice.

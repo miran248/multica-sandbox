@@ -16,12 +16,14 @@
   installs `sbx` when it is missing, verifies `sbx login` (the one interactive
   host step), adds the one global `**` TCP egress rule, and creates the global
   and per-repository credential layout with the `kube/`, `aws/` and `gcloud/`
-  directories and the built-in `github` proxy source. `--check` reports the
-  same host state without changing it.
+  directories and the built-in `github` proxy source. The launcher renews an
+  expired or absent session from the keychain token when the item exists, so a
+  run does not stop for a login. `--check` reports the same host state without
+  changing it.
 - Tests: [tests/run.sh](../tests/run.sh) — the launcher's external behaviour
   against a fake `sbx`, `multica` and `docker`; [tests/image.sh](../tests/image.sh)
   — the manifest and Dockerfile checks; no Docker and no microVM.
 - Previous records: [adr/0001](adr/0001-per-epic-sandbox.md) and
   [specs/0001](specs/0001-per-epic-sandbox.md) are superseded by 0003. ADR 0002
-  and spec 0002 live on the never-released `spec/mir-270` integration branch and
+  and spec 0002 live on the never-released MIR-270 integration branch and
   are superseded wholesale; they are not on `main`.

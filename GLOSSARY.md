@@ -39,8 +39,8 @@ per-run **sandbox**, and the `msbx` service box is retired.
   the checkout basename.
 - **Ticket** — the issue key a run belongs to (`mir-42`), resolved from the
   daemon's task-context marker, the worktree branch or `SBX_TICKET`.
-- **Epic** — the parent issue that owns a slice. Its integration branch is
-  `spec/<epic-key>`; its release is the final child.
+- **Epic** — the parent issue that owns a slice. Its integration branch is the
+  epic's key (`MIR-332`); its release is the final child.
 - **Service** — a process the project runs inside the sandbox's Docker daemon,
   reached by its Compose name and container port.
 - **Stateful database** — a database whose data must survive a run. It stays
