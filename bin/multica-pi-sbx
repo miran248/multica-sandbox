@@ -1126,8 +1126,11 @@ write_global_skeleton() {
 #
 # Read-only directories: the per-repository kube/, aws/ and gcloud/.
 #
-# Environment (the explicit exceptions): a value here reaches a sandbox only
-# when the run overlay names it.
+# Model provider keys are custom secrets, not env values. Register the source
+# on the host so the sandbox sees only a placeholder and the proxy injects it:
+#
+#   printf '%s' "$DEEPSEEK_API_KEY" | sbx secret set-custom \
+#     --host api.deepseek.com --env DEEPSEEK_API_KEY --value-stdin
 schemaVersion: "1"
 agent: shell
 EOF
@@ -1157,8 +1160,7 @@ write_repo_skeleton() {
 # read-only at their host paths; KUBECONFIG, AWS_CONFIG_FILE,
 # AWS_SHARED_CREDENTIALS_FILE and CLOUDSDK_CONFIG point at them.
 #
-# Environment (the explicit exceptions): a value here reaches a sandbox only
-# when the run overlay names it. The model provider key is one.
+# Model provider keys are custom secrets, not env values; see global.yaml.
 schemaVersion: "1"
 agent: shell
 secrets:
