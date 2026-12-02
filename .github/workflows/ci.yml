@@ -14,7 +14,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: shellcheck
-        run: shellcheck bin/multica-pi-sbx tests/run.sh tests/image.sh tests/fake-sbx tests/fake-multica tests/fake-docker image/entrypoint.sh
+        run: shellcheck bin/multica-pi-sbx tests/run.sh tests/image.sh tests/fake-sbx tests/fake-multica tests/fake-docker image/entrypoint.sh image/agent/baseline/agent/extensions/project-memory/inject.sh
       - name: tests/run.sh
         run: tests/run.sh
       - name: tests/image.sh

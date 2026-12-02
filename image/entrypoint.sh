@@ -2,17 +2,20 @@
 # sbx-entrypoint — the harness image's entrypoint and its `pi` command.
 #
 # The run overlay mounts the agent dir at its host path and passes it as
-# SBX_AGENT_DIR. This script seeds that dir once from the image's baseline,
-# applies the seat's role overlay, points Pi's home (~/.pi) at it, starts the
-# daemon loopback forwarder, and execs the real Pi binary.
+# SBX_AGENT_DIR. This script seeds that dir from the image's baseline whenever
+# the image digest changes, applies the seat's role overlay, points Pi's home
+# (~/.pi) at it, starts the daemon loopback forwarder, and execs the real Pi
+# binary.
 #
 # `sbx env exec -- pi` runs this script, so the forwarder and the seeded home
 # exist for both an exec'd `pi` and an interactive `sbx run`.
 set -eu
 
-PI_BIN=/opt/sbx/pi/pi
-BASELINE=/opt/sbx/agent/baseline
-ROLES=/opt/sbx/agent/roles
+# The three image paths; the tests point them at a fixture tree. A run overlay
+# never sets them: only MULTICA_* host variables cross into the sandbox.
+PI_BIN=${SBX_PI_BIN:-/opt/sbx/pi/pi}
+BASELINE=${SBX_BASELINE_DIR:-/opt/sbx/agent/baseline}
+ROLES=${SBX_ROLES_DIR:-/opt/sbx/agent/roles}
 
 if [ ! -x "$PI_BIN" ]; then
     echo "sbx-entrypoint: $PI_BIN is missing; rebuild the image" >&2
@@ -20,12 +23,22 @@ if [ ! -x "$PI_BIN" ]; then
 fi
 
 if [ -n "${SBX_AGENT_DIR:-}" ]; then
-    if [ ! -f "$SBX_AGENT_DIR/.sbx-seed" ]; then
+    # The seed gate is the image digest, not the marker's presence: a marker
+    # alone would pin every agent dir to the image that created it, so a fixed
+    # extension or settings file would never reach the seats that have been
+    # running longest. Re-seeding overwrites the baseline files and leaves
+    # everything else in the dir — sessions, credentials, project state — alone.
+    digest=${SBX_IMAGE_DIGEST:-unknown}
+    seeded=
+    if [ -f "$SBX_AGENT_DIR/.sbx-seed" ]; then
+        seeded=$(cat "$SBX_AGENT_DIR/.sbx-seed" 2>/dev/null) || seeded=
+    fi
+    if [ "$seeded" != "$digest" ]; then
         mkdir -p "$SBX_AGENT_DIR"
         if [ -d "$BASELINE" ]; then
             cp -a "$BASELINE/." "$SBX_AGENT_DIR/"
         fi
-        printf '%s\n' "${SBX_IMAGE_DIGEST:-unknown}" > "$SBX_AGENT_DIR/.sbx-seed"
+        printf '%s\n' "$digest" > "$SBX_AGENT_DIR/.sbx-seed"
     fi
     role=$(printf '%s' "${MULTICA_AGENT_NAME:-}" \
         | LC_ALL=C tr '[:upper:]' '[:lower:]' \
