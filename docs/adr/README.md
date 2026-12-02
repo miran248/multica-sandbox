@@ -2,3 +2,24 @@
 
 One decision per file, dated, immutable once accepted. Supersede rather than
 edit.
+
+- [0004 — Project memory: one curated store per repository, injected at run
+  start](0004-project-memory.md)
+  ([MIR-368](https://multica.ai/miran248/issues/MIR-368)) — accepted; released
+  to `main` by [MIR-376](https://multica.ai/miran248/issues/MIR-376). Supersedes
+  two clauses of ADR 0003 without editing it; the contract is
+  [spec 0004](../specs/0004-project-memory.md).
+- [0003 — One Docker Sandbox per run, Pi inside, and the `msbx` box
+  retired](0003-docker-sandboxes-harness.md)
+  ([MIR-332](https://multica.ai/miran248/issues/MIR-332)) — accepted; released
+  to `main` as `95c9fc9` and amended by
+  [MIR-340](https://multica.ai/miran248/issues/MIR-340) and
+  [MIR-357](https://multica.ai/miran248/issues/MIR-357). Supersedes ADR 0001
+  and ADR 0002; the contract is
+  [spec 0003](../specs/0003-docker-sandboxes-harness.md).
+- [0001 — One sandbox namespace per epic on Docker
+  Compose](0001-per-epic-sandbox.md)
+  ([MIR-178](https://multica.ai/miran248/issues/MIR-178)) — accepted; superseded
+  by 0003.
+- 0002 — recorded on the never-released MIR-270 integration branch and
+  superseded wholesale by 0003; it is not on `main`.

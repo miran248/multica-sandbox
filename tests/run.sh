@@ -63,6 +63,7 @@ new_case() {
     export SBX_POLICY_LOG
     unset XDG_STATE_HOME XDG_CONFIG_HOME SBX_PROJECT SBX_TICKET MULTICA_TASK_ID
     unset MULTICA_TASK_CONFIG_ROOT MULTICA_AGENT_NAME MULTICA_PI_SBX_KEEP
+    unset MULTICA_TICKET
     unset SBX_LS_ERROR SBX_CREATE_FAIL SBX_PREFLIGHT_STATUS SBX_EXEC_STATUS
     unset SBX_EXEC_SLEEP SBX_RM_FAIL FAKE_IDENTIFIER
     unset SBX_IMAGE_DIR SBX_TEMPLATE_TAG SBX_TEMPLATE_DIGEST
@@ -288,6 +289,14 @@ assert_file_contains() {
     fi
 }
 
+assert_file_not_contains() {
+    if grep -Fq -e "$2" "$1" 2>/dev/null; then
+        not_ok "$1 has [$2]"
+    else
+        ok "$1 lacks [$2]"
+    fi
+}
+
 assert_sbx_contains() {
     if grep -Fq -e "$1" "$CASE/sbx.log"; then
         ok "sbx: $1"
@@ -405,6 +414,7 @@ case_run() {
     assert_file_contains "$CASE/overlay.yaml" 'pullPolicy: never'
     assert_file_contains "$CASE/overlay.yaml" "MULTICA_TASK_ID"
     assert_file_contains "$CASE/overlay.yaml" 'MULTICA_CLI_PATH: "/usr/local/bin/multica"'
+    assert_file_contains "$CASE/overlay.yaml" 'MULTICA_TICKET: "mir-334"'
     assert_file_contains "$CASE/overlay.yaml" "SBX_AGENT_DIR"
     assert_file_contains "$CASE/overlay.yaml" "SBX_IMAGE_DIGEST"
     assert_file_contains "$CASE/overlay.yaml" "secrets:"
@@ -461,6 +471,8 @@ case_ticket_sources() {
     MULTICA_TASK_ID=22222222 run_in "$HOME/work/repo"
     assert_status 0
     assert_sbx_contains "sbx-multica-sandbox-mir-777-22222222"
+    # The run exports the ticket it resolved, in the name's lowercase form.
+    assert_file_contains "$CASE/overlay.yaml" 'MULTICA_TICKET: "mir-777"'
 
     new_case ticket_env
     make_repo "$HOME/work/repo"
@@ -470,6 +482,7 @@ case_ticket_sources() {
     SBX_TICKET=mir-888 MULTICA_TASK_ID=33333333 run_in "$HOME/work/repo"
     assert_status 0
     assert_sbx_contains "sbx-multica-sandbox-mir-888-33333333"
+    assert_file_contains "$CASE/overlay.yaml" 'MULTICA_TICKET: "mir-888"'
 
     new_case ticket_missing
     make_repo "$HOME/work/repo"
@@ -480,6 +493,44 @@ case_ticket_sources() {
     assert_err_contains "cannot resolve the ticket"
     assert_err_contains "SBX_TICKET"
     assert_sbx_not_contains "env create"
+
+    # A chat run resolves to a session key, not a ticket: the overlay exports
+    # no ticket, so nothing downstream can stamp a memory revision on a chat.
+    new_case ticket_chat
+    make_repo "$HOME/work/repo"
+    rm -f "$HOME/work/repo/.multica/daemon_task_context.json"
+    mkdir -p "$CASE/sessions"
+    : > "$CASE/sessions/chat.json"
+    write_pin
+    write_layers
+    MULTICA_TASK_ID=55555555 \
+        run_in "$HOME/work/repo" --session "$CASE/sessions/chat.json"
+    assert_status 0
+    assert_sbx_contains "sbx-multica-sandbox-chat-"
+    assert_file_not_contains "$CASE/overlay.yaml" 'MULTICA_TICKET'
+
+    # The launcher writes this name; a value inherited from the environment is
+    # the run that started this one, never the ticket this run serves.
+    new_case ticket_inherited
+    make_repo "$HOME/work/repo"
+    rm -f "$HOME/work/repo/.multica/daemon_task_context.json"
+    mkdir -p "$CASE/sessions"
+    : > "$CASE/sessions/chat.json"
+    write_pin
+    write_layers
+    MULTICA_TICKET=mir-999 MULTICA_TASK_ID=66666666 \
+        run_in "$HOME/work/repo" --session "$CASE/sessions/chat.json"
+    assert_status 0
+    assert_file_not_contains "$CASE/overlay.yaml" 'MULTICA_TICKET'
+
+    new_case ticket_inherited_resolved
+    make_repo "$HOME/work/repo"
+    write_pin
+    write_layers
+    MULTICA_TICKET=mir-999 MULTICA_TASK_ID=77777777 run_in "$HOME/work/repo"
+    assert_status 0
+    assert_file_contains "$CASE/overlay.yaml" 'MULTICA_TICKET: "mir-334"'
+    assert_file_not_contains "$CASE/overlay.yaml" 'mir-999'
 }
 
 case_workdir() {
