@@ -72,25 +72,28 @@ case "${1:-} ${2:-}" in
         cat "${FAKE_DOC_LIST:?}"
         ;;
     "issue list")
-        # The delivered tickets, paged the way the server pages: the fixture is
-        # one array, FAKE_PAGE_MAX caps a page below what the audit asks for so
-        # the offset loop is exercised.
+        # The project's tickets, paged and status-filtered the way the server
+        # does: the fixture is one array, FAKE_PAGE_MAX caps a page below what
+        # the audit asks for so the offset loop is exercised.
         limit=100
         offset=0
+        status=
         shift 2
         while [ $# -gt 0 ]; do
             case $1 in
                 --limit) limit=$2; shift 2 ;;
                 --offset) offset=$2; shift 2 ;;
+                --status) status=$2; shift 2 ;;
                 *) shift ;;
             esac
         done
         cap=${FAKE_PAGE_MAX:-100}
         [ "$limit" -le "$cap" ] || limit=$cap
-        jq -c --argjson limit "$limit" --argjson offset "$offset" \
-            '{issues: .[$offset:($offset + $limit)], total: length,
-              limit: $limit, offset: $offset,
-              has_more: (($offset + $limit) < length)}' \
+        jq -c --arg limit "$limit" --argjson offset "$offset" --arg status "$status" '
+            (if $status == "" then . else map(select(.status == $status)) end) as $all
+            | {issues: $all[$offset:($offset + ($limit | tonumber))],
+               total: ($all | length), limit: ($limit | tonumber), offset: $offset,
+               has_more: (($offset + ($limit | tonumber)) < ($all | length))}' \
             "${FAKE_ISSUES:?}" 2>/dev/null || exit 1
         ;;
     "issue timeline")
@@ -979,22 +982,27 @@ done
 # audit: the readback that joins a ticket's revision stamp to the review
 # outcome the platform already records.
 #
-# The fixture project reproduces the recorded baseline exactly — 40 delivered
-# tickets, 13 of them with at least one review send-back, 22 send-backs in all,
-# 0.55 per ticket — so the summary is checked against the number the spec
-# recorded, not against whatever the command happens to print.
+# The fixture mirrors the shape of the records the epic's baseline was measured
+# on: 39 delivered (`done`) tickets, 13 of them with at least one review
+# send-back, 22 send-backs in all, plus one ticket that was started and
+# cancelled before it ever reached review. The recorded baseline — "13 of 40
+# delivered tickets ... 22 send-backs, 0.55 per ticket" — counted that cancelled
+# ticket in its denominator; the audit counts the delivered column, so the same
+# records read 39 and 0.56. The reconciliation is stated in `docs/README.md`,
+# and the checks below pin the three copies of the reading (the help, the docs
+# and this fixture) so they cannot drift apart again.
 # ---------------------------------------------------------------------------
 
 AUDIT=$WORK/audit
 mkdir -p "$AUDIT/timeline" "$AUDIT/usage"
-jq -n '[range(1; 41) as $n
-    | {id: ("issue-" + ($n | tostring)),
-       identifier: ("MIR-" + ($n | tostring)),
-       status: "done",
-       metadata: (if $n <= 20
-                  then {"memory-revision": ((("000000000000" + ($n | tostring)) | .[-12:]) | "5/6/" + .)}
-                  else {} end)}]' > "$AUDIT/issues.json"
-for n in $(seq 1 40); do
+jq -n '([range(1; 40) as $n
+        | {id: ("issue-" + ($n | tostring)),
+           identifier: ("MIR-" + ($n | tostring)),
+           status: "done",
+           metadata: {}}]
+    + [{id: "issue-cancelled", identifier: "MIR-102",
+        status: "cancelled", metadata: {}}])' > "$AUDIT/issues.json"
+for n in $(seq 1 39); do
     # 13 tickets carry at least one send-back: 1..9 carry two, 10..13 carry one.
     back=0
     [ "$n" -le 13 ] && back=1
@@ -1012,6 +1020,15 @@ for n in $(seq 1 40); do
           total_cache_read_tokens: ($n * 1000), task_count: 1,
           terminal_task_count: 1}' > "$AUDIT/usage/issue-$n.json"
 done
+# The one ticket the recorded baseline counted and the audit does not: started,
+# cancelled before review, never delivered, and therefore not a delivered ticket.
+jq -n '[{type: "activity", action: "created", details: {}},
+        {type: "activity", action: "status_changed", details: {from: "backlog", to: "todo"}},
+        {type: "activity", action: "status_changed", details: {from: "todo", to: "in_progress"}},
+        {type: "activity", action: "status_changed", details: {from: "in_progress", to: "cancelled"}}]' \
+    > "$AUDIT/timeline/issue-cancelled.json"
+jq -n '{total_input_tokens: 10, total_output_tokens: 1, total_cache_read_tokens: 100}' \
+    > "$AUDIT/usage/issue-cancelled.json"
 FAKE_ISSUES=$AUDIT/issues.json
 FAKE_TIMELINE_DIR=$AUDIT/timeline
 FAKE_USAGE_DIR=$AUDIT/usage
@@ -1022,13 +1039,17 @@ memory audit proj-baseline
 check "audit exits 0" test "$STATUS" -eq 0
 check "audit names its columns" grep -Fq 'MEMORY REVISION' "$WORK/out"
 check "audit prints one line per delivered ticket" \
-    test "$(grep -c '^MIR-' "$WORK/out")" -eq 40
+    test "$(grep -c '^MIR-' "$WORK/out")" -eq 39
 check "audit scopes the list to the project" grep -Fq 'proj-baseline' "$MULTICA_LOG"
 check "audit reads the project's delivered tickets" grep -Fq -- '--status done' "$MULTICA_LOG"
-check "audit reproduces the recorded baseline" \
-    grep -Fq 'summary: 40 delivered tickets, 13 with at least one send-back, 22 send-backs, 0.55 per ticket, 20 unstamped' "$WORK/out"
-check "a stamped ticket prints the stamp injection wrote" \
-    grep -Fq '5/6/000000000007' "$WORK/out"
+check "audit counts the delivered column, so the cancelled ticket is not a row" \
+    test -z "$(grep -F 'MIR-102' "$WORK/out")"
+check "audit reproduces the documented reading of the recorded records" \
+    grep -Fq 'summary: 39 delivered tickets, 13 with at least one send-back, 22 send-backs, 0.56 per ticket, 39 unstamped' "$WORK/out"
+check "the reading the audit prints is the one the docs state" \
+    grep -Fq '39 delivered tickets, 13 with at least one send-back, 22 send-backs, 0.56 per ticket' "$REPO/docs/README.md"
+check "the reading the audit prints is the one the help states" \
+    grep -Fq '39 delivered tickets, 13 with at least one send-back, 22 send-backs, 0.56 per ticket' "$MEMORY"
 check "a ticket with no stamp is reported, not omitted" \
     test "$(awk '$1 == "MIR-30" { print $2 }' "$WORK/out")" = unstamped
 check "the send-back count comes from the timeline" \
@@ -1042,6 +1063,21 @@ check "the token counts come from usage" \
 check "the audit writes nothing" \
     test -z "$(grep -E 'doc edit|metadata set' "$MULTICA_LOG")"
 
+# The stamp column: the revision injection wrote is printed verbatim, and the
+# summary's unstamped count follows the records rather than a constant.
+STAMPED=$WORK/audit-stamped
+cp -R "$AUDIT" "$STAMPED"
+jq 'map(if .identifier == "MIR-7" or .identifier == "MIR-39"
+        then .metadata = {"memory-revision": "5/6/000000000007"} else . end)' \
+    "$AUDIT/issues.json" > "$STAMPED/issues.json"
+FAKE_ISSUES=$STAMPED/issues.json
+memory audit proj-baseline
+check "a stamped ticket prints the stamp injection wrote" \
+    test "$(awk '$1 == "MIR-7" { print $2 }' "$WORK/out")" = 5/6/000000000007
+check "the unstamped count follows the stamps" \
+    grep -Fq '37 unstamped' "$WORK/out"
+FAKE_ISSUES=$AUDIT/issues.json
+
 # More delivered tickets than one page: the audit advances the offset rather
 # than reporting the first page as the whole project.
 : > "$MULTICA_LOG"
@@ -1050,7 +1086,7 @@ export FAKE_PAGE_MAX
 memory audit proj-baseline
 unset FAKE_PAGE_MAX
 check "a paged project still prints every ticket" \
-    test "$(grep -c '^MIR-' "$WORK/out")" -eq 40
+    test "$(grep -c '^MIR-' "$WORK/out")" -eq 39
 check "the audit pages with an offset" grep -Fq -- '--offset 25' "$MULTICA_LOG"
 check "the audit stops at the last page" \
     test -z "$(grep -F 'issue list' "$MULTICA_LOG" | grep -F -- '--offset 50')"
@@ -1099,13 +1135,34 @@ check "the rule's summary counts two send-backs over five tickets" \
     grep -Fq 'summary: 5 delivered tickets, 2 with at least one send-back, 2 send-backs, 0.40 per ticket, 5 unstamped' "$WORK/out"
 
 # A ticket whose outcome cannot be read is `?` in its column, and the readback
-# carries on: one unreadable record does not hide the others.
+# carries on: one unreadable record does not hide the others. The row is not
+# silently folded into the arithmetic — the summary names it, so a broken join
+# cannot read as a healthy zero.
 rm -f "$RULE/timeline/rule-904.json"
 memory audit proj-rule
 check "an unreadable timeline does not stop the readback" test "$STATUS" -eq 0
 check "the unreadable column is a question mark" \
     test "$(awk '$1 == "MIR-904" { print $3 }' "$WORK/out")" = '?'
 check "the other rows still print" test "$(grep -c '^MIR-' "$WORK/out")" -eq 5
+check "the summary names the unreadable timeline" \
+    grep -Fq '1 timelines unreadable' "$WORK/out"
+check "an unreadable row is not counted as a healthy send-back zero" \
+    grep -Fq 'summary: 5 delivered tickets, 2 with at least one send-back, 2 send-backs, 0.40 per ticket, 5 unstamped, 1 timelines unreadable' "$WORK/out"
+
+rm -f "$RULE/usage/rule-900.json"
+memory audit proj-rule
+check "an unreadable usage record is a question mark in its column" \
+    test "$(awk '$1 == "MIR-900" { print $4 }' "$WORK/out")" = '?'
+check "the summary names the unreadable usage" \
+    grep -Fq '1 usage records unreadable' "$WORK/out"
+
+# Nothing readable at all: the summary says so instead of reporting a healthy
+# zero over a join that never happened.
+rm -f "$RULE"/timeline/*.json "$RULE"/usage/*.json
+memory audit proj-rule
+check "a wholly unreadable project still exits 0" test "$STATUS" -eq 0
+check "every unreadable row is named in the summary" \
+    grep -Fq 'summary: 5 delivered tickets, 0 with at least one send-back, 0 send-backs, 0.00 per ticket, 5 unstamped, 5 timelines unreadable, 5 usage records unreadable' "$WORK/out"
 
 jq -n '[]' > "$WORK/audit-empty.json"
 FAKE_ISSUES=$WORK/audit-empty.json

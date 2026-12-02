@@ -73,11 +73,27 @@
   from its usage. A send-back is a status change out of a review status and
   back into the matching progress status — `in_review` to `in_progress`,
   `spec_review` to `spec_progress` — so a workflow's own pair counts without
-  the command naming any workflow's statuses. The last line is the summary, in
-  the shape of the recorded baseline: `summary: 40 delivered tickets, 13 with
-  at least one send-back, 22 send-backs, 0.55 per ticket, 20 unstamped`. It
-  writes nothing, works from records that predate the stamp, and prints `?` in
-  a column whose read failed rather than stopping the readback.
+  the command naming any workflow's statuses. The last line is the summary, and
+  the rate in it is send-backs over delivered tickets:
+
+      summary: 39 delivered tickets, 13 with at least one send-back, 22 send-backs, 0.56 per ticket, 39 unstamped
+
+  That line is the audit's reading against the records the epic's baseline was
+  measured on, and it reconciles with the baseline rather than contradicting
+  it. The recorded "13 of 40 delivered tickets ... 22 send-backs, 0.55 per
+  ticket" counted 40 tickets where the delivered column holds 39: the 40 is the
+  project's closed set, and one of its tickets was started and cancelled before
+  it ever reached review. The audit counts the delivered (`done`) column, so the
+  same records hold the same 13 tickets and the same 22 send-backs over 39
+  tickets instead of 40. The numerator the analysis turns on is identical, and
+  only the denominator moves, by exactly the ticket that was never delivered. A
+  project whose delivered and closed sets coincide reads the same under either
+  count.
+
+  The audit writes nothing, works from records that predate the stamp, and
+  prints `?` in a column whose read failed rather than stopping the readback;
+  the summary then names how many rows were unreadable, so a join that never
+  happened cannot read as a healthy zero.
 - Injection: `image/agent/baseline/agent/extensions/project-memory/` — one
   `before_agent_start` section named `project-memory`, added to Pi's structured
   prompt sections rather than forced, so an unchanged memory is not a cache

@@ -128,12 +128,13 @@ THE AUDIT
   which is the transition the recorded baseline counted. The tokens are the
   aggregate `issue usage` reports. The last line is the summary:
 
-    summary: 40 delivered tickets, 13 with at least one send-back, 22 send-backs, 0.55 per ticket, 27 unstamped
+    summary: 39 delivered tickets, 13 with at least one send-back, 22 send-backs, 0.56 per ticket, 39 unstamped
 
-  The audit writes nothing: it reads `issue list`, `issue timeline` and
-  `issue usage` and no more, so running it again over the same project is the
-  same evidence. A timeline or usage read that fails prints `?` in its column
-  and does not stop the readback.
+  The rate is send-backs over delivered tickets. The audit writes nothing: it
+  reads `issue list`, `issue timeline` and `issue usage` and no more, so running
+  it again over the same project is the same evidence. A timeline or usage read
+  that fails prints `?` in its column and the summary names how many rows were
+  unreadable, so a broken join cannot read as a healthy zero.
 
 EXIT STATUS
   0 accepted, or the audit printed its readback; 1 an append was refused, the
@@ -542,6 +543,8 @@ cmd_audit() {
     sum_sendbacks=0
     with_sendback=0
     unstamped=0
+    timeline_unreadable=0
+    usage_unreadable=0
 
     printf '%-10s %-26s %-11s %s\n' TICKET 'MEMORY REVISION' 'SEND-BACKS' TOKENS
     while IFS= read -r row; do
@@ -557,19 +560,31 @@ cmd_audit() {
         tokens=$(token_counts "$id")
         total=$((total + 1))
         case $sendbacks in
-            ''|*[!0-9]*) : ;;
+            ''|*[!0-9]*)
+                # Named in the summary: an unreadable timeline is missing
+                # evidence, never a ticket that happened to need no send-back.
+                timeline_unreadable=$((timeline_unreadable + 1))
+                ;;
             *)
                 sum_sendbacks=$((sum_sendbacks + sendbacks))
                 [ "$sendbacks" -eq 0 ] || with_sendback=$((with_sendback + 1))
                 ;;
         esac
+        [ "$tokens" != '?' ] || usage_unreadable=$((usage_unreadable + 1))
         printf '%-10s %-26s %-11s %s\n' "$ident" "$revision" "$sendbacks" "$tokens"
     done < "$TMP/issues.jsonl"
 
     rate=$(awk -v s="$sum_sendbacks" -v t="$total" \
         'BEGIN { printf "%.2f", (t > 0 ? s / t : 0) }')
-    printf 'summary: %s delivered tickets, %s with at least one send-back, %s send-backs, %s per ticket, %s unstamped\n' \
-        "$total" "$with_sendback" "$sum_sendbacks" "$rate" "$unstamped"
+    summary=$(printf 'summary: %s delivered tickets, %s with at least one send-back, %s send-backs, %s per ticket, %s unstamped' \
+        "$total" "$with_sendback" "$sum_sendbacks" "$rate" "$unstamped")
+    if [ "$timeline_unreadable" -gt 0 ]; then
+        summary="$summary, $timeline_unreadable timelines unreadable"
+    fi
+    if [ "$usage_unreadable" -gt 0 ]; then
+        summary="$summary, $usage_unreadable usage records unreadable"
+    fi
+    printf '%s\n' "$summary"
 }
 
 # replace_marker copies stdin to stdout with the end marker replaced by entry
