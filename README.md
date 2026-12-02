@@ -220,15 +220,23 @@ therefore the scriptable second half of the one interactive step.
 
 ## Cutover and rollback
 
-Cutover builds and pins the image, registers the Pi profile, binds the five
-agents, proves one real ticket end to end, and merges MIR-332 into `main`. The
-DSH profile and `~/bin/dsh` stay on the host as the rollback until one real
-delivery ticket runs green on Pi; rollback is one
-`multica agent update <id> --runtime-id <dsh>` per seat plus re-pinning the
-previous image digest (`1.6.0-11`) from the rollback record. The retired
-`sbx-run` is not a rollback path. The ordered cutover and readback are in the
-spec; after the first green delivery ticket, the release is the rollback and
-the Dsh retirement removes the pair.
+Cutover builds and pins the image, registers the Pi profile, binds the agents,
+proves one real ticket end to end, and merges MIR-332 into `main`. What it did
+is history: it bound all five seats to Pi and kept the DSH profile and
+`~/bin/dsh` as the rollback pair until the first green delivery ticket, which
+was [MIR-366](https://multica.ai/miran248/issues/MIR-366).
+
+The standing shape has two harnesses on the host: `general` runs Dsh
+permanently, the four delivery seats — `planner`, `implementer`, `reviewer`,
+`release` — run Pi, and MIR-366's per-role `provider` pin makes `just sync`
+hold that split. The DSH profile and `~/bin/dsh` are therefore kept, not held
+as a temporary rollback; rollback of a delivery seat is one
+`multica agent update <id> --runtime-id <dsh>` plus re-pinning `1.6.0-11` from
+the record at `$XDG_CONFIG_HOME/sbx/rollback/`, which stays as the image
+rollback for those four seats. The retired `sbx-run` is not a rollback path.
+The ordered cutover and readback are in the spec; MIR-366 settles the host
+seat, and MIR-363 narrows the retirement the MIR-357 amendment left open to
+this prose.
 
 ## Repository
 
