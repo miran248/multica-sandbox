@@ -1,13 +1,12 @@
 # 0004 — Project memory: one curated store per repository, injected at run start
 
-Status: proposed; slice A approved when this spec's pull request for
-[MIR-368](https://multica.ai/miran248/issues/MIR-368) merges into `MIR-368`;
-slice B approved by its own pull request under
-[MIR-383](https://multica.ai/miran248/issues/MIR-383).
+Status: proposed; both slices approved when this spec's pull request for
+[MIR-368](https://multica.ai/miran248/issues/MIR-368) merges into `MIR-368`.
+They release separately, from separate integration branches.
 Epic: [MIR-368](https://multica.ai/miran248/issues/MIR-368) — slice A, the
 store and the readbacks.
-Slice: [MIR-383](https://multica.ai/miran248/issues/MIR-383) — slice B, the root
-graph, released separately.
+Slice: [MIR-383](https://multica.ai/miran248/issues/MIR-383) — slice B, the
+root graph, released separately.
 `integration: MIR-368` — the spec pull request targets slice A's branch; slice
 B's integration is `MIR-383`.
 Decision: [ADR 0004](../adr/0004-project-memory.md).
@@ -223,6 +222,16 @@ is a document edit, effective at the next run, with no image release. Changing
 the injection is an image release with a check. This split is what keeps a stale
 entry cheap to fix and a mechanism change expensive to make by accident.
 
+**D12 — The root graph is independent of the store.** Slice B reads and writes
+no store content: the same roots, artifact rows and orphan classifications are
+produced under `MULTICA_MEMORY_DISABLE=1`, and a test asserts that equivalence
+rather than a reviewer assuming it. The only shared surface is the run ledger's
+`memory-revision` column, which slice B reads and never writes. The consequence
+is a rule, not a preference: a slice B change that needs the store is a change
+to this contract, and a slice A change that emits root documents is a scope
+violation. Without D12 the two releases would be a packaging convenience that
+silently re-couples at the first convenient shortcut.
+
 ## Testing Decisions
 
 Good tests here check external behaviour that a reader can reproduce: what the
@@ -292,8 +301,9 @@ stamp should not wait for the graph and a second image rebuild. Slice A bakes no
 root-document code; slice B reads no store content, produces the same roots and
 classifications under `MULTICA_MEMORY_DISABLE=1`, and touches the store only
 through the run ledger's `memory-revision` column, which it reads and never
-writes. Slice B records that invariant as a decision of its own; this pull
-request carries slice A's approval and the boundary between the two.
+writes. That invariant is D12; this pull request approves both slices and the
+boundary between them, and each slice has its own release because each must be
+readable without the other's code path.
 
 **Slice A — [MIR-368](https://multica.ai/miran248/issues/MIR-368)**,
 `integration: MIR-368`:
@@ -307,13 +317,13 @@ request carries slice A's approval and the boundary between the two.
 | 5 | `Release: promote the project-memory slice to main` (MIR-376) | 5 | — | Image rebuilt and pinned, the release PR MIR-376 → `main`. |
 
 **Slice B — [MIR-383](https://multica.ai/miran248/issues/MIR-383)**,
-`integration: MIR-383`, forked from `main` at MIR-376's release commit:
+`integration: MIR-383`, forked from `main` at MIR-376's release commit. It has
+no spec child: this document is its specification, approved here:
 
 | # | Ticket | Stage | Blocked by | Delivers |
 |---|---|---|---|---|
-| 1 | Spec: record the roots-and-artifacts slice of spec 0004 (MIR-384) | 1 | MIR-376 | This slice in this document, its integration line, and the decoupling invariant as D12. |
-| 2 | `feat(image): make a run's artifacts reachable from its root` (MIR-375) | 2 | MIR-376 | Root documents, the fetch-time evidence append, the run ledger, and the sweep that marks a torn-down run orphaned — proven on the reference crash. |
-| 3 | `Release: promote the roots-and-artifacts slice to main` (MIR-385) | 3 | — | Image rebuilt and pinned, the release PR MIR-385 → `main`. |
+| 1 | `feat(image): make a run's artifacts reachable from its root` (MIR-375) | 1 | MIR-368 | Root documents, the fetch-time evidence append, the run ledger, the sweep that marks a torn-down run orphaned, and the D12 test — proven on the reference crash. |
+| 2 | `Release: promote the roots-and-artifacts slice to main` (MIR-385) | 2 | — | Image rebuilt and pinned, the release PR MIR-385 → `main`. |
 
 ## Further Notes
 
