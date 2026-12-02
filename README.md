@@ -9,7 +9,10 @@ stays outside. The host keeps Docker, `sbx`, the launcher and the image — no
 
 The contract is [spec 0003](docs/specs/0003-docker-sandboxes-harness.md); the
 decision and the rejected alternatives are
-[ADR 0003](docs/adr/0003-docker-sandboxes-harness.md).
+[ADR 0003](docs/adr/0003-docker-sandboxes-harness.md). [Spec
+0004](docs/specs/0004-project-memory.md) adds project memory — see
+[Project memory](#project-memory) — and [ADR
+0004](docs/adr/0004-project-memory.md) records that decision.
 
 ## Status
 
@@ -23,6 +26,57 @@ amendment and these documents into `MIR-357` first, then the image and launcher
 children, then the release to `main` and the host cutover. The previous slice
 (MIR-332) delivered the launcher, the image, the host bootstrap and the
 cutover; the `msbx` engine is gone.
+
+The next slice, [MIR-368](https://multica.ai/miran248/issues/MIR-368),
+adds project memory: an extension in the image injects the repository's
+curated facts and lessons into every seat's prompt at run start. [Spec
+0004](docs/specs/0004-project-memory.md) is proposed on the epic's `MIR-368`
+branch and approved when its spec pull request merges;
+[ADR 0004](docs/adr/0004-project-memory.md) records the decision and
+supersedes two clauses of ADR 0003 without editing it. That epic's children in
+stage order are the injection extension, the write discipline and its check, the
+revision stamp with its audit, and the release. The root and artifact graph is
+the specification's second slice:
+[MIR-383](https://multica.ai/miran248/issues/MIR-383) delivers it from its own
+integration branch, after this slice's release, under the same spec and ADR —
+the graph reads and writes no memory content, and a consumer that needs only the
+store does not wait for it.
+
+## Project memory
+
+Each repository has a curated memory, one facts document and one lessons
+document in Multica docs, keyed by the repository's normalized `origin` slug.
+The extension in the image resolves the checkout under the run's working
+directory, reads both documents and adds one `project-memory` section stating
+the revisions it read; a missing checkout, a missing document or any read
+failure means no section and one line in the run log, never a failed run.
+
+- **Entry** — one attributed unit: a fact carries a claim, the command that
+  verified it and its source ticket; a lesson carries trigger → rule →
+  predicted → observed and its source ticket. Both carry a verification status
+  and a date, and an entry without a source ticket is not an entry.
+- **Write discipline** — an implementer appends a fact only after a command
+  proved it; a reviewer appends a lesson only when it writes a blocking
+  finding; the other seats append nothing. `bin/memory` is the only writer and
+  `bin/memory check` enforces the shape and the budget.
+- **Budget** — about 2.5 kB of facts and 1.5 kB of lessons, read whole rather
+  than retrieved. An append that would breach one refuses and names the fold;
+  two entries fold into one before anything is evicted, and an entry evicted
+  twice is tombstoned and never re-added.
+- **Revision** — the pair of document revisions and a short hash of the
+  injected text, stamped on the ticket as `memory-revision`. `bin/memory audit`
+  joins the stamp to the timeline's send-backs and the ticket's usage, so
+  keep-or-drop is a readback rather than an experiment per cycle.
+- **Root and artifact** — a run's root is the ticket, the chat session or the
+  epic it belongs to, and the root's document lists one row per run and the
+  artifacts that run produced. Evidence is appended to a per-run file at fetch
+  time, so a crash keeps everything up to the moment it happened.
+- **Orphan** — a run whose parent ends mid-step is torn down, so no run writes
+  its own final status. A run-status sweep classifies it from the transcripts
+  and marks it orphaned rather than failed; it is not the sandbox orphan sweep
+  (`multica-pi-sbx gc`), which removes a stale sandbox.
+- **Kill switch** — `MULTICA_MEMORY_DISABLE=1` suppresses injection and changes
+  nothing else, which is what makes a memory-off arm comparable.
 
 ## A run
 
@@ -241,7 +295,7 @@ this prose.
 ## Repository
 
 `bin/multica-pi-sbx` is the launcher, `image/` the pinned image, `tests/` the
-shell tests, and `docs/` the decision and the contract. There is no build step
+shell tests, and `docs/` the decisions and the contracts. There is no build step
 and no binary to distribute: the `msbx` Cargo workspace, cargo-dist and the
 Homebrew formula are retired with the box.
 
