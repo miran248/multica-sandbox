@@ -29,20 +29,46 @@
 - Tests: [tests/run.sh](../tests/run.sh) — the launcher's external behaviour
   against a fake `sbx`, `multica` and `docker`; [tests/image.sh](../tests/image.sh)
   — the manifest and Dockerfile checks, the injection driven against a fake
-  `multica`, and the seed rule driven through the real entrypoint; no Docker,
-  no microVM and no network.
+  `multica`, and the seed rule driven through the real entrypoint;
+  [tests/memory.sh](../tests/memory.sh) — the memory writer against a fake
+  `multica` whose edit keeps the real CLI's anchored semantics; no Docker, no
+  microVM and no network.
 - Memory: [spec 0004](specs/0004-project-memory.md) — the two documents per
   repository, injected at run start by an extension in the image, written only
   where a run proved something, revised under a budget the check enforces.
-  `bin/memory` is the only writer; `MULTICA_MEMORY_DISABLE=1` turns injection
-  off.
+  `MULTICA_MEMORY_DISABLE=1` turns injection off.
+- Memory writer: `image/agent/baseline/agent/bin/memory` — the only supported
+  writer, seeded into every seat's agent dir as `~/.pi/agent/bin/memory` and
+  documented by `memory --help`. `append-fact` and `append-lesson` write one
+  attributed entry; `check` validates the pair; `read` prints it as injection
+  carries it. An entry is a `## F<n> — <title>` (or `## L<n> — <title>`) heading
+  and one field per line — facts carry `claim`, `verified by`, `source`,
+  `status`, `date`; lessons carry `trigger`, `rule`, `predicted`, `observed`,
+  `source`, `status`, `date`. `status` is `verified by execution` or `observed
+  in review`, and every entry names at least one ticket, because an entry
+  without a source or a status is not an entry. `check` fails on either, on a
+  document over its budget (2560 bytes of facts, 1536 of lessons), on a
+  heading, field or date the shape has no room for, and on an entry whose
+  title a tombstone names. An append replaces the document's `end of memory`
+  line and nothing else, so two runs appending at the same moment keep
+  both entries; an append that would cross the budget refuses, names the fold
+  requirement and writes nothing, so nothing is evicted silently. Folding two
+  entries into one that keeps both source tickets is the curator's act, and an
+  entry evicted twice stays as a tombstone — the title, not the number, is the
+  entry's identity. The command never creates the document pair: a repository's
+  curator does, and `check` and the appends name the document that is missing.
+  The budgets are the same numbers `inject.sh` injects under, and
+  `tests/memory.sh` asserts that. The end marker is a plain line on purpose:
+  the document store escapes markdown's bracket characters and drops HTML
+  comments, so `[memory:end]` and `<!-- memory:end -->` do not survive a write
+  and cannot anchor an edit.
 - Injection: `image/agent/baseline/agent/extensions/project-memory/` — one
   `before_agent_start` section named `project-memory`, added to Pi's structured
   prompt sections rather than forced, so an unchanged memory is not a cache
   miss. `inject.sh` resolves the repository from the remote of a checkout under
   the run's working directory, using the same normalization
   `origin_slug`/`sanitize` in `bin/multica-pi-sbx` use — change one, change the
-  other — then reads `memory — <owner>/<repo> (facts)` and `(lessons)` through
+  two others (`bin/memory` resolves the repository the same way) — then reads `memory — <owner>/<repo> (facts)` and `(lessons)` through
   the Multica CLI. Facts are capped at 2560 bytes and lessons at 1536; a
   document over its budget is clipped to it with a line that says so. No
   checkout, no pair, a missing CLI or `jq`, a refused connection or a malformed

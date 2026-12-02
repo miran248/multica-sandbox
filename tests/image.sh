@@ -146,6 +146,12 @@ check "the build asserts the seeded settings.json" \
     contains 'test -f /opt/sbx/agent/baseline/agent/settings.json' "$DOCKERFILE"
 check "the entrypoint gates the seed on the image digest" \
     contains '[ "$seeded" != "$digest" ]' "$ENTRYPOINT"
+check "the memory writer is in the baseline" \
+    test -x "$REPO/image/agent/baseline/agent/bin/memory"
+check "the memory writer is a shell script" \
+    contains '#!/bin/sh' "$REPO/image/agent/baseline/agent/bin/memory"
+check "the memory writer is documented" \
+    contains 'bin/memory' "$REPO/docs/README.md"
 check "the extension is documented" \
     contains "project-memory" "$REPO/docs/README.md"
 check "the kill switch is documented" \
@@ -383,6 +389,8 @@ check "a fresh agent dir is seeded with the extension" \
     test -f "$AGENT/agent/extensions/project-memory/index.ts"
 check "a fresh agent dir records the image digest" \
     grep -Fxq 'sha256:fresh' "$AGENT/.sbx-seed"
+check "a fresh agent dir is seeded with the memory writer" \
+    test -x "$AGENT/agent/bin/memory"
 check "a fresh agent dir gets ~/.pi" test -L "$WORK/home/.pi"
 
 AGENT=$WORK/agents/stale
