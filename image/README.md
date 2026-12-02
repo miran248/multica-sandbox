@@ -3,7 +3,7 @@
 One image, built locally from this directory, loaded with
 `sbx template load`, and pinned by digest. It serves every repository and all
 five seats (`general`, `planner`, `implementer`, `reviewer`, `release`): Pi, the
-pinned Pi package, the baseline agent dir and role overlays, the Linux Multica
+pinned Pi packages, the baseline agent dir and role overlays, the Linux Multica
 CLI, the infrastructure CLIs and the workspace's language toolchains. There is
 no registry, no per-repository image, no pull, and nothing is installed at run
 time.
@@ -62,7 +62,7 @@ build instead of pinning a warning.
 | Path | Contents |
 | --- | --- |
 | `/opt/sbx/pi` | Pi standalone, read-only |
-| `/opt/sbx/pi-packages` | the pinned `pi-subagents` package, read-only |
+| `/opt/sbx/pi-packages` | the pinned `pi-subagents` and `pi-web-access` packages, read-only |
 | `/opt/sbx/agent/baseline` | Pi's baseline settings and prompt templates |
 | `/opt/sbx/agent/roles/<role>` | the seat's overlay |
 | `/usr/local/bin/pi` | the entrypoint, which execs the pinned Pi |

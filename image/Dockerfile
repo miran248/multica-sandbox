@@ -52,6 +52,9 @@ ARG PI_SHA256_ARM64
 ARG PI_SUBAGENTS_VERSION
 ARG PI_SUBAGENTS_URL
 ARG PI_SUBAGENTS_SHA256
+ARG PI_WEB_ACCESS_VERSION
+ARG PI_WEB_ACCESS_URL
+ARG PI_WEB_ACCESS_SHA256
 ARG MULTICA_VERSION
 ARG MULTICA_URL_AMD64
 ARG MULTICA_SHA256_AMD64
@@ -121,17 +124,21 @@ RUN set -eux; \
     test -x /opt/sbx/pi/pi; \
     rm /tmp/pi.tar.gz
 
-# The pinned Pi package, installed once at build time into a read-only tree.
-# The baseline settings load it by path; it is never installed at run time.
+# The pinned Pi packages, installed once at build time into a read-only tree.
+# The baseline settings load them by path; they are never installed at run time.
 RUN set -eux; \
     curl -fsSL "$PI_SUBAGENTS_URL" -o /tmp/pi-subagents.tgz; \
+    curl -fsSL "$PI_WEB_ACCESS_URL" -o /tmp/pi-web-access.tgz; \
     echo "$PI_SUBAGENTS_SHA256  /tmp/pi-subagents.tgz" | sha256sum -c -; \
+    echo "$PI_WEB_ACCESS_SHA256  /tmp/pi-web-access.tgz" | sha256sum -c -; \
     mkdir -p /opt/sbx/pi-packages; \
     npm install --prefix /opt/sbx/pi-packages --omit=dev --legacy-peer-deps \
-        --ignore-scripts --no-audit --no-fund /tmp/pi-subagents.tgz; \
+        --ignore-scripts --no-audit --no-fund /tmp/pi-subagents.tgz /tmp/pi-web-access.tgz; \
     node -e 'const p = require("/opt/sbx/pi-packages/node_modules/pi-subagents/package.json"); if (p.version !== process.argv[1]) process.exit(1)' \
         "$PI_SUBAGENTS_VERSION"; \
-    rm /tmp/pi-subagents.tgz; \
+    node -e 'const p = require("/opt/sbx/pi-packages/node_modules/pi-web-access/package.json"); if (p.version !== process.argv[1]) process.exit(1)' \
+        "$PI_WEB_ACCESS_VERSION"; \
+    rm /tmp/pi-subagents.tgz /tmp/pi-web-access.tgz; \
     rm -rf /root/.npm
 
 # pnpm for the workspace's Node projects. The template's npm prefix is on PATH.
@@ -230,6 +237,7 @@ RUN set -eux; \
     kubectl version --client | grep -F "v$KUBECTL_VERSION"; \
     test -x /opt/sbx/pi/pi; \
     test -d /opt/sbx/pi-packages/node_modules/pi-subagents; \
+    test -d /opt/sbx/pi-packages/node_modules/pi-web-access; \
     test -f /opt/sbx/agent/baseline/agent/settings.json; \
     test -f /opt/sbx/agent/roles/general/agent/APPEND_SYSTEM.md; \
     test -x /usr/bin/dockerd; \
@@ -241,7 +249,7 @@ LABEL org.opencontainers.image.title="sbx-pi" \
       com.sbx.base="$BASE_IMAGE" \
       com.sbx.base_os="$BASE_OS" \
       com.sbx.pi.version="$PI_VERSION" \
-      com.sbx.pi.packages="$PI_SUBAGENTS_VERSION" \
+      com.sbx.pi.packages="$PI_SUBAGENTS_VERSION $PI_WEB_ACCESS_VERSION" \
       com.sbx.multica.version="$MULTICA_VERSION" \
       com.sbx.node.version="$NODE_VERSION" \
       com.sbx.pnpm.version="$PNPM_VERSION" \

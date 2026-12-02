@@ -4,7 +4,20 @@
   "defaultThinkingLevel": "medium",
   "enableInstallTelemetry": false,
   "quietStartup": true,
+  "compaction": {
+    "modelOverrides": {
+      "deepseek/deepseek-flash": {
+        "reserveTokens": 200000,
+        "keepRecentTokens": 100000
+      },
+      "deepseek/deepseek-v4-pro": {
+        "reserveTokens": 200000,
+        "keepRecentTokens": 100000
+      }
+    }
+  },
   "packages": [
-    "/opt/sbx/pi-packages/node_modules/pi-subagents"
+    "/opt/sbx/pi-packages/node_modules/pi-subagents",
+    "/opt/sbx/pi-packages/node_modules/pi-web-access"
   ]
 }
