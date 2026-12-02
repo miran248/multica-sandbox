@@ -5,6 +5,7 @@
   "enableInstallTelemetry": false,
   "quietStartup": true,
   "packages": [
-    "/opt/sbx/pi-packages/node_modules/pi-subagents"
+    "/opt/sbx/pi-packages/node_modules/pi-subagents",
+    "/opt/sbx/pi-packages/node_modules/pi-web-access"
   ]
 }

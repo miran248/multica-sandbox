@@ -1396,6 +1396,7 @@ validate_manifest() {
         git_version gh_version jq_version ripgrep_version sudo_version \
         docker_version compose_version rust_image rust_version pi_version \
         pi_subagents_version pi_subagents_url pi_subagents_sha256 \
+        pi_web_access_version pi_web_access_url pi_web_access_sha256 \
         multica_version terraform_version wrangler_version hcloud_version \
         scw_version kubectl_version probe_provider probe_api_key_env \
         probe_api_key; do
@@ -1409,12 +1410,14 @@ validate_manifest() {
         esac
         digest_ok "$digest" || die "$file: $key digest '$digest' is not sha256:<64 hex>"
     done
-    case "$(json_string "$file" pi_subagents_url)" in
-        https://*) ;;
-        *) die "$file: pi_subagents_url is not an https URL" ;;
-    esac
-    sha256_ok "$(json_string "$file" pi_subagents_sha256)" \
-        || die "$file: pi_subagents_sha256 is not a sha256 checksum"
+    for pkg in pi_subagents pi_web_access; do
+        case "$(json_string "$file" "${pkg}_url")" in
+            https://*) ;;
+            *) die "$file: ${pkg}_url is not an https URL" ;;
+        esac
+        sha256_ok "$(json_string "$file" "${pkg}_sha256")" \
+            || die "$file: ${pkg}_sha256 is not a sha256 checksum"
+    done
     printf '%s' "$(json_string "$file" probe_api_key_env)" \
         | grep -Eq '^[A-Z][A-Z0-9_]*$' \
         || die "$file: probe_api_key_env is not an environment variable name"
@@ -1807,6 +1810,9 @@ image_build() {
         --build-arg "PI_SUBAGENTS_VERSION=$(json_string "$manifest" pi_subagents_version)" \
         --build-arg "PI_SUBAGENTS_URL=$(json_string "$manifest" pi_subagents_url)" \
         --build-arg "PI_SUBAGENTS_SHA256=$(json_string "$manifest" pi_subagents_sha256)" \
+        --build-arg "PI_WEB_ACCESS_VERSION=$(json_string "$manifest" pi_web_access_version)" \
+        --build-arg "PI_WEB_ACCESS_URL=$(json_string "$manifest" pi_web_access_url)" \
+        --build-arg "PI_WEB_ACCESS_SHA256=$(json_string "$manifest" pi_web_access_sha256)" \
         --build-arg "MULTICA_VERSION=$(json_string "$manifest" multica_version)" \
         --build-arg "TERRAFORM_VERSION=$(json_string "$manifest" terraform_version)" \
         --build-arg "WRANGLER_VERSION=$(json_string "$manifest" wrangler_version)" \

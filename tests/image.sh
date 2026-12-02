@@ -114,7 +114,8 @@ check "the run overlay names the digest alone" contains 'TEMPLATE=$PIN_DIGEST' "
 check "the digest lookup reads repository and tag" contains 'template_lookup' "$LAUNCHER"
 check "the image load refuses the pinned tag before loading" contains 'it retags' "$LAUNCHER"
 
-check "the baseline settings load the pinned package" contains '/opt/sbx/pi-packages/node_modules/pi-subagents' "$REPO/image/agent/baseline/agent/settings.json"
+check "the baseline settings load the pinned packages" contains '/opt/sbx/pi-packages/node_modules/pi-subagents' "$REPO/image/agent/baseline/agent/settings.json"
+check "the baseline settings load pi-web-access" contains '/opt/sbx/pi-packages/node_modules/pi-web-access' "$REPO/image/agent/baseline/agent/settings.json"
 for role in general planner implementer reviewer release; do
     check "the $role role overlay exists" test -f "$REPO/image/agent/roles/$role/agent/APPEND_SYSTEM.md"
 done
