@@ -107,9 +107,11 @@ state.
 12. **The cutover has one human host step.** `sbx login` is interactive; every
     other host step — installing `sbx`, allowing egress, storing credentials,
     building and loading the image, pinning it, registering the profile and
-    binding the agents — is scriptable. The previous profile, a DSH archive and
-    the previous image digest are the rollback pair until the first green
-    `main`; after that the release is the rollback.
+    binding the agents — is scriptable. The DSH profile and `~/bin/dsh` stay:
+    [MIR-366](https://multica.ai/miran248/issues/MIR-366) pins `general` to the
+    Dsh harness on the host permanently while the four delivery seats run Pi,
+    so the pair is a standing harness, not a rollback that expires, and
+    `1.6.0-11` stays recorded as the image rollback for those seats.
 
 ## Rejected alternatives
 

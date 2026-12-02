@@ -524,15 +524,18 @@ and the launcher renews an expired session from the keychain token:
 2. **Build, load and pin the image** — record the digest and the probe manifest.
 3. **Register the profile** — confirm `--version`, `--probe`, `--list-models`
    and one probe launch answer from the image.
-4. **Bind the five agents** to the Pi runtime; keep the DSH profile as the
-   rollback seat.
+4. **Bind the seats** to the Pi runtime; keep the DSH profile as the rollback
+   seat. The MIR-332 cutover bound all five, and `general` was moved back to
+   Dsh by hand after the MIR-357 cutover; MIR-366 pins it there, so the standing
+   binding is four delivery seats on Pi and `general` on Dsh.
 5. **Prove one real ticket end to end** — the preflight starts the services,
    Pi runs in the sandbox, the in-image CLI reaches the daemon, a published
    role is reachable inside the sandbox, a follow-up resumes the session, and a
    file written through the workdir is owned by the host user.
-6. **Keep the DSH host install** — the DSH profile and `~/bin/dsh` stay until
-   one real delivery ticket runs green on Pi; the Dsh retirement owns their
-   removal, and the retired `sbx-run` is not a rollback path.
+6. **Keep the DSH host install** — the DSH profile and `~/bin/dsh` stay, not
+   until a date: `general` runs the Dsh harness on the host permanently
+   (MIR-366), so no ticket removes them; the retired `sbx-run` is not a
+   rollback path.
 7. **Merge MIR-332 into `main`** as one squash of the slice.
 
 The current cutover is the MIR-357 one, recorded in [the
@@ -541,13 +544,13 @@ it runs after the release merge, from a run still on Dsh, and every host step
 precedes `just sync`.
 
 The rollback boundary is the host, not an archive. The DSH profile and
-`~/bin/dsh` stay installed until one real delivery ticket runs green on Pi.
-Rollback is one `multica agent update <id> --runtime-id <dsh>` per seat plus
-re-pinning `1.6.0-11` from the rollback record at
-`$XDG_CONFIG_HOME/sbx/rollback/`; after that readback passes, the release is the
-rollback. The `msbx` configuration and state (`~/.config/msbx`,
-`~/.local/state/msbx`) are archived there and removed only after the first
-green ticket.
+`~/bin/dsh` are kept, not held as a temporary rollback, because `general` runs
+the Dsh harness on the host permanently (MIR-366). Rollback of a delivery seat
+is one `multica agent update <id> --runtime-id <dsh>` plus re-pinning
+`1.6.0-11` from the record at `$XDG_CONFIG_HOME/sbx/rollback/`, which stays as
+the image rollback for the four Pi seats. The `msbx` configuration and state
+(`~/.config/msbx`, `~/.local/state/msbx`) are archived there and removed only
+after the first green ticket.
 
 ## Testing Decisions
 
@@ -848,13 +851,17 @@ in half.
 
 ### The rollback boundary
 
-The DSH profile and `~/bin/dsh` stay installed until one real delivery ticket
-runs green on Pi. The cutover does not remove them; the MIR-332 step that
-removed the DSH host install is superseded and cited here. Rollback is one
-`multica agent update <id> --runtime-id <dsh>` per seat plus re-pinning
-`1.6.0-11` from the rollback record at `$XDG_CONFIG_HOME/sbx/rollback/`. The
-retired `sbx-run` is not a rollback path. After the first green delivery
-ticket, the release is the rollback and the Dsh retirement removes the pair.
+The DSH profile and `~/bin/dsh` stay installed. The cutover does not remove
+them; the MIR-332 step that removed the DSH host install is superseded and
+cited here. MIR-357 kept them as the rollback pair until the first green
+delivery ticket; that ticket was MIR-366, which settles the host seat —
+`general` runs the Dsh harness on the host permanently — so the pair is a
+standing harness, not a rollback that expires. MIR-363 narrows the retirement
+this amendment left open to this correction: no ticket removes the pair.
+Rollback of a delivery seat is one
+`multica agent update <id> --runtime-id <dsh>` plus re-pinning `1.6.0-11` from
+the record at `$XDG_CONFIG_HOME/sbx/rollback/`, which stays as the image
+rollback for the four Pi seats. The retired `sbx-run` is not a rollback path.
 
 ### Proposed breakdown (MIR-357)
 
