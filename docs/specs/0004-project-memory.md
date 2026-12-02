@@ -1,9 +1,15 @@
 # 0004 — Project memory: one curated store per repository, injected at run start
 
-Status: proposed; approved when this spec's pull request for
-[MIR-368](https://multica.ai/miran248/issues/MIR-368) merges into `MIR-368`.
-Epic: [MIR-368](https://multica.ai/miran248/issues/MIR-368).
-`integration: MIR-368` — the spec pull request targets the epic's branch.
+Status: proposed; slice A approved when this spec's pull request for
+[MIR-368](https://multica.ai/miran248/issues/MIR-368) merges into `MIR-368`;
+slice B approved by its own pull request under
+[MIR-383](https://multica.ai/miran248/issues/MIR-383).
+Epic: [MIR-368](https://multica.ai/miran248/issues/MIR-368) — slice A, the
+store and the readbacks.
+Slice: [MIR-383](https://multica.ai/miran248/issues/MIR-383) — slice B, the root
+graph, released separately.
+`integration: MIR-368` — the spec pull request targets slice A's branch; slice
+B's integration is `MIR-383`.
 Decision: [ADR 0004](../adr/0004-project-memory.md).
 
 ## Problem Statement
@@ -257,7 +263,9 @@ the order of internal calls.
 
 - **Any consumer repository, arena or evaluation.** This spec's subject is "a
   project"; measuring whether memory reduces send-backs is a separate epic that
-  depends on this one.
+  depends on this one — and on slice A alone.
+- **Root-document code in slice A, and store content in slice B.** Each slice's
+  release must be readable without the other's code path.
 - **Retrieval and indexes.** No FTS5, no embeddings, no vector database, no MCP
   retrieval tool. The pre-registered trigger is the facts or lessons document
   passing its budget with entries that later matter, or the pair passing ~8 kB
@@ -275,14 +283,37 @@ the order of internal calls.
 
 ## Proposed breakdown
 
+One specification, two slices, two releases. Slice A is the store, its
+injection, the write discipline, the budget, the revision stamp and their
+release. Slice B is the root graph: roots, artifacts, the run ledger and the
+orphan sweep. They release separately because the graph has a narrower set of
+readers than the store does — a consumer that needs only the store and the
+stamp should not wait for the graph and a second image rebuild. Slice A bakes no
+root-document code; slice B reads no store content, produces the same roots and
+classifications under `MULTICA_MEMORY_DISABLE=1`, and touches the store only
+through the run ledger's `memory-revision` column, which it reads and never
+writes. Slice B records that invariant as a decision of its own; this pull
+request carries slice A's approval and the boundary between the two.
+
+**Slice A — [MIR-368](https://multica.ai/miran248/issues/MIR-368)**,
+`integration: MIR-368`:
+
 | # | Ticket | Stage | Blocked by | Delivers |
 |---|---|---|---|---|
 | 1 | Spec: project memory — injection, write discipline, revision stamp and the root graph (MIR-371) | 1 | — | The spec, ADR 0004, the vocabulary, and the published set. |
 | 2 | `feat(image): inject the project's memory at run start` (MIR-372) | 2 | — | The extension, the digest-seed fix, the kill switch and the injection tests. |
 | 3 | `feat(image): gate memory writes on proof and the budget check` (MIR-373) | 3 | — | `bin/memory` (read, append, check) with fold-before-evict and the tombstone, the implementer and reviewer overlay discipline, and the fixtures. |
 | 4 | `feat(image): stamp the memory revision and join it to the review outcome` (MIR-374) | 4 | — | The launcher's exported ticket variable, the `memory-revision` stamp, `bin/memory audit`, and the join demonstrated on a delivered ticket. |
-| 5 | `feat(image): make a run's artifacts reachable from its root` (MIR-375) | 5 | — | Root documents, the fetch-time evidence append, the run ledger, and the sweep that marks a torn-down run orphaned — proven on the reference crash. |
-| 6 | `Release: promote the project-memory slice to main` (MIR-376) | 6 | — | Image rebuilt and pinned, the release PR MIR-376 → `main`. |
+| 5 | `Release: promote the project-memory slice to main` (MIR-376) | 5 | — | Image rebuilt and pinned, the release PR MIR-376 → `main`. |
+
+**Slice B — [MIR-383](https://multica.ai/miran248/issues/MIR-383)**,
+`integration: MIR-383`, forked from `main` at MIR-376's release commit:
+
+| # | Ticket | Stage | Blocked by | Delivers |
+|---|---|---|---|---|
+| 1 | Spec: record the roots-and-artifacts slice of spec 0004 (MIR-384) | 1 | MIR-376 | This slice in this document, its integration line, and the decoupling invariant as D12. |
+| 2 | `feat(image): make a run's artifacts reachable from its root` (MIR-375) | 2 | MIR-376 | Root documents, the fetch-time evidence append, the run ledger, and the sweep that marks a torn-down run orphaned — proven on the reference crash. |
+| 3 | `Release: promote the roots-and-artifacts slice to main` (MIR-385) | 3 | — | Image rebuilt and pinned, the release PR MIR-385 → `main`. |
 
 ## Further Notes
 
