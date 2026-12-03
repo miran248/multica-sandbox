@@ -19,6 +19,7 @@ DOCKERFILE=$REPO/image/Dockerfile
 ENTRYPOINT=$REPO/image/entrypoint.sh
 EXTENSION_DIR=$REPO/image/agent/baseline/agent/extensions/project-memory
 INJECT=$EXTENSION_DIR/inject.sh
+MEMORY=$REPO/image/agent/baseline/agent/bin/memory
 
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/sbx-image-tests.XXXXXX") || exit 1
 trap 'rm -rf "$WORK"' 0
@@ -146,8 +147,44 @@ check "the build asserts the seeded settings.json" \
     contains 'test -f /opt/sbx/agent/baseline/agent/settings.json' "$DOCKERFILE"
 check "the entrypoint gates the seed on the image digest" \
     contains '[ "$seeded" != "$digest" ]' "$ENTRYPOINT"
-check "the memory writer is in the baseline" \
-    test -x "$REPO/image/agent/baseline/agent/bin/memory"
+check "the memory writer is in the baseline" test -x "$MEMORY"
+
+# The extension drives the writer through one call site, and the command's own
+# subcommand is named there exactly once: a rework once shipped `["begin", …]`,
+# so every graph call exited 2 on `unknown command: begin`. CI executes no
+# TypeScript, so the prefix is asserted as text — and then the verbs the
+# extension names are run for real against the writer, which is the half a text
+# assertion cannot prove.
+check "the writer is called with its subcommand, from one place" \
+    test "$(grep -c '\[binary, "roots", verb, ...args\]' "$EXTENSION_DIR/index.ts")" -eq 1
+check "only the start hook reads tool arguments" \
+    test "$(grep -c 'event.args' "$EXTENSION_DIR/index.ts")" -eq 1
+check "the start hook keeps what it read for the end hook" \
+    grep -Fq 'artifactsByCall.set(event.toolCallId, artifacts)' "$EXTENSION_DIR/index.ts"
+check "a run claims a status only when the session quit" \
+    grep -Fq 'event.reason === "quit"' "$EXTENSION_DIR/index.ts"
+check "an aborted run claims no status" \
+    grep -Fq 'aborted = event.aborted' "$EXTENSION_DIR/index.ts"
+LC_ALL=C awk '
+    /await roots\(/ { pending = 1 }
+    pending && match($0, /"[a-z]+"/) {
+        print substr($0, RSTART + 1, RLENGTH - 2)
+        pending = 0
+    }' "$EXTENSION_DIR/index.ts" | sort -u > "$WORK/extension-verbs.txt"
+check "the extension drives every verb the graph has" \
+    test "$(grep -c . "$WORK/extension-verbs.txt")" -eq 4
+while IFS= read -r verb; do
+    [ -n "$verb" ] || continue
+    said=$(SBX_AGENT_DIR=$WORK/agent sh "$MEMORY" roots "$verb" 2>&1)
+    case $said in
+        *'unknown roots subcommand'*)
+            not_ok "the extension calls a subcommand the writer has: $verb"
+            ;;
+        *)
+            ok "the extension calls a subcommand the writer has: $verb"
+            ;;
+    esac
+done < "$WORK/extension-verbs.txt"
 check "the memory writer is a shell script" \
     contains '#!/bin/sh' "$REPO/image/agent/baseline/agent/bin/memory"
 check "the memory writer is documented" \
@@ -365,15 +402,23 @@ MULTICA_MEMORY_DISABLE=1
 export MULTICA_MEMORY_DISABLE
 inject "$CHECKS"
 check "the kill switch stamps nothing" test ! -s "$METADATA_LOG"
+check "the kill switch reports no revision, so the graph records unstamped" \
+    test -z "$ERR"
 unset MULTICA_MEMORY_DISABLE
 unset MULTICA_TICKET
 
 inject "$CHECKS"
-if [ "$STATUS" -eq 0 ] && [ -z "$ERR" ]; then
-    ok "the section is built without a diagnostic"
+if [ "$STATUS" -eq 0 ]; then
+    ok "the section is built"
 else
-    not_ok "the section is built without a diagnostic: $ERR"
+    not_ok "the section is built: $ERR"
 fi
+check "a clean injection's only diagnostic is the revision it read" \
+    test "$(printf '%s\n' "$ERR" | grep -c .)" -eq 1
+check "that line is the revision the root graph puts on the run's row" \
+    grep -Eq '^project-memory: read revision 4/2/[0-9a-f]{12}$' "$WORK/err"
+check "the revision is a diagnostic, never part of the section" \
+    test "$(printf '%s' "$OUT" | grep -c 'read revision')" -eq 0
 check "the section names the facts revision" \
     grep -Fq 'Facts: revision 4' "$WORK/out"
 check "the section names the lessons revision" \
