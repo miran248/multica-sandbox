@@ -183,7 +183,10 @@ git/gh, terraform, wrangler, hcloud, scw, kubectl, Docker CLI and Compose,
 builds it, saves it, loads it with `sbx template load`, resolves the digest and
 records `pi --version` and `pi --list-models` in
 `$XDG_STATE_HOME/sbx/image.json`. Every run names the digest with
-`pullPolicy: never`; a moved tag is refused. There is no registry and no
+`pullPolicy: never`; a moved tag is refused. A rebuild allocates a new tag and a
+new digest, so on a host whose pin already names a digest a rebuild needs
+`--force`: the pin is replaced and the previous image and digest are recorded in
+`$XDG_CONFIG_HOME/sbx/rollback/image.json`. There is no registry and no
 per-repository image.
 
 ## Preflight

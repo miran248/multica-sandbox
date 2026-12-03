@@ -9,6 +9,7 @@
 #   SBX_LIST          names printed by `sbx ls`
 #   SBX_LS_ERROR      if set, `sbx ls` fails with this stderr
 #   SBX_CREATE_FAIL   if 1, `sbx env create` fails
+#   SBX_CREATE_PLAN   file whose contents `sbx env create` prints as its plan
 #   SBX_PREFLIGHT_STATUS / SBX_EXEC_STATUS   preflight / Pi exit status
 #   SBX_EXEC_SLEEP    seconds the Pi exec blocks
 #   SBX_CAPTURE       path to copy the last overlay given to create
@@ -122,6 +123,9 @@ case "$verb" in
                 if [ "${SBX_CREATE_FAIL:-0}" = "1" ]; then
                     printf 'create failed\n' >&2
                     exit 1
+                fi
+                if [ -n "${SBX_CREATE_PLAN:-}" ] && [ -f "$SBX_CREATE_PLAN" ]; then
+                    cat "$SBX_CREATE_PLAN"
                 fi
                 name=
                 last=
