@@ -33,9 +33,10 @@
   against a fake `sbx`, `multica` and `docker`; [tests/image.sh](../tests/image.sh)
   — the manifest and Dockerfile checks, the injection and its revision stamp
   driven against a fake `multica`, and the seed rule driven through the real
-  entrypoint; [tests/memory.sh](../tests/memory.sh) — the memory writer and its
-  audit against a fake `multica` whose edit keeps the real CLI's anchored
-  semantics; no Docker, no microVM and no network.
+  entrypoint; [tests/memory.sh](../tests/memory.sh) — the memory writer, the
+  root graph and the audit against a fake `multica` whose edit keeps the real
+  CLI's anchored semantics, including the reference crash replayed from a
+  transcript pair; no Docker, no microVM and no network.
 - Memory: [spec 0004](specs/0004-project-memory.md) — the two documents per
   repository, injected at run start by an extension in the image, written only
   where a run proved something, revised under a budget the check enforces.
@@ -44,7 +45,9 @@
   writer, seeded into every seat's agent dir as `~/.pi/agent/bin/memory` and
   documented by `memory --help`. `append-fact` and `append-lesson` write one
   attributed entry; `check` validates the pair; `read` prints it as injection
-  carries it; `audit` is the readback described below. An entry is a `## F<n> — <title>` (or `## L<n> — <title>`) heading
+  carries it; `audit` is the readback described below; `roots` is the root
+  graph described below, which writes no store content at all. An entry is a
+  `## F<n> — <title>` (or `## L<n> — <title>`) heading
   and one field per line — facts carry `claim`, `verified by`, `source`,
   `status`, `date`; lessons carry `trigger`, `rule`, `predicted`, `observed`,
   `source`, `status`, `date`. `status` is `verified by execution` or `observed
@@ -114,7 +117,49 @@
   `MULTICA_MEMORY_DISABLE=1` returns before anything is read, stamped or logged,
   so it changes nothing else — the memory-off arm of a comparison.
   The store's text is content, not code: it lives in Multica docs, never in this
-  repository or the image.
+  repository or the image. The extension has a second job it does with the
+  switch on or off: the root graph below. `before_agent_start` opens the run's
+  evidence file and records the revision injection read — the only store
+  surface the graph touches — `tool_execution_end` appends what a fetch-shaped
+  tool fetched, or the path a write produced, and `session_shutdown` writes
+  the status the run claims and folds its evidence into its root. A settled
+  turn with nothing new to publish folds nothing.
+- Run roots: `bin/memory roots …` — the root graph, and not part of the
+  store. A root is a chat session, a ticket or an epic, written `<kind>:<id>`;
+  its document — `root — <kind>:<id>` in a `roots` folder — holds one row
+  per run: the seat, the run id, the status, the `memory-revision` the run read
+  and its artifact count; and the artifacts themselves, each with the URL or
+  path, what it was and when. `roots begin` resolves the root from `--root`
+  (`MULTICA_ROOT`), the launcher's `MULTICA_TICKET` as `ticket:<key>`, or the
+  run's session as `chat:<session id>`; an epic-scoped run names its epic. The
+  document is created on first use and reused afterwards — a root has no
+  curator, so nothing has to exist beforehand.
+
+  `roots begin` opens the run's evidence file beside its session file
+  (`<session>.evidence`) and prints the path; `roots artifact` appends one URL
+  or path at the moment it lands, so the write is local, cheap, and survives a
+  crash up to the line it reached — a torn final line is ignored, never fatal;
+  `roots finish` records the status the run claims for itself. `roots fold`
+  publishes one run's evidence into its root, and `roots sweep` folds every run
+  under a directory and classifies the ones that never wrote a status: a run
+  whose last record is an error and whose transcript ends within 2000 ms of
+  its parent's last record — the session header's `parentSession` — was
+  orphaned by teardown, not failed by its own logic, and the delta between the
+  two records is kept on its row. A run that ends without an error is
+  completed; one that ends in an error away from its parent is failed. A status
+  a run wrote itself is never overwritten, and the sweep never restarts
+  anything. `--min-age` leaves a run younger than N seconds for a later sweep,
+  for a sweep that must not classify a live run. A run that fetched sources and
+  registered none is reported as a finding naming the run and its root.
+
+  Folding the same evidence twice leaves the document unchanged, so a sweep can
+  run as often as it likes. This is a run-status sweep over transcripts, not
+  `multica-pi-sbx gc`'s removal of a stale sandbox: the two share no code and no
+  name. The graph reads and writes no store content (spec 0004, D12): no command
+  here opens a facts or lessons document, and `MULTICA_MEMORY_DISABLE=1` changes
+  only the revision a run records, because injection is what the switch turns
+  off. `tests/memory.sh` asserts that by producing the same root documents with
+  the switch on.
 - Previous records: [adr/0001](adr/0001-per-epic-sandbox.md) and
   [specs/0001](specs/0001-per-epic-sandbox.md) are superseded by 0003. ADR 0002
   and spec 0002 live on the never-released MIR-270 integration branch and

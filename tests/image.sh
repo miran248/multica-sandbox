@@ -365,15 +365,23 @@ MULTICA_MEMORY_DISABLE=1
 export MULTICA_MEMORY_DISABLE
 inject "$CHECKS"
 check "the kill switch stamps nothing" test ! -s "$METADATA_LOG"
+check "the kill switch reports no revision, so the graph records unstamped" \
+    test -z "$ERR"
 unset MULTICA_MEMORY_DISABLE
 unset MULTICA_TICKET
 
 inject "$CHECKS"
-if [ "$STATUS" -eq 0 ] && [ -z "$ERR" ]; then
-    ok "the section is built without a diagnostic"
+if [ "$STATUS" -eq 0 ]; then
+    ok "the section is built"
 else
-    not_ok "the section is built without a diagnostic: $ERR"
+    not_ok "the section is built: $ERR"
 fi
+check "a clean injection's only diagnostic is the revision it read" \
+    test "$(printf '%s\n' "$ERR" | grep -c .)" -eq 1
+check "that line is the revision the root graph puts on the run's row" \
+    grep -Eq '^project-memory: read revision 4/2/[0-9a-f]{12}$' "$WORK/err"
+check "the revision is a diagnostic, never part of the section" \
+    test "$(printf '%s' "$OUT" | grep -c 'read revision')" -eq 0
 check "the section names the facts revision" \
     grep -Fq 'Facts: revision 4' "$WORK/out"
 check "the section names the lessons revision" \
