@@ -1582,6 +1582,137 @@ check "a default sweep finds evidence left outside the agent dir" \
     grep -Fq 'id=outside1 status=completed' "$WORK/root-outside.md"
 check "and says how many directories it walked" grep -Fq 'directories' "$WORK/out"
 
+# --- a run's identity is its session, not the file it was written to --------
+#
+# `roots begin` runs from `before_agent_start`, before Pi has written the
+# session header, so the id cannot come from the file: the caller passes the
+# session id Pi already knows. Left to the file name, a sub-agent's row was
+# keyed `session`, and the parent's and the child's blocks overwrote each other.
+
+EARLY=$WORK/early
+mkdir -p "$EARLY"
+PARENT_ID=01a23c94-ed00-76f3-ae8e-85aa087949ac
+CHILD_ID=01a23c96-44f5-7240-b1fc-54398dd643a6
+# A file with no header at all: what `begin` sees in a real run.
+: > "$EARLY/parent.jsonl"
+: > "$EARLY/session.jsonl"
+
+memory roots begin --session "$EARLY/parent.jsonl" --root "ticket:mir-372" \
+    --run "$PARENT_ID" --seat implementer
+PARENT_EARLY=$OUT
+check "begin keys a run by the session id it was given" \
+    grep -Fq "\"run\":\"$PARENT_ID\"" "$PARENT_EARLY"
+memory roots begin --session "$EARLY/session.jsonl" --root "ticket:mir-372" \
+    --run "$CHILD_ID" --seat implementer
+CHILD_EARLY=$OUT
+check "a second session of the same root is its own run" \
+    grep -Fq "\"run\":\"$CHILD_ID\"" "$CHILD_EARLY"
+check "neither falls back to the name of its file" \
+    test "$(grep -h -c -e '"run":"parent"' -e '"run":"session"' "$PARENT_EARLY" "$CHILD_EARLY" | tr -cd '0-9')" -eq 0
+check "the extension hands begin the session id Pi knows" \
+    grep -Fq 'ctx.sessionManager.getSessionId()' \
+    "$REPO/image/agent/baseline/agent/extensions/project-memory/index.ts"
+check "and passes it as the run id" \
+    grep -Fq 'args.push("--run", sessionId)' \
+    "$REPO/image/agent/baseline/agent/extensions/project-memory/index.ts"
+
+# The header arrives later; the rows must already be keyed by their ids.
+unset MULTICA_TICKET
+: > "$EARLY/chat.jsonl"
+memory roots begin --session "$EARLY/chat.jsonl" --run "$CHILD_ID" --seat general
+CHAT_EARLY=$OUT
+check "a chat root is the session id, before the header exists" \
+    grep -Fq "\"root\":\"chat:$CHILD_ID\"" "$CHAT_EARLY"
+
+"$MEMORY" roots artifact --evidence "$PARENT_EARLY" --value https://example.com/parent-a \
+    --what fetch_content --at 2026-12-03T15:50:00Z
+"$MEMORY" roots artifact --evidence "$CHILD_EARLY" --value https://example.com/child-b \
+    --what fetch_content --at 2026-12-03T15:50:01Z
+memory roots sweep --sessions "$EARLY"
+check "the sweep exits 0" test "$STATUS" -eq 0
+root_content "$R" 'root — ticket:mir-372' > "$WORK/root-early.md"
+check "two runs of one root are two rows" \
+    test "$(grep -c '^run: ' "$WORK/root-early.md")" -eq 2
+check "the parent's row is keyed by its session id and keeps its artifact" \
+    grep -Fq "run: seat=implementer id=$PARENT_ID status=" "$WORK/root-early.md"
+check "the child's row is keyed by its own session id" \
+    grep -Fq "id=$CHILD_ID" "$WORK/root-early.md"
+check "the two rows carry their own artifacts" \
+    test "$(grep -c 'artifact: url https://example.com/parent-a' "$WORK/root-early.md")" -eq 1
+cp "$WORK/root-early.md" "$WORK/root-early-before.md"
+memory roots sweep --sessions "$EARLY"
+root_content "$R" 'root — ticket:mir-372' > "$WORK/root-early.md"
+check "folding either again replaces neither" \
+    cmp -s "$WORK/root-early-before.md" "$WORK/root-early.md"
+check "and the child's artifact is still attached to the child" \
+    grep -Fq 'artifact: url https://example.com/child-b' "$WORK/root-early.md"
+
+# --- a sweep on the host reads the transcript the header names --------------
+#
+# The header keeps the session at the path it had inside the run's sandbox —
+# Pi writes it under `/home/agent/.pi`, which on the host is the mounted agent
+# dir. That string is not a path a host sweep can open, and the transcript it
+# names is the file beside the evidence. The reference crash again, recorded the
+# way a default `-p` run records it: torn down after a fetch, it must still fold
+# orphaned rather than unknown.
+
+HOSTED=$WORK/hosted
+mkdir -p "$HOSTED/--work--"
+HOSTED_RECORDED=/home/agent/.pi/agent/sessions/--work--/2026-12-03T15-45-00_hosted1.jsonl
+transcript "$HOSTED/--work--/parent.jsonl" hostedparent "" 2026-12-03T15:50:03.882Z no
+transcript "$HOSTED/--work--/2026-12-03T15-45-00_hosted1.jsonl" hosted1 \
+    /home/agent/.pi/agent/sessions/--work--/parent.jsonl 2026-12-03T15:50:04.322Z yes
+HOSTED_EVIDENCE=$HOSTED/--work--/2026-12-03T15-45-00_hosted1.jsonl.evidence
+jq -cn --arg session "$HOSTED_RECORDED" \
+    '{run:"hosted1", seat:"implementer", root:"ticket:mir-374",
+      revision:"5/7/a5f4076c7216", session:$session,
+      started:"2026-12-03T15:45:00Z"}' > "$HOSTED_EVIDENCE"
+"$MEMORY" roots artifact --evidence "$HOSTED_EVIDENCE" --value https://example.com/hosted \
+    --what fetch_content --at 2026-12-03T15:50:00Z
+check "the header names a path no reader here has" test ! -f "$HOSTED_RECORDED"
+memory roots sweep --sessions "$HOSTED"
+check "a host sweep of the run exits 0" test "$STATUS" -eq 0
+root_content "$R" 'root — ticket:mir-374' > "$WORK/root-hosted.md"
+check "a run the host cannot find at its recorded path is classified anyway" \
+    grep -Fq 'run: seat=implementer id=hosted1 status=orphaned revision=5/7/a5f4076c7216 artifacts=1' \
+    "$WORK/root-hosted.md"
+check "with the delta to its parent's last record" grep -Fq 'delta=440' "$WORK/root-hosted.md"
+check "and the source it fetched" \
+    grep -Fq 'artifact: url https://example.com/hosted' "$WORK/root-hosted.md"
+check "not unknown" test "$(grep -c 'status=unknown' "$WORK/root-hosted.md")" -eq 0
+
+# --- a host sweep reports a run that fetched and registered nothing ---------
+
+HOSTED_LOST=$WORK/hosted-lost
+mkdir -p "$HOSTED_LOST/--work--"
+transcript "$HOSTED_LOST/--work--/2026-12-03T15-51-00_hosted2.jsonl" hosted2 "" \
+    2026-12-03T15:51:02.000Z no
+jq -cn --arg session /home/agent/.pi/agent/sessions/--work--/2026-12-03T15-51-00_hosted2.jsonl \
+    '{run:"hosted2", seat:"implementer", root:"ticket:mir-373",
+      revision:"", session:$session, started:"2026-12-03T15:51:00Z"}' \
+    > "$HOSTED_LOST/--work--/2026-12-03T15-51-00_hosted2.jsonl.evidence"
+memory roots sweep --sessions "$HOSTED_LOST"
+check "a host sweep still reports the run that registered none of its fetches" \
+    grep -Fq 'run hosted2' "$WORK/err"
+check "the finding names the root" grep -Fq 'root — ticket:mir-373' "$WORK/err"
+check "and says what was missing" grep -Fq 'registered none' "$WORK/err"
+
+# --- a transcript that is genuinely not there stays unknown, and says so ----
+
+GONE=$WORK/gone
+mkdir -p "$GONE"
+jq -cn '{run:"gone1", seat:"implementer", root:"ticket:mir-371", revision:"",
+          session:"/home/agent/.pi/agent/sessions/--work--/gone.jsonl",
+          started:"2026-12-03T15:52:00Z"}' > "$GONE/gone.jsonl.evidence"
+memory roots sweep --sessions "$GONE"
+check "a missing transcript is unknown, not failed" test "$STATUS" -eq 0
+root_content "$R" 'root — ticket:mir-371' > "$WORK/root-gone.md"
+check "the run is recorded unknown" grep -Fq 'id=gone1 status=unknown' "$WORK/root-gone.md"
+check "the sweep says which transcript it looked for" \
+    grep -Fq 'no transcript at /home/agent/.pi/agent/sessions/--work--/gone.jsonl' "$WORK/err"
+check "a missing file is never classified as failure" \
+    test "$(grep -c 'status=failed' "$WORK/root-gone.md")" -eq 0
+
 # --- D12: the graph is not the store ---------------------------------------
 #
 # The same transcripts, once with injection switched off. Nothing about the
