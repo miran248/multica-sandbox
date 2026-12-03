@@ -249,6 +249,33 @@ assert_err_contains() {
     fi
 }
 
+assert_out_not_contains() {
+    if grep -Fq -e "$1" "$CASE/out"; then
+        not_ok "stdout has [$1]: $(cat "$CASE/out")"
+    else
+        ok "stdout lacks $1"
+    fi
+}
+
+assert_err_not_contains() {
+    if grep -Fq -e "$1" "$CASE/err"; then
+        not_ok "stderr has [$1]: $(cat "$CASE/err")"
+    else
+        ok "stderr lacks $1"
+    fi
+}
+
+# assert_output_ascii reads the case's combined output as bytes: LC_ALL=C makes
+# the trim a byte check, so a UTF-8 glyph fails whatever the host locale is.
+assert_output_ascii() {
+    stray=$(LC_ALL=C cat "$CASE/out" "$CASE/err" | LC_ALL=C tr -d '\000-\177')
+    if [ -z "$stray" ]; then
+        ok "output is ASCII"
+    else
+        not_ok "output has non-ASCII bytes: $(printf '%s' "$stray" | LC_ALL=C od -An -tx1 | tr -d '\n')"
+    fi
+}
+
 assert_file_exists() {
     if [ -f "$1" ]; then
         ok "exists $1"
@@ -704,6 +731,7 @@ case_bootstrap() {
     assert_sbx_contains "policy allow network --protocol tcp **"
     assert_file_contains "$CASE/policy.rules" "allow|global|**|net:connect:tcp"
     assert_out_contains "sbx login"
+    assert_output_ascii
 
     # A ready host: a repeat reads the rule back and adds no duplicate.
     run_in "$HOME" bootstrap
@@ -1343,6 +1371,8 @@ case_image_moved_tag() {
         run_in "$HOME" image build
     assert_status 1
     assert_err_contains "--force"
+    assert_err_contains "rebuild"
+    assert_err_not_contains "moved tag"
     assert_file_contains "$HOME/.local/state/sbx/image.json" "$DIGEST_A"
     assert_sbx_contains "template load"
 
@@ -1432,6 +1462,55 @@ deepseek  other-model  1M       384K     yes       no" \
     assert_err_contains "model list"
 }
 
+# The probe's own line is `image verify`'s and `image build`'s only result: the
+# runtime's plan is human-facing, is not ASCII, and its approval line is
+# answered by --force.
+case_image_probe_quiet() {
+    new_case image_probe_quiet
+    write_image_pin sbx-pi:1.6.0-1 "$DIGEST_A"
+    cat > "$CASE/plan" <<'EOF'
+✓ image — ready
+· shell — now ships as a kit
+○ workspace — needs your approval
+! network — pending
+Name:  probe
+EOF
+
+    SBX_CREATE_PLAN=$CASE/plan \
+    SBX_PI_VERSION=1.6.0 \
+    SBX_PI_MODELS="$MODELS_TABLE" \
+        run_in "$HOME" image verify
+    assert_status 0
+    assert_out_eq "image verify ok: $DIGEST_A pi 1.6.0 (2 models)"
+    assert_output_ascii
+    assert_out_not_contains "needs your approval"
+    assert_err_not_contains "needs your approval"
+    assert_err_not_contains "now ships as a kit"
+
+    SBX_CREATE_PLAN=$CASE/plan \
+    SBX_TEMPLATE_TAG=sbx-pi:1.6.0-2 \
+    SBX_TEMPLATE_DIGEST=$DIGEST_A \
+    SBX_PI_VERSION=1.6.0 \
+    SBX_PI_MODELS="$MODELS_TABLE" \
+        run_in "$HOME" image build
+    assert_status 0
+    assert_out_eq "$DIGEST_A"
+    assert_output_ascii
+    assert_out_not_contains "needs your approval"
+    assert_err_not_contains "needs your approval"
+
+    # A failed probe still fails the command; its output is still the launcher's.
+    SBX_CREATE_PLAN=$CASE/plan \
+    SBX_CREATE_FAIL=1 \
+    SBX_PI_VERSION=1.6.0 \
+    SBX_PI_MODELS="$MODELS_TABLE" \
+        run_in "$HOME" image verify
+    assert_status 1
+    assert_out_not_contains "needs your approval"
+    assert_err_not_contains "needs your approval"
+    assert_output_ascii
+}
+
 # ---------------------------------------------------------------- dispatch --
 
 case_probes
@@ -1461,6 +1540,7 @@ case_image_no_models
 case_image_moved_tag
 case_image_load
 case_image_verify
+case_image_probe_quiet
 
 printf '# %s passed, %s failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]

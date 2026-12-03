@@ -1413,7 +1413,7 @@ cmd_bootstrap() {
     bootstrap_layout
     if [ "$SBX_READY" = 1 ]; then
         bootstrap_policy
-        report human 'sbx login — the one interactive host step (already signed in)'
+        report human 'sbx login - the one interactive host step (already signed in)'
     else
         report missing "egress: cannot read the sbx policy until sbx is installed and signed in"
     fi
@@ -1659,6 +1659,9 @@ resolve_digest() {
 # and its model IDs in PROBE_VERSION / PROBE_MODELS, and removes the sandbox.
 # The model list needs a provider credential; the probe supplies the manifest's
 # placeholder key so the list is the image's catalog, never a real secret.
+# The probe's caller prints its own one line, so the runtime's human-facing plan
+# from `env create` is dropped: it carries non-ASCII glyphs and an approval line
+# that --force has already answered.
 # A probe is not a run, but `gc` only spares a sandbox with a live run record,
 # so the probe writes one for its own lifetime: a concurrent `gc` leaves it
 # alone, and a crashed probe still carries a stale record that `gc` sweeps.
@@ -1703,7 +1706,7 @@ probe_pi() {
     chmod 600 "$poverlay"
     umask "$old_umask"
 
-    if ! sbx env create --name "$pname" --force "$poverlay"; then
+    if ! sbx env create --name "$pname" --force "$poverlay" >/dev/null 2>&1; then
         rm -f "$precord"
         PROBE_ERROR="the probe sandbox $pname could not be created"
         return 1
@@ -1799,6 +1802,7 @@ write_rollback() {
 refuse_moved_pin() {
     digest=$1
     force=$2
+    action=$3
     pin_file=$(state_root)/image.json
     previous=
     previous_image=
@@ -1808,7 +1812,7 @@ refuse_moved_pin() {
     fi
     if [ -n "$previous" ] && [ "$previous" != "$digest" ]; then
         if [ "$force" != "1" ]; then
-            die "the image pin $pin_file already names $previous; refusing to replace it with $digest (a moved tag). Re-run with --force to replace it"
+            die "the image pin $pin_file already names $previous; $action would replace it with $digest. Re-run with --force to replace it"
         fi
         write_rollback "$previous_image" "$previous"
         note "replacing pinned digest $previous; the rollback record is at $(config_root)/rollback/image.json"
@@ -1912,7 +1916,7 @@ image_build() {
         || die "sbx template load failed for $image_tar: $load_out"
     digest=$(resolve_digest "$tag" "$load_out") \
         || die "cannot resolve the digest of $tag after sbx template load; the image is loaded but not pinned"
-    refuse_moved_pin "$digest" "$force"
+    refuse_moved_pin "$digest" "$force" "a rebuild"
 
     if ! probe_pi "$digest" "$probe_name" "$probe_dir" "$probe_key_env" "$probe_key"; then
         die "the loaded image $digest was not pinned: $PROBE_ERROR"
@@ -2004,7 +2008,7 @@ image_load() {
         || die "sbx template load failed for $archive: $load_out"
     digest=$(resolve_digest "$tag" "$load_out") \
         || die "cannot resolve the digest of $tag after sbx template load; the image is loaded but not pinned"
-    refuse_moved_pin "$digest" "$force"
+    refuse_moved_pin "$digest" "$force" "loading $tag"
 
     probe_dir=$(state_root)/image-probe
     probe_name=$PROBE_PREFIX$(random8)
