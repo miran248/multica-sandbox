@@ -242,6 +242,7 @@ RUN set -eux; \
     test -f /opt/sbx/agent/baseline/agent/settings.json; \
     test -f /opt/sbx/agent/baseline/agent/extensions/project-memory/index.ts; \
     test -f /opt/sbx/agent/baseline/agent/extensions/project-memory/inject.sh; \
+    test -x /opt/sbx/agent/baseline/agent/bin/memory; \
     test -f /opt/sbx/agent/roles/general/agent/APPEND_SYSTEM.md; \
     test -x /usr/bin/dockerd; \
     test -x /usr/bin/tini; \
