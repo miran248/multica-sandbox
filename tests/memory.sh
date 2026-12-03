@@ -111,6 +111,57 @@ case "${1:-} ${2:-}" in
         [ -f "$DOC_DIR/$3.json" ] || exit 1
         cat "$DOC_DIR/$3.json"
         ;;
+    "doc create")
+        # A document the command opened itself — a root is created on first use.
+        title= folder= content_file=
+        shift 2
+        while [ $# -gt 0 ]; do
+            case $1 in
+                --title) title=$2; shift 2 ;;
+                --folder) folder=$2; shift 2 ;;
+                --content-file) content_file=$2; shift 2 ;;
+                --message) shift 2 ;;
+                --output) shift 2 ;;
+                *) printf 'fake multica: unsupported argument %s\n' "$1" >&2; exit 2 ;;
+            esac
+        done
+        [ -n "$title" ] && [ -n "$content_file" ] && [ -f "$content_file" ] || exit 2
+        id="doc-$(( $(jq -r '(.docs // []) | length' "${FAKE_DOC_LIST:?}") + 1 ))"
+        jq -n --arg id "$id" --arg title "$title" --arg folder "$folder" \
+            --rawfile content "$content_file" \
+            '{id:$id,title:$title,revision:1,folder_id:$folder,content:$content}' \
+            > "$DOC_DIR/$id.json" || exit 1
+        jq --arg id "$id" --arg title "$title" --arg folder "$folder" \
+            '.docs = ((.docs // []) + [{id:$id,title:$title,revision:1,folder_id:$folder}])' \
+            "$FAKE_DOC_LIST" > "$DOC_DIR/.list" || exit 1
+        mv "$DOC_DIR/.list" "$FAKE_DOC_LIST"
+        [ -z "${FAKE_CREATE_LOG:-}" ] || printf '%s\n' "$title" >> "$FAKE_CREATE_LOG"
+        printf '{"id":"%s","title":"%s"}\n' "$id" "$title"
+        ;;
+    "doc folder")
+        title=
+        shift 2
+        case ${1:-} in
+            create) shift ;;
+            *) printf 'fake multica: unsupported doc folder %s\n' "${1:-}" >&2; exit 2 ;;
+        esac
+        while [ $# -gt 0 ]; do
+            case $1 in
+                --title) title=$2; shift 2 ;;
+                --parent) shift 2 ;;
+                --output) shift 2 ;;
+                *) printf 'fake multica: unsupported argument %s\n' "$1" >&2; exit 2 ;;
+            esac
+        done
+        [ -n "$title" ] || exit 2
+        id="folder-$title"
+        jq --arg id "$id" --arg title "$title" \
+            '.folders = ((.folders // []) + [{id:$id,title:$title}])' \
+            "${FAKE_DOC_LIST:?}" > "$DOC_DIR/.list" || exit 1
+        mv "$DOC_DIR/.list" "$FAKE_DOC_LIST"
+        [ -z "${FAKE_CREATE_LOG:-}" ] || printf 'folder %s\n' "$title" >> "$FAKE_CREATE_LOG"
+        printf '{"id":"%s","title":"%s"}\n' "$id" "$title"
+        ;;
     "doc edit")
         [ $# -ge 3 ] || exit 2
         id=$3
@@ -1178,6 +1229,396 @@ check "the usage error asks for the project" grep -Fq 'audit needs a project' "$
 check "the help documents the audit" grep -Fq 'memory audit <project>' "$REPO/image/agent/baseline/agent/bin/memory"
 check "the audit reads the key injection writes" \
     grep -Fq 'memory-revision' "$REPO/image/agent/baseline/agent/extensions/project-memory/inject.sh"
+
+# ---------------------------------------------------------------------------
+# The root graph (spec 0004, D9 and D10).
+#
+# A root is a chat session, a ticket or an epic; its document holds one row per
+# run and the artifacts that run produced. Evidence is appended beside the run's
+# session file while the run is alive, and a fold publishes it — from a run that
+# survived and from a sweep over the transcripts of one that did not.
+#
+# The store here holds no memory documents at all, on purpose: the graph reads
+# and writes no store content (D12), so nothing below may need one.
+# ---------------------------------------------------------------------------
+
+# roots_store <dir> — an empty knowledge base for the graph to write roots into.
+roots_store() {
+    dir=$1
+    mkdir -p "$dir/docs" "$dir/sessions"
+    jq -n '{folders:[],docs:[]}' > "$dir/list.json"
+    use_store "$dir"
+}
+
+# root_content <dir> <title> — the document the graph opened for a root.
+root_content() {
+    id=$(jq -r --arg title "$2" '.docs[] | select(.title == $title) | .id' "$1/list.json")
+    jq -r '.content' "$1/docs/$id.json"
+}
+
+# root_ids <dir> <title> — how many documents carry one title.
+root_ids() {
+    jq -r --arg title "$2" '[.docs[] | select(.title == $title)] | length' "$1/list.json"
+}
+
+# evidence_header <file> — the run's header line.
+evidence_header() {
+    head -n 1 "$1"
+}
+
+# transcript <file> <session-id> <parent> <last-timestamp>
+#
+# A minimal Pi transcript: a session header carrying the id and, for a
+# sub-agent, the session that started it; one tool call; and a final record
+# whose timestamp and error state the caller chooses.
+transcript() {
+    file=$1
+    sid=$2
+    parent=$3
+    ended=$4
+    errored=$5
+    if [ -n "$parent" ]; then
+        printf '{"type":"session","version":3,"id":"%s","timestamp":"2026-12-03T14:39:00.000Z","cwd":"/work","parentSession":"%s"}\n' \
+            "$sid" "$parent" > "$file"
+    else
+        printf '{"type":"session","version":3,"id":"%s","timestamp":"2026-12-03T14:39:00.000Z","cwd":"/work"}\n' \
+            "$sid" > "$file"
+    fi
+    printf '{"type":"message","id":"a1","parentId":null,"timestamp":"2026-12-03T14:39:59.000Z","message":{"role":"assistant","content":[{"type":"toolCall","toolCallId":"t1","toolName":"fetch_content","input":{"url":"https://example.com/one"}}],"timestamp":1}}\n' \
+        >> "$file"
+    if [ "$errored" = yes ]; then
+        printf '{"type":"message","id":"b2","parentId":"a1","timestamp":"%s","message":{"role":"toolResult","toolCallId":"t1","toolName":"fetch_content","isError":true,"content":[{"type":"text","text":"aborted"}],"timestamp":2}}\n' \
+            "$ended" >> "$file"
+    else
+        printf '{"type":"message","id":"b2","parentId":"a1","timestamp":"%s","message":{"role":"assistant","content":[{"type":"text","text":"done"}],"stopReason":"stop","timestamp":2}}\n' \
+            "$ended" >> "$file"
+    fi
+}
+
+R=$WORK/roots
+roots_store "$R"
+SESSIONS=$R/sessions
+
+# A run with no session file keeps its evidence under the agent dir; point that
+# at the fixture, so the checks never write into a real one.
+SBX_AGENT_DIR=$WORK/agent
+export SBX_AGENT_DIR
+
+MULTICA_TICKET=mir-375
+export MULTICA_TICKET
+
+# --- a run opens its evidence where the crash will leave it -----------------
+
+transcript "$SESSIONS/2026-12-03T14-40-00_run1.jsonl" run1 "" 2026-12-03T14:40:02.000Z no
+memory roots begin --session "$SESSIONS/2026-12-03T14-40-00_run1.jsonl" \
+    --seat implementer --revision 5/6/1a2b3c4d5e6f
+EVIDENCE=$OUT
+check "begin exits 0" test "$STATUS" -eq 0
+check "begin names the evidence file it opened" \
+    test "$EVIDENCE" = "$SESSIONS/2026-12-03T14-40-00_run1.jsonl.evidence"
+check "the evidence file is beside the run's session file" test -f "$EVIDENCE"
+check "the evidence header names the root the ticket resolves" \
+    grep -Fq '"root":"ticket:mir-375"' "$EVIDENCE"
+check "the evidence header names the seat" grep -Fq '"seat":"implementer"' "$EVIDENCE"
+check "the evidence header records the revision the run read" \
+    grep -Fq '"revision":"5/6/1a2b3c4d5e6f"' "$EVIDENCE"
+check "the run id is the session's own id" grep -Fq '"run":"run1"' "$EVIDENCE"
+check "the evidence header points at the transcript the sweep will read" \
+    grep -Fq "\"session\":\"$SESSIONS/2026-12-03T14-40-00_run1.jsonl\"" "$EVIDENCE"
+
+memory roots begin --session "$SESSIONS/2026-12-03T14-40-00_run1.jsonl" --seat implementer
+check "a second begin for the same run reuses its evidence file" test "$OUT" = "$EVIDENCE"
+check "a second begin writes no second header" test "$(grep -c '"run":' "$EVIDENCE")" -eq 1
+
+# --- artifacts are appended at fetch time, once per source ------------------
+
+memory roots artifact --evidence "$EVIDENCE" --value https://example.com/a \
+    --what fetch_content --at 2026-12-03T14:40:00Z
+check "an artifact is appended to the run's evidence file" \
+    grep -Fq '"value":"https://example.com/a"' "$EVIDENCE"
+memory roots artifact --evidence "$EVIDENCE" --value https://example.com/a --what fetch_content
+check "a source fetched twice is one library row" \
+    test "$(grep -c 'example.com/a' "$EVIDENCE")" -eq 1
+memory roots artifact --evidence "$EVIDENCE" --value /work/report.json --kind path --what write
+check "a written path is an artifact of its own kind" \
+    grep -Fq '"kind":"path","value":"/work/report.json"' "$EVIDENCE"
+check "the artifact carries what it was and when" \
+    grep -Fq '"what":"fetch_content"},"at":"2026-12-03T14:40:00Z"' "$EVIDENCE"
+
+memory roots artifact --evidence "$WORK/nowhere.evidence" --value https://example.com/x
+fails "an artifact for a run that never began is refused" 'no evidence file'
+
+# --- the run's own status, written once -------------------------------------
+
+memory roots finish --evidence "$EVIDENCE"
+check "finish records the status the run claims" grep -Fq '"status":"completed"' "$EVIDENCE"
+memory roots finish --evidence "$EVIDENCE" --status failed
+check "a second finish does not overwrite the first status" \
+    test "$(grep -c '"status":' "$EVIDENCE")" -eq 1
+memory roots finish --evidence "$EVIDENCE" --status orphaned
+fails "a run may not claim orphaned by itself" 'never claims orphaned'
+
+# --- a fold publishes the run into its root ---------------------------------
+
+FAKE_CREATE_LOG=$WORK/root-creates.log
+export FAKE_CREATE_LOG
+: > "$FAKE_CREATE_LOG"
+
+memory roots fold --evidence "$EVIDENCE"
+check "fold exits 0" test "$STATUS" -eq 0
+check "the root document is created on first use" \
+    test "$(root_ids "$R" 'root — ticket:mir-375')" -eq 1
+check "the root lives in the roots folder" \
+    test "$(jq -r '[.folders[] | select(.title == "roots")] | length' "$R/list.json")" -eq 1
+check "the roots folder is created once" test "$(grep -c '^folder roots$' "$FAKE_CREATE_LOG")" -eq 1
+root_content "$R" 'root — ticket:mir-375' > "$WORK/root-ticket.md"
+check "the root document carries one row for the run" \
+    test "$(grep -c '^run: ' "$WORK/root-ticket.md")" -eq 1
+check "the row names the seat, the run, the status and the revision read" \
+    grep -Fq 'run: seat=implementer id=run1 status=completed revision=5/6/1a2b3c4d5e6f artifacts=2' \
+    "$WORK/root-ticket.md"
+check "the run's artifacts are in its root" \
+    grep -Fq 'artifact: url https://example.com/a — fetch_content — 2026-12-03T14:40:00Z' \
+    "$WORK/root-ticket.md"
+check "a written path is in its root too" \
+    grep -Fq 'artifact: path /work/report.json — write — ' "$WORK/root-ticket.md"
+check "the root document has exactly one end marker" \
+    test "$(grep -c -x 'end of root' "$WORK/root-ticket.md")" -eq 1
+
+cp "$WORK/root-ticket.md" "$WORK/root-ticket-before.md"
+memory roots fold --evidence "$EVIDENCE"
+root_content "$R" 'root — ticket:mir-375' > "$WORK/root-ticket.md"
+check "folding the same evidence twice changes nothing" \
+    cmp -s "$WORK/root-ticket-before.md" "$WORK/root-ticket.md"
+check "it says so rather than folding silently" grep -Fq 'already recorded' "$WORK/out"
+
+memory roots artifact --evidence "$EVIDENCE" --value https://example.com/late --what fetch_content
+memory roots fold --evidence "$EVIDENCE"
+root_content "$R" 'root — ticket:mir-375' > "$WORK/root-ticket.md"
+check "a run that gathered more rewrites its own row" \
+    grep -Fq 'id=run1 status=completed revision=5/6/1a2b3c4d5e6f artifacts=3' "$WORK/root-ticket.md"
+check "the rewritten row is still one row" \
+    test "$(grep -c '^run: ' "$WORK/root-ticket.md")" -eq 1
+check "the rest of the document is left alone" grep -Fq 'artifact: url https://example.com/a ' "$WORK/root-ticket.md"
+
+# --- three kinds of root, each one document, each reused --------------------
+
+transcript "$SESSIONS/2026-12-03T14-40-00_chat9.jsonl" chat9 "" 2026-12-03T14:40:03.000Z no
+unset MULTICA_TICKET
+memory roots begin --session "$SESSIONS/2026-12-03T14-40-00_chat9.jsonl" --seat general
+CHAT_EVIDENCE=$OUT
+check "a chat run resolves to a chat root" grep -Fq '"root":"chat:chat9"' "$CHAT_EVIDENCE"
+memory roots finish --evidence "$CHAT_EVIDENCE"
+memory roots fold --evidence "$CHAT_EVIDENCE"
+check "a chat session resolves to one root document" \
+    test "$(root_ids "$R" 'root — chat:chat9')" -eq 1
+memory roots fold --evidence "$CHAT_EVIDENCE"
+check "and reuses it" test "$(root_ids "$R" 'root — chat:chat9')" -eq 1
+
+EPIC_EVIDENCE=$("$MEMORY" roots begin --root epic:mir-383 --run epicrun --seat planner)
+check "an epic-scoped run resolves to an epic root" grep -Fq '"root":"epic:mir-383"' "$EPIC_EVIDENCE"
+memory roots finish --evidence "$EPIC_EVIDENCE"
+memory roots fold --evidence "$EPIC_EVIDENCE"
+memory roots fold --evidence "$EPIC_EVIDENCE"
+check "an epic resolves to one root document, created once" \
+    test "$(root_ids "$R" 'root — epic:mir-383')" -eq 1
+check "three roots are three documents" test "$(jq -r '.docs | length' "$R/list.json")" -eq 3
+check "the roots folder is still created once" \
+    test "$(grep -c '^folder roots$' "$FAKE_CREATE_LOG")" -eq 1
+
+memory roots begin --root nope:x
+fails "a root kind outside chat, ticket and epic is refused" 'a root is chat, ticket or epic'
+memory roots begin --root ticket:
+fails "a root with no id is refused" 'needs an id'
+
+# --- the reference crash, replayed ------------------------------------------
+#
+# A sub-agent torn down 261 ms after its parent's final record, with eighteen
+# fetched sources in its transcript. The child wrote no status of its own — it
+# was not there to — so the sweep classifies it, and its sources are still
+# reachable from the root it belonged to.
+
+CRASH=$WORK/crash
+mkdir -p "$CRASH"
+PARENT=$CRASH/parent.jsonl
+transcript "$PARENT" parent1 "" 2026-12-03T14:40:01.402Z no
+CHILD=$CRASH/child.jsonl
+transcript "$CHILD" child1 "$PARENT" 2026-12-03T14:40:01.663Z yes
+CHILD_EVIDENCE=$CRASH/child.jsonl.evidence
+"$MEMORY" roots begin --session "$CHILD" --root ticket:mir-375 --seat implementer \
+    --revision 5/6/1a2b3c4d5e6f > /dev/null
+for n in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18; do
+    "$MEMORY" roots artifact --evidence "$CHILD_EVIDENCE" \
+        --value "https://example.com/source-$n" --what fetch_content \
+        --at 2026-12-03T14:40:00Z
+done
+check "the child registered eighteen sources" \
+    test "$(grep -c 'source-' "$CHILD_EVIDENCE")" -eq 18
+check "the child wrote no status of its own" \
+    test "$(grep -c '"status":' "$CHILD_EVIDENCE")" -eq 0
+
+memory roots sweep --sessions "$CRASH"
+check "the sweep exits 0" test "$STATUS" -eq 0
+root_content "$R" 'root — ticket:mir-375' > "$WORK/root-crash.md"
+check "the torn-down run is reachable from its root" grep -Fq 'id=child1' "$WORK/root-crash.md"
+check "it is marked orphaned, not failed" \
+    grep -Fq 'run: seat=implementer id=child1 status=orphaned revision=5/6/1a2b3c4d5e6f artifacts=18' \
+    "$WORK/root-crash.md"
+check "the delta to the parent's last record is recorded" grep -Fq 'delta=261' "$WORK/root-crash.md"
+check "its eighteen sources are attached to the root" \
+    test "$(grep -c 'artifact: url https://example.com/source-' "$WORK/root-crash.md")" -eq 18
+check "no run is marked failed" test "$(grep -c 'status=failed' "$WORK/root-crash.md")" -eq 0
+
+# The sweep is idempotent: the same transcripts produce the same document.
+cp "$WORK/root-crash.md" "$WORK/root-crash-before.md"
+memory roots sweep --sessions "$CRASH"
+root_content "$R" 'root — ticket:mir-375' > "$WORK/root-crash.md"
+check "sweeping twice produces the same root document" \
+    cmp -s "$WORK/root-crash-before.md" "$WORK/root-crash.md"
+check "sweeping twice adds no row" test "$(grep -c '^run: ' "$WORK/root-crash.md")" -eq 2
+check "the sweep reports what it read" grep -Fq 'already recorded' "$WORK/out"
+
+# --- a status a run wrote itself is never overwritten -----------------------
+
+OWN=$WORK/own-status
+mkdir -p "$OWN"
+transcript "$OWN/failed.jsonl" failed1 "" 2026-12-03T14:41:00.000Z yes
+OWN_EVIDENCE=$OWN/failed.jsonl.evidence
+"$MEMORY" roots begin --session "$OWN/failed.jsonl" --root ticket:mir-376 > /dev/null
+"$MEMORY" roots finish --evidence "$OWN_EVIDENCE" --status failed > /dev/null
+memory roots sweep --sessions "$OWN"
+root_content "$R" 'root — ticket:mir-376' > "$WORK/root-own.md"
+check "a status the run wrote is what the ledger keeps" grep -Fq 'id=failed1 status=failed' "$WORK/root-own.md"
+check "the sweep did not reclassify it" test "$(grep -c 'status=completed' "$WORK/root-own.md")" -eq 0
+
+# --- classification without a claimed status --------------------------------
+
+CLASSIFY=$WORK/classify
+mkdir -p "$CLASSIFY"
+# An error far from its parent's end is the run's own failure, not teardown.
+transcript "$CLASSIFY/late-parent.jsonl" lateparent "" 2026-12-03T14:30:00.000Z no
+transcript "$CLASSIFY/late.jsonl" late1 "$CLASSIFY/late-parent.jsonl" 2026-12-03T14:41:00.000Z yes
+"$MEMORY" roots begin --session "$CLASSIFY/late.jsonl" --root ticket:mir-377 > /dev/null
+# A run that ended cleanly is completed.
+transcript "$CLASSIFY/clean.jsonl" clean1 "" 2026-12-03T14:41:05.000Z no
+"$MEMORY" roots begin --session "$CLASSIFY/clean.jsonl" --root ticket:mir-378 > /dev/null
+memory roots sweep --sessions "$CLASSIFY"
+root_content "$R" 'root — ticket:mir-377' > "$WORK/root-late.md"
+check "an error far from the parent's end is failed, not orphaned" \
+    grep -Fq 'id=late1 status=failed' "$WORK/root-late.md"
+check "and records no teardown delta" test "$(grep -c 'delta=' "$WORK/root-late.md")" -eq 0
+root_content "$R" 'root — ticket:mir-378' > "$WORK/root-clean.md"
+check "a run that ended cleanly is completed" grep -Fq 'id=clean1 status=completed' "$WORK/root-clean.md"
+
+# An interrupted run did not finish, however cleanly its transcript ends: the
+# stop reason the platform records is what says so, and the run's own hook does
+# not claim a status for an aborted session.
+cat > "$CLASSIFY/aborted.jsonl" <<'ABORTED'
+{"type":"session","version":3,"id":"aborted1","timestamp":"2026-12-03T14:39:00.000Z","cwd":"/work"}
+{"type":"message","id":"a1","parentId":null,"timestamp":"2026-12-03T14:41:10.000Z","message":{"role":"assistant","content":[{"type":"text","text":"partial"}],"stopReason":"aborted","timestamp":2}}
+ABORTED
+"$MEMORY" roots begin --session "$CLASSIFY/aborted.jsonl" --root ticket:mir-381 > /dev/null
+memory roots sweep --sessions "$CLASSIFY"
+root_content "$R" 'root — ticket:mir-381' > "$WORK/root-aborted.md"
+check "an aborted run is not recorded completed" \
+    grep -Fq 'id=aborted1 status=failed' "$WORK/root-aborted.md"
+
+# --- a run that fetched and registered nothing is a finding -----------------
+
+LOST=$WORK/lost
+mkdir -p "$LOST"
+transcript "$LOST/lost.jsonl" lost1 "" 2026-12-03T14:42:00.000Z no
+"$MEMORY" roots begin --session "$LOST/lost.jsonl" --root ticket:mir-379 > /dev/null
+memory roots sweep --sessions "$LOST"
+check "the finding names the run" grep -Fq 'run lost1' "$WORK/err"
+check "the finding names the root" grep -Fq 'root — ticket:mir-379' "$WORK/err"
+check "the finding says what was missing" grep -Fq 'registered none' "$WORK/err"
+root_content "$R" 'root — ticket:mir-379' > "$WORK/root-lost.md"
+check "the run is still recorded, with no artifacts" \
+    grep -Fq 'id=lost1 status=completed revision=unstamped artifacts=0' "$WORK/root-lost.md"
+
+# --- a torn final line loses nothing before it ------------------------------
+
+TORN=$WORK/torn
+mkdir -p "$TORN"
+transcript "$TORN/torn.jsonl" torn1 "" 2026-12-03T14:42:30.000Z no
+TORN_EVIDENCE=$TORN/torn.jsonl.evidence
+"$MEMORY" roots begin --session "$TORN/torn.jsonl" --root ticket:mir-380 > /dev/null
+"$MEMORY" roots artifact --evidence "$TORN_EVIDENCE" --value https://example.com/kept --what fetch_content > /dev/null
+printf '{"artifact":{"kind":"url","valu' >> "$TORN_EVIDENCE"
+memory roots fold --evidence "$TORN_EVIDENCE"
+check "a truncated final line does not stop the fold" test "$STATUS" -eq 0
+root_content "$R" 'root — ticket:mir-380' > "$WORK/root-torn.md"
+check "everything written before the tear survives" \
+    grep -Fq 'artifact: url https://example.com/kept' "$WORK/root-torn.md"
+
+# --- the sweep refuses to classify a run that may still be alive ------------
+
+memory roots sweep --sessions "$CLASSIFY" --min-age 3600
+check "a run younger than --min-age is left for a later sweep" \
+    grep -Fq 'skipped' "$WORK/out"
+
+# --- a default sweep looks where the runs actually ran ----------------------
+#
+# The launcher mounts a run's own session directory and hands Pi its file, so the
+# transcript — and the evidence beside it — is not always under the agent dir. A
+# sweep with no --sessions has to find it anyway, which is what `begin` recording
+# the directory is for.
+
+OUTSIDE=$WORK/outside/sessions
+mkdir -p "$OUTSIDE"
+OUTSIDE_P=$(cd "$OUTSIDE" && pwd -P)
+transcript "$OUTSIDE/r1.jsonl" outside1 "" 2026-12-03T14:43:00.000Z no
+"$MEMORY" roots begin --session "$OUTSIDE/r1.jsonl" --root ticket:mir-382 > /dev/null
+"$MEMORY" roots begin --session "$OUTSIDE/r1.jsonl" --root ticket:mir-382 > /dev/null
+check "begin records the directory it put the evidence in" \
+    grep -Fqx "$OUTSIDE_P" "$SBX_AGENT_DIR/agent/roots/evidence-dirs"
+check "a directory is recorded once, however many runs open evidence in it" \
+    test "$(grep -c -F -x "$OUTSIDE_P" "$SBX_AGENT_DIR/agent/roots/evidence-dirs")" -eq 1
+memory roots sweep
+check "a sweep with no --sessions exits 0" test "$STATUS" -eq 0
+root_content "$R" 'root — ticket:mir-382' > "$WORK/root-outside.md"
+check "a default sweep finds evidence left outside the agent dir" \
+    grep -Fq 'id=outside1 status=completed' "$WORK/root-outside.md"
+check "and says how many directories it walked" grep -Fq 'directories' "$WORK/out"
+
+# --- D12: the graph is not the store ---------------------------------------
+#
+# The same transcripts, once with injection switched off. Nothing about the
+# roots, the artifacts or the classification may differ: the switch turns off
+# injection, and the graph is not injection.
+
+SWITCHED=$WORK/switched
+roots_store "$SWITCHED"
+cp -R "$CRASH"/. "$SWITCHED/sessions/"
+export MULTICA_MEMORY_DISABLE=1
+memory roots sweep --sessions "$SWITCHED/sessions"
+check "the sweep runs with the store switched off" test "$STATUS" -eq 0
+unset MULTICA_MEMORY_DISABLE
+root_content "$SWITCHED" 'root — ticket:mir-375' > "$WORK/root-switched.md"
+check "the same roots, artifacts and classification are produced" \
+    test "$(grep '^run: .*id=child1' "$WORK/root-crash-before.md")" \
+       = "$(grep '^run: .*id=child1' "$WORK/root-switched.md")"
+check "the switched-off sweep attaches the same eighteen sources" \
+    test "$(grep -c 'artifact: url https://example.com/source-' "$WORK/root-switched.md")" -eq 18
+check "the switched-off sweep adds no row the other does not hold" \
+    test "$(grep -c '^run: ' "$WORK/root-switched.md")" -eq 1
+check "the switched-off store still holds no memory document" \
+    test "$(jq -r '[.docs[] | select(.title | startswith("memory"))] | length' "$SWITCHED/list.json")" -eq 0
+check "the graph has no kill switch of its own" \
+    test "$(grep -c 'MULTICA_MEMORY_DISABLE:-' "$MEMORY")" -eq 0
+check "the switch is injection's alone" \
+    grep -Fq 'MULTICA_MEMORY_DISABLE' "$REPO/image/agent/baseline/agent/extensions/project-memory/inject.sh"
+check "and the extension runs the graph with it on or off" \
+    grep -Fq 'MULTICA_MEMORY_DISABLE !== DISABLED' "$REPO/image/agent/baseline/agent/extensions/project-memory/index.ts"
+
+# --- the help is the contract -----------------------------------------------
+
+check "the help routes to the root graph" grep -Fq 'memory roots <verb>' "$MEMORY"
+check "roots has its own help" grep -Fq 'memory roots sweep' "$MEMORY"
+check "the help names the evidence file" grep -Fq '<session>.evidence' "$MEMORY"
+check "the help keeps the two sweeps apart" \
+    grep -Fq 'The sweep never restarts anything' "$MEMORY"
 
 printf '# %s passed, %s failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]

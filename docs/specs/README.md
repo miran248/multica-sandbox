@@ -5,9 +5,10 @@ approved it at a commit.
 
 - [0004 — Project memory: one curated store per repository, injected at run
   start](0004-project-memory.md) ([MIR-368](https://multica.ai/miran248/issues/MIR-368))
-  — approved on MIR-368 and released to `main` by
-  [MIR-376](https://multica.ai/miran248/issues/MIR-376), slice A of two; slice B,
-  the root graph, releases from [MIR-383](https://multica.ai/miran248/issues/MIR-383)
+  — approved on MIR-368 and released to `main` in two slices:
+  [MIR-376](https://multica.ai/miran248/issues/MIR-376) released the store and
+  its injection, [MIR-385](https://multica.ai/miran248/issues/MIR-385) released
+  the root graph from [MIR-383](https://multica.ai/miran248/issues/MIR-383)
   under the same contract. The decision is
   [ADR 0004](../adr/0004-project-memory.md).
 - [0003 — Sandbox-native harness: Pi per run in Docker Sandboxes](0003-docker-sandboxes-harness.md)
