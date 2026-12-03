@@ -1510,6 +1510,19 @@ check "and records no teardown delta" test "$(grep -c 'delta=' "$WORK/root-late.
 root_content "$R" 'root — ticket:mir-378' > "$WORK/root-clean.md"
 check "a run that ended cleanly is completed" grep -Fq 'id=clean1 status=completed' "$WORK/root-clean.md"
 
+# An interrupted run did not finish, however cleanly its transcript ends: the
+# stop reason the platform records is what says so, and the run's own hook does
+# not claim a status for an aborted session.
+cat > "$CLASSIFY/aborted.jsonl" <<'ABORTED'
+{"type":"session","version":3,"id":"aborted1","timestamp":"2026-12-03T14:39:00.000Z","cwd":"/work"}
+{"type":"message","id":"a1","parentId":null,"timestamp":"2026-12-03T14:41:10.000Z","message":{"role":"assistant","content":[{"type":"text","text":"partial"}],"stopReason":"aborted","timestamp":2}}
+ABORTED
+"$MEMORY" roots begin --session "$CLASSIFY/aborted.jsonl" --root ticket:mir-381 > /dev/null
+memory roots sweep --sessions "$CLASSIFY"
+root_content "$R" 'root — ticket:mir-381' > "$WORK/root-aborted.md"
+check "an aborted run is not recorded completed" \
+    grep -Fq 'id=aborted1 status=failed' "$WORK/root-aborted.md"
+
 # --- a run that fetched and registered nothing is a finding -----------------
 
 LOST=$WORK/lost

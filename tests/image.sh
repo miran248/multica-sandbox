@@ -148,6 +148,20 @@ check "the entrypoint gates the seed on the image digest" \
     contains '[ "$seeded" != "$digest" ]' "$ENTRYPOINT"
 check "the memory writer is in the baseline" \
     test -x "$REPO/image/agent/baseline/agent/bin/memory"
+
+# The extension's hook shapes are the pinned client's (`pi_version` in the
+# manifest), and two of them are easy to get wrong: only
+# `tool_execution_start` carries the call's `args`, and `session_shutdown` fires
+# for a replaced session as well as for a quit. CI runs no TypeScript, so these
+# three assert the shapes the harness actually sends where a compile would.
+check "the artifact hook reads tool arguments only where Pi sends them" \
+    test "$(grep -c 'event.args' "$EXTENSION_DIR/index.ts")" -eq 1
+check "the start hook keeps what it read for the end hook" \
+    grep -Fq 'artifactsByCall.set(event.toolCallId, artifacts)' "$EXTENSION_DIR/index.ts"
+check "a run claims a status only when the session quit" \
+    grep -Fq 'event.reason === "quit"' "$EXTENSION_DIR/index.ts"
+check "an aborted run claims no status" \
+    grep -Fq 'aborted = event.aborted' "$EXTENSION_DIR/index.ts"
 check "the memory writer is a shell script" \
     contains '#!/bin/sh' "$REPO/image/agent/baseline/agent/bin/memory"
 check "the memory writer is documented" \

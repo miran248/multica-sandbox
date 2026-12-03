@@ -26,6 +26,11 @@
  * revision column reads `unstamped`, because injection is what reads a
  * revision (spec 0004, D12). That is the whole point of the switch being the
  * off arm of a comparison.
+ *
+ * Two event shapes here are easy to get wrong, so both are commented where they
+ * are used: `tool_execution_end` carries no `args` — only
+ * `tool_execution_start` does — and `session_shutdown` fires for a replaced or
+ * forked session as well as for a quit.
  */
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
@@ -107,6 +112,15 @@ export default function projectMemory(pi: ExtensionAPI): void {
 	let evidence: string | undefined;
 	let finished = false;
 	let dirty = false;
+	/** Set by `agent_settled`, read when the session ends. */
+	let aborted = false;
+	/**
+	 * What a call fetched, computed while the arguments are still available.
+	 * `tool_execution_end` carries the result and no arguments, so this map is
+	 * the only place an artifact can be read from; a call that never ends is
+	 * left behind rather than dropped, and a process that dies takes it with it.
+	 */
+	const artifactsByCall = new Map<string, Array<{ kind: "url" | "path"; value: string }>>();
 
 	async function memory(args: string[], timeout: number) {
 		const binary = memoryPath();
@@ -197,13 +211,24 @@ export default function projectMemory(pi: ExtensionAPI): void {
 		if (evidence) return;
 		evidence = await beginRun(sessionFile, revision);
 		dirty = evidence !== undefined;
+		aborted = false;
+	});
+
+	// The arguments are here and nowhere later: `tool_execution_end` carries the
+	// result, the name and whether it failed, but not the input.
+	pi.on("tool_execution_start", async (event) => {
+		if (!evidence) return;
+		const artifacts = artifactsOf(event.toolName, event.args);
+		if (artifacts.length > 0) artifactsByCall.set(event.toolCallId, artifacts);
 	});
 
 	// Every finalized call, so a fetch that landed is recorded even if the next
 	// thing that happens is the sandbox disappearing.
 	pi.on("tool_execution_end", async (event) => {
+		const artifacts = artifactsByCall.get(event.toolCallId) ?? [];
+		artifactsByCall.delete(event.toolCallId);
 		if (!evidence || event.isError) return;
-		for (const artifact of artifactsOf(event.toolName, event.args)) {
+		for (const artifact of artifacts) {
 			const result = await memory(
 				[
 					"artifact",
@@ -225,16 +250,23 @@ export default function projectMemory(pi: ExtensionAPI): void {
 
 	// A settled turn publishes what it gathered, so a root is current without
 	// waiting for the sweep. Nothing is published when nothing was gathered.
-	pi.on("agent_settled", async () => {
+	pi.on("agent_settled", async (event) => {
+		aborted = event.aborted;
 		if (dirty) await fold();
 	});
 
 	// The end of the session: the status the run claims for itself, then the
 	// fold that carries it. A run that never gets here leaves the status to the
 	// sweep, which classifies it from the transcript — and never restarts it.
-	pi.on("session_shutdown", async () => {
+	//
+	// Only a quit is the end of the run: `new`, `resume`, `fork` and `reload`
+	// replace the session under a live run, and an aborted run ended because
+	// something stopped it — a status written there would be `completed` for a
+	// run nobody finished. Not writing one is not losing it: the transcript is
+	// still there and the sweep classifies it.
+	pi.on("session_shutdown", async (event) => {
 		if (!evidence) return;
-		if (!finished) {
+		if (!finished && event.reason === "quit" && !aborted) {
 			finished = true;
 			const result = await memory(
 				["finish", "--evidence", evidence, "--status", "completed"],

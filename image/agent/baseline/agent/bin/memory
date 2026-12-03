@@ -180,9 +180,14 @@ THE ROOT
   path, what it was and when.
 
   `begin` resolves the root in this order: --root, MULTICA_ROOT, MULTICA_TICKET
-  as `ticket:<key>`, then the run's session as `chat:<session id>`. An
-  epic-scoped run names its epic with --root (or MULTICA_ROOT). The document is
-  created on first use and reused afterwards; nothing has to exist beforehand.
+  as `ticket:<key>`, then the run's session as `chat:<session id>`. A run under
+  a ticket is rooted at that ticket, which is the scope it serves. An
+  epic-scoped run names its epic with --root (or MULTICA_ROOT) — and that is the
+  limit today: the launcher exports MULTICA_TICKET and no MULTICA_ROOT, so no
+  run resolves to an epic root on its own. The epic's document is written by an
+  explicit `memory roots begin --root epic:<key>`, and a launcher change that
+  exports MULTICA_ROOT needs no change here. The document is created on first
+  use and reused afterwards; nothing has to exist beforehand.
 
 THE EVIDENCE FILE
   `begin` opens a run's evidence file beside the run's session file —
@@ -207,9 +212,10 @@ FOLDING
   within 2000 ms of its parent's last record — the session header's
   `parentSession` — was orphaned by teardown, not failed by its own logic. The
   delta between the two last records is recorded on the run's row. A run that
-  ends without an error is completed; a run that ends in an error but not
-  alongside its parent is failed. `--min-age` skips a run whose evidence is
-  newer than N seconds, for a sweep that must not classify a live run.
+  ends in an error, or on an aborted stop reason, is not completed: alongside
+  its parent's end it was orphaned, anywhere else it failed. `--min-age` skips
+  a run whose evidence is newer than N seconds, for a sweep that must not
+  classify a live run.
 
   The sweep never restarts anything and never overwrites a status a run wrote
   itself. A run that fetched sources and registered none is reported as a
@@ -997,10 +1003,17 @@ classify_run() {
         return 0
     fi
     ended=$(printf '%s' "$last" | jq -r '.timestamp // empty' 2>/dev/null)
+    # A run that did not finish: a tool result the platform marked as an error,
+    # an error record, or an assistant message whose stop reason is `error` or
+    # `aborted` — the last is what an interrupted run leaves, and it is not
+    # `completed` however cleanly the transcript ends.
     errored=$(printf '%s' "$last" | jq -r '
         if ((.message.role? // "") == "toolResult" and (.message.isError? // false))
             or (.isError? // false)
-            or ((.type? // "") == "error") then "1" else "" end' 2>/dev/null)
+            or ((.type? // "") == "error")
+            or ((.message.stopReason? // "") == "error")
+            or ((.message.stopReason? // "") == "aborted")
+        then "1" else "" end' 2>/dev/null)
     if [ -z "$errored" ]; then
         printf 'completed'
         return 0

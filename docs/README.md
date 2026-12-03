@@ -131,7 +131,12 @@
   and its artifact count; and the artifacts themselves, each with the URL or
   path, what it was and when. `roots begin` resolves the root from `--root`
   (`MULTICA_ROOT`), the launcher's `MULTICA_TICKET` as `ticket:<key>`, or the
-  run's session as `chat:<session id>`; an epic-scoped run names its epic. The
+  run's session as `chat:<session id>`. A run under a ticket is rooted at that
+  ticket, the scope it serves; an epic-scoped run names its epic with `--root`.
+  That is the limit of the epic kind: the launcher exports `MULTICA_TICKET` and
+  no `MULTICA_ROOT`, so no run resolves to an epic root by itself — the epic's
+  document is written by an explicit `memory roots begin --root epic:<key>`, and
+  a launcher change that exports `MULTICA_ROOT` needs no change here. The
   document is created on first use and reused afterwards — a root has no
   curator, so nothing has to exist beforehand.
 
@@ -145,9 +150,12 @@
   whose last record is an error and whose transcript ends within 2000 ms of
   its parent's last record — the session header's `parentSession` — was
   orphaned by teardown, not failed by its own logic, and the delta between the
-  two records is kept on its row. A run that ends without an error is
-  completed; one that ends in an error away from its parent is failed. A status
-  a run wrote itself is never overwritten, and the sweep never restarts
+  two records is kept on its row. A run that ends in an error, or on the
+  `aborted` stop reason an interrupted run leaves, is not completed: alongside
+  its parent's end it was orphaned, anywhere else it failed. The extension
+  claims `completed` only when the session quit and the run was not aborted, so
+  a replaced or interrupted session is classified rather than asserted. A
+  status a run wrote itself is never overwritten, and the sweep never restarts
   anything. `--min-age` leaves a run younger than N seconds for a later sweep,
   for a sweep that must not classify a live run. A run that fetched sources and
   registered none is reported as a finding naming the run and its root.
