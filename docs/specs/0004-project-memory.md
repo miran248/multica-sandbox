@@ -2,12 +2,19 @@
 
 Status: approved; merged into [MIR-368](https://multica.ai/miran248/issues/MIR-368)
 and released to `main` by [MIR-376](https://multica.ai/miran248/issues/MIR-376).
-Slice A is released; slice B is approved and releases separately, from its own
-integration branch.
+Both slices are released: slice A by
+[MIR-376](https://multica.ai/miran248/issues/MIR-376), slice B by
+[MIR-383](https://multica.ai/miran248/issues/MIR-383)'s release
+[MIR-385](https://multica.ai/miran248/issues/MIR-385) at `b6a2da4`, on the image
+pin [MIR-391](https://multica.ai/miran248/issues/MIR-391) records:
+`sbx-pi:1.6.0-18`,
+`sha256:e8c1d2c57754079d3c6e7ecd1801a2a7d94bce8b4ab513357e45504ab930819f`,
+built `2026-12-03T19:30:44Z`.
 Epic: [MIR-368](https://multica.ai/miran248/issues/MIR-368) — slice A, the
 store and the readbacks.
 Slice: [MIR-383](https://multica.ai/miran248/issues/MIR-383) — slice B, the
-root graph, released separately.
+root graph, released by
+[MIR-385](https://multica.ai/miran248/issues/MIR-385) at `b6a2da4`.
 `integration: MIR-368` — the spec pull request targets slice A's branch; slice
 B's integration is `MIR-383`.
 Decision: [ADR 0004](../adr/0004-project-memory.md).
