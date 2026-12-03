@@ -1582,6 +1582,48 @@ check "a default sweep finds evidence left outside the agent dir" \
     grep -Fq 'id=outside1 status=completed' "$WORK/root-outside.md"
 check "and says how many directories it walked" grep -Fq 'directories' "$WORK/out"
 
+# --- a default sweep always walks the agent dir as itself -------------------
+#
+# The dirs file is a list of lines, but `agent_dir` prints a path fragment with
+# no newline for the callers that compose it into a larger path. Written
+# straight into the list it glued the agent dir to the first registered
+# directory; with a registry of one entry that left a single path that names
+# nothing, and a bare sweep died instead of folding the agent dir's evidence.
+
+SAVED_AGENT_DIR=$SBX_AGENT_DIR
+SBX_AGENT_DIR=$WORK/sweep-agent
+export SBX_AGENT_DIR
+SWEEP_SESSIONS=$WORK/one-registry/sessions
+mkdir -p "$SWEEP_SESSIONS" "$SBX_AGENT_DIR/agent/roots"
+SWEEP_AGENT_EVIDENCE=$SBX_AGENT_DIR/agent/roots/agentrun.evidence
+transcript "$SWEEP_SESSIONS/agentrun.jsonl" agentrun "" 2026-12-03T15:00:02.000Z no
+transcript "$SWEEP_SESSIONS/outsiderun.jsonl" outsiderun "" 2026-12-03T15:01:02.000Z no
+"$MEMORY" roots begin --evidence "$SWEEP_AGENT_EVIDENCE" \
+    --session "$SWEEP_SESSIONS/agentrun.jsonl" --root ticket:mir-390 > /dev/null
+"$MEMORY" roots begin --session "$SWEEP_SESSIONS/outsiderun.jsonl" \
+    --root ticket:mir-391 > /dev/null
+SWEEP_SESSIONS_P=$(cd "$SWEEP_SESSIONS" && pwd -P)
+printf '%s\n' "$SWEEP_SESSIONS_P" > "$SBX_AGENT_DIR/agent/roots/evidence-dirs"
+memory roots sweep
+check "a bare sweep with a one-entry registry exits 0" test "$STATUS" -eq 0
+root_content "$R" 'root — ticket:mir-390' > "$WORK/root-agent-dir.md"
+check "a bare sweep folds evidence under the agent dir" \
+    grep -Fq 'id=agentrun status=completed' "$WORK/root-agent-dir.md"
+root_content "$R" 'root — ticket:mir-391' > "$WORK/root-one-registry.md"
+check "and folds evidence under the one registered directory" \
+    grep -Fq 'id=outsiderun status=completed' "$WORK/root-one-registry.md"
+check "and walked both directories" grep -Fq 'under 2 directories' "$WORK/out"
+
+# Neither the agent dir nor anything in the registry exists: the refusal is
+# still the answer, not a silent exit 0.
+SBX_AGENT_DIR=$WORK/no-agent
+memory roots sweep
+fails "a bare sweep with nothing to walk still refuses" \
+    'no session directory to sweep'
+
+SBX_AGENT_DIR=$SAVED_AGENT_DIR
+export SBX_AGENT_DIR
+
 # --- a run's identity is its session, not the file it was written to --------
 #
 # `roots begin` runs from `before_agent_start`, before Pi has written the

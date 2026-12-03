@@ -1193,8 +1193,12 @@ record_evidence_dir() {
 # default_sweep_dirs — where a sweep with no --sessions looks: the agent dir,
 # which holds the evidence of a run with no session file, then every directory a
 # run has opened evidence in.
+#
+# `agent_dir` prints a path fragment and no newline, for the callers that
+# compose it into a larger path, so this list emits the line itself: written
+# straight out it glued the agent dir to the first registry entry.
 default_sweep_dirs() {
-    agent_dir
+    printf '%s\n' "$(agent_dir)"
     registry=$(evidence_registry)
     [ -f "$registry" ] && LC_ALL=C awk 'NF && !seen[$0]++' "$registry"
     return 0
