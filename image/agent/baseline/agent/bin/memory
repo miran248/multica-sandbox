@@ -180,8 +180,10 @@ THE ROOT
   path, what it was and when.
 
   `begin` resolves the root in this order: --root, MULTICA_ROOT, MULTICA_TICKET
-  as `ticket:<key>`, then the run's session as `chat:<session id>`. A run under
-  a ticket is rooted at that ticket, which is the scope it serves. An
+  as `ticket:<key>`, then the run's own id as `chat:<id>` — the session id its
+  caller passes as --run, which exists before the session file has a header —
+  and else the id in the session file's header, or the name the file carries. A
+  run under a ticket is rooted at that ticket, which is the scope it serves. An
   epic-scoped run names its epic with --root (or MULTICA_ROOT) — and that is the
   limit today: the launcher exports MULTICA_TICKET and no MULTICA_ROOT, so no
   run resolves to an epic root on its own. The epic's document is written by an
@@ -216,6 +218,13 @@ FOLDING
   its parent's end it was orphaned, anywhere else it failed. `--min-age` skips
   a run whose evidence is newer than N seconds, for a sweep that must not
   classify a live run.
+
+  The header keeps the session at the path it had inside the run's sandbox, so a
+  fold or a sweep on the host resolves that path beside the evidence file — the
+  same transcript, at its path here — instead of reading a string this host
+  cannot open. A transcript that is genuinely absent is not guessed at: the run
+  is recorded `unknown`, the sweep says which path it looked for, and nothing is
+  classified as failure on a missing file.
 
   With no --sessions, `sweep` looks in the agent dir and in every directory a
   run has opened evidence in: a run's session file is not always under the agent
@@ -990,16 +999,50 @@ session_parent() {
         | head -n 1
 }
 
-# classify_run <session> — the status a transcript proves, and for an orphan the
-# delta between its last record and its parent's. One line: `<status>` or
-# `<status> <delta-ms>`.
+# resolve_transcript <evidence-file> <recorded-session> — the transcript on this
+# host, or the recorded string when there is none.
+#
+# An evidence header keeps the session at the path it had inside the run's
+# sandbox: Pi writes it under the run's home, `/home/agent/.pi/…`, which on the
+# host is the mounted agent dir. That string is not a path a sweep here can
+# open, and the transcript it names is the same file the evidence sits beside —
+# `begin` writes the evidence next to the session, or under the agent dir's
+# `roots/` with the sessions tree one level over. So the recorded path is tried
+# as written, then by name in those places. A genuinely absent transcript comes
+# back as the recorded string, which the caller reads as absent.
+resolve_transcript() {
+    recorded=$2
+    [ -n "$recorded" ] || return 0
+    if [ -f "$recorded" ]; then
+        printf '%s' "$recorded"
+        return 0
+    fi
+    base=$(basename "$recorded")
+    dir=$(dirname "$1")
+    for candidate in \
+        "$dir/$base" \
+        "$dir/sessions/$base" \
+        "$dir/../sessions/$base" \
+        "$dir"/../sessions/*/"$base"; do
+        if [ -f "$candidate" ]; then
+            printf '%s' "$candidate"
+            return 0
+        fi
+    done
+    printf '%s' "$recorded"
+}
+
+# classify_run <evidence-file> <session> — the status a transcript proves, and
+# for an orphan the delta between its last record and its parent's. One line:
+# `<status>` or `<status> <delta-ms>`. Both transcripts are resolved against the
+# evidence file first: the header records sandbox paths on both sides.
 #
 # A run whose last record is an error was cut off, but only a run cut off
 # alongside its parent was orphaned by teardown: an error far from the parent's
 # end is the run's own failure, and the ledger's value is that the two are not
 # the same row (spec 0004, D10).
 classify_run() {
-    session=$1
+    session=$(resolve_transcript "$1" "$2")
     if [ ! -f "$session" ]; then
         printf 'unknown'
         return 0
@@ -1025,7 +1068,7 @@ classify_run() {
         printf 'completed'
         return 0
     fi
-    parent=$(session_parent "$session")
+    parent=$(resolve_transcript "$1" "$(session_parent "$session")")
     if [ -n "$parent" ] && [ -f "$parent" ] && [ -n "$ended" ]; then
         parent_ended=$(last_record "$parent" | jq -r '.timestamp // empty' 2>/dev/null)
         if [ -n "$parent_ended" ]; then
@@ -1163,6 +1206,12 @@ resolve_root_ref() {
         ref=$MULTICA_ROOT
     elif [ -n "${MULTICA_TICKET:-}" ]; then
         ref="ticket:${MULTICA_TICKET}"
+    elif [ -n "$run_option" ]; then
+        # A run's own id is its session id, and the caller passes it before the
+        # session file has a header to read it from. Keying the chat root by the
+        # file name instead gave a sub-agent's root the same name as its
+        # parent's.
+        ref="chat:$(sanitize "$run_option")"
     elif [ -n "$session_option" ]; then
         ref="chat:$(session_key "$session_option")"
     else
@@ -1302,22 +1351,34 @@ fold_one() {
     FOLD_STATE=skipped
     FOLD_FINDING=0
     read_evidence "$evidence" || return 1
+    # Resolved once, and used for the classification and for the finding: the
+    # header's path is the sandbox's, the file is beside the evidence.
+    transcript=$(resolve_transcript "$evidence" "$ev_session")
 
     if [ -n "$ev_status" ]; then
         # A status the run wrote itself is the ledger's, and is never replaced.
         fold_status=$ev_status
         fold_delta=
     else
-        classified=$(classify_run "$ev_session")
+        classified=$(classify_run "$evidence" "$transcript")
         fold_status=${classified%% *}
         fold_delta=
         case $classified in
             *' '*) fold_delta=${classified#* } ;;
         esac
     fi
+    if [ "$fold_status" = unknown ] && [ -z "$ev_status" ]; then
+        if [ -z "$transcript" ]; then
+            printf 'note: run %s under %s recorded no session; its status stays unknown\n' \
+                "$ev_run" "$(root_title "$ev_root")" >&2
+        elif [ ! -f "$transcript" ]; then
+            printf 'note: run %s under %s has no transcript at %s; its status stays unknown\n' \
+                "$ev_run" "$(root_title "$ev_root")" "$transcript" >&2
+        fi
+    fi
 
     if [ -z "$ev_artifacts" ]; then
-        fetched=$(transcript_fetched "$ev_session")
+        fetched=$(transcript_fetched "$transcript")
         if [ "${fetched:-0}" -gt 0 ] 2>/dev/null; then
             printf 'finding: run %s under %s registered none of the %s sources its transcript shows it fetched\n' \
                 "$ev_run" "$(root_title "$ev_root")" "$fetched" >&2

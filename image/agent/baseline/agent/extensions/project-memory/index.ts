@@ -145,10 +145,20 @@ export default function projectMemory(pi: ExtensionAPI): void {
 	 * Open this run's evidence file. Runs whether or not injection is on: the
 	 * graph is not the store (spec 0004, D12), and a kill-switch arm that dropped
 	 * its roots would not be a control for memory.
+	 *
+	 * The run id is the session id Pi hands us, not what the file will be called:
+	 * this runs from `before_agent_start`, before the session header is written,
+	 * so a `begin` left to read the header keyed the row by the file name — a
+	 * sub-agent's `session` colliding with its parent's.
 	 */
-	async function beginRun(sessionFile: string | undefined, revision: string | undefined) {
+	async function beginRun(
+		sessionFile: string | undefined,
+		sessionId: string | undefined,
+		revision: string | undefined,
+	) {
 		const args: string[] = [];
 		if (sessionFile) args.push("--session", sessionFile);
+		if (sessionId) args.push("--run", sessionId);
 		if (revision) args.push("--revision", revision);
 		const result = await roots("begin", args, ROOTS_TIMEOUT_MS);
 		if (!result || result.killed || result.code !== 0) {
@@ -177,6 +187,7 @@ export default function projectMemory(pi: ExtensionAPI): void {
 		delete sections[SECTION];
 
 		const sessionFile = ctx.sessionManager.getSessionFile() ?? undefined;
+		const sessionId = ctx.sessionManager.getSessionId() ?? undefined;
 		let revision: string | undefined;
 
 		if (process.env.MULTICA_MEMORY_DISABLE !== DISABLED) {
@@ -215,7 +226,7 @@ export default function projectMemory(pi: ExtensionAPI): void {
 		// A resumed session starts again without a new run: keep the evidence file
 		// this session already opened, and the revision stays what that read was.
 		if (evidence) return;
-		evidence = await beginRun(sessionFile, revision);
+		evidence = await beginRun(sessionFile, sessionId, revision);
 		dirty = evidence !== undefined;
 		aborted = false;
 	});
