@@ -395,6 +395,17 @@ memory() {
     ERR=$(cat "$WORK/err")
 }
 
+# help_of <file> [args] — write the command's own --help to <file>, and its
+# status to HELP_STATUS. The help is the interface a run and an operator are
+# promised, so the assertions read what the command prints, never the file that
+# prints it: a dispatch can regress while the source still reads correctly.
+help_of() {
+    help_file=$1
+    shift
+    ( cd "$WORK/checkout" && "$MEMORY" "$@" --help ) > "$help_file" 2>&1
+    HELP_STATUS=$?
+}
+
 # fails <label> <needle> — the command exited non-zero and said why.
 fails() {
     label=$1
@@ -1097,8 +1108,10 @@ check "audit reproduces the documented reading of the recorded records" \
     grep -Fq 'summary: 39 delivered tickets, 13 with at least one send-back, 22 send-backs, 0.56 per ticket, 39 unstamped' "$WORK/out"
 check "the reading the audit prints is the one the docs state" \
     grep -Fq '39 delivered tickets, 13 with at least one send-back, 22 send-backs, 0.56 per ticket' "$REPO/docs/README.md"
+help_of "$WORK/help.txt"
 check "the reading the audit prints is the one the help states" \
-    grep -Fq '39 delivered tickets, 13 with at least one send-back, 22 send-backs, 0.56 per ticket' "$MEMORY"
+    grep -Fq '39 delivered tickets, 13 with at least one send-back, 22 send-backs, 0.56 per ticket' \
+    "$WORK/help.txt"
 check "a ticket with no stamp is reported, not omitted" \
     test "$(awk '$1 == "MIR-30" { print $2 }' "$WORK/out")" = unstamped
 check "the send-back count comes from the timeline" \
@@ -1224,7 +1237,13 @@ memory audit
 check "audit without a project is a usage error" test "$STATUS" -eq 2
 check "the usage error asks for the project" grep -Fq 'audit needs a project' "$WORK/err"
 
-check "the help documents the audit" grep -Fq 'memory audit <project>' "$REPO/image/agent/baseline/agent/bin/memory"
+help_of "$WORK/help.txt"
+# The verb list is the USAGE block, not the prose further down that repeats the
+# same command: a help that lost the line but kept the paragraph still tells an
+# operator nothing they can type.
+sed -n '/^USAGE/,/^$/p' "$WORK/help.txt" > "$WORK/help-usage.txt"
+check "the help documents the audit" \
+    grep -Fq 'memory audit <project>' "$WORK/help-usage.txt"
 
 # The stamp the audit reads is proven twice over, behaviourally: the fixture
 # below is stamped under the key injection writes and the audit prints it, and
@@ -1845,11 +1864,15 @@ check "the switched-off store still holds no memory document" \
 
 # --- the help is the contract -----------------------------------------------
 
-check "the help routes to the root graph" grep -Fq 'memory roots <verb>' "$MEMORY"
-check "roots has its own help" grep -Fq 'memory roots sweep' "$MEMORY"
-check "the help names the evidence file" grep -Fq '<session>.evidence' "$MEMORY"
+help_of "$WORK/help.txt"
+check "the top-level help exits 0" test "$HELP_STATUS" -eq 0
+check "the help routes to the root graph" grep -Fq 'memory roots <verb>' "$WORK/help.txt"
+help_of "$WORK/roots-help.txt" roots
+check "roots --help exits 0" test "$HELP_STATUS" -eq 0
+check "roots has its own help" grep -Fq 'memory roots sweep' "$WORK/roots-help.txt"
+check "the help names the evidence file" grep -Fq '<session>.evidence' "$WORK/roots-help.txt"
 check "the help keeps the two sweeps apart" \
-    grep -Fq 'The sweep never restarts anything' "$MEMORY"
+    grep -Fq 'The sweep never restarts anything' "$WORK/roots-help.txt"
 
 printf '# %s passed, %s failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]
