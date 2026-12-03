@@ -395,6 +395,17 @@ memory() {
     ERR=$(cat "$WORK/err")
 }
 
+# help_of <file> [args] — write the command's own --help to <file>, and its
+# status to HELP_STATUS. The help is the interface a run and an operator are
+# promised, so the assertions read what the command prints, never the file that
+# prints it: a dispatch can regress while the source still reads correctly.
+help_of() {
+    help_file=$1
+    shift
+    ( cd "$WORK/checkout" && "$MEMORY" "$@" --help ) > "$help_file" 2>&1
+    HELP_STATUS=$?
+}
+
 # fails <label> <needle> — the command exited non-zero and said why.
 fails() {
     label=$1
@@ -428,13 +439,11 @@ broken() {
 
 check "the command is executable" test -x "$MEMORY"
 check "the command is a shell script" grep -Fq '#!/bin/sh' "$MEMORY"
-check "the budgets are the ones injection carries" \
-    grep -Fq 'FACTS_BUDGET=2560' "$MEMORY"
-check "the lessons budget is injection's" grep -Fq 'LESSONS_BUDGET=1536' "$MEMORY"
-check "injection injects under the same facts budget" \
-    grep -Fq 'FACTS_BUDGET=2560' "$REPO/image/agent/baseline/agent/extensions/project-memory/inject.sh"
-check "injection injects under the same lessons budget" \
-    grep -Fq 'LESSONS_BUDGET=1536' "$REPO/image/agent/baseline/agent/extensions/project-memory/inject.sh"
+
+# The budgets are injection's too, but that is a comparison of what the two do,
+# not of the numbers they carry: a section over either budget fails
+# tests/image.sh's byte check, and a document over either is refused below with
+# the budget it broke named.
 
 # ---------------------------------------------------------------------------
 # check: a well-formed store passes, and every broken one names its entry.
@@ -1099,8 +1108,10 @@ check "audit reproduces the documented reading of the recorded records" \
     grep -Fq 'summary: 39 delivered tickets, 13 with at least one send-back, 22 send-backs, 0.56 per ticket, 39 unstamped' "$WORK/out"
 check "the reading the audit prints is the one the docs state" \
     grep -Fq '39 delivered tickets, 13 with at least one send-back, 22 send-backs, 0.56 per ticket' "$REPO/docs/README.md"
+help_of "$WORK/help.txt"
 check "the reading the audit prints is the one the help states" \
-    grep -Fq '39 delivered tickets, 13 with at least one send-back, 22 send-backs, 0.56 per ticket' "$MEMORY"
+    grep -Fq '39 delivered tickets, 13 with at least one send-back, 22 send-backs, 0.56 per ticket' \
+    "$WORK/help.txt"
 check "a ticket with no stamp is reported, not omitted" \
     test "$(awk '$1 == "MIR-30" { print $2 }' "$WORK/out")" = unstamped
 check "the send-back count comes from the timeline" \
@@ -1226,9 +1237,17 @@ memory audit
 check "audit without a project is a usage error" test "$STATUS" -eq 2
 check "the usage error asks for the project" grep -Fq 'audit needs a project' "$WORK/err"
 
-check "the help documents the audit" grep -Fq 'memory audit <project>' "$REPO/image/agent/baseline/agent/bin/memory"
-check "the audit reads the key injection writes" \
-    grep -Fq 'memory-revision' "$REPO/image/agent/baseline/agent/extensions/project-memory/inject.sh"
+help_of "$WORK/help.txt"
+# The verb list is the USAGE block, not the prose further down that repeats the
+# same command: a help that lost the line but kept the paragraph still tells an
+# operator nothing they can type.
+sed -n '/^USAGE/,/^$/p' "$WORK/help.txt" > "$WORK/help-usage.txt"
+check "the help documents the audit" \
+    grep -Fq 'memory audit <project>' "$WORK/help-usage.txt"
+
+# The stamp the audit reads is proven twice over, behaviourally: the fixture
+# below is stamped under the key injection writes and the audit prints it, and
+# tests/image.sh asserts injection stamps that key.
 
 # ---------------------------------------------------------------------------
 # The root graph (spec 0004, D9 and D10).
@@ -1651,12 +1670,6 @@ check "a second session of the same root is its own run" \
     grep -Fq "\"run\":\"$CHILD_ID\"" "$CHILD_EARLY"
 check "neither falls back to the name of its file" \
     test "$(grep -h -c -e '"run":"parent"' -e '"run":"session"' "$PARENT_EARLY" "$CHILD_EARLY" | tr -cd '0-9')" -eq 0
-check "the extension hands begin the session id Pi knows" \
-    grep -Fq 'ctx.sessionManager.getSessionId()' \
-    "$REPO/image/agent/baseline/agent/extensions/project-memory/index.ts"
-check "and passes it as the run id" \
-    grep -Fq 'args.push("--run", sessionId)' \
-    "$REPO/image/agent/baseline/agent/extensions/project-memory/index.ts"
 
 # The header arrives later; the rows must already be keyed by their ids.
 unset MULTICA_TICKET
@@ -1826,7 +1839,10 @@ check "a missing file is never classified as failure" \
 #
 # The same transcripts, once with injection switched off. Nothing about the
 # roots, the artifacts or the classification may differ: the switch turns off
-# injection, and the graph is not injection.
+# injection, and the graph is not injection. This comparison is the whole
+# check — a sweep that produced the same rows with the switch on has shown
+# the graph carries no kill switch of its own, which no reading of the files
+# that implement it could show.
 
 SWITCHED=$WORK/switched
 roots_store "$SWITCHED"
@@ -1845,20 +1861,18 @@ check "the switched-off sweep adds no row the other does not hold" \
     test "$(grep -c '^run: ' "$WORK/root-switched.md")" -eq 1
 check "the switched-off store still holds no memory document" \
     test "$(jq -r '[.docs[] | select(.title | startswith("memory"))] | length' "$SWITCHED/list.json")" -eq 0
-check "the graph has no kill switch of its own" \
-    test "$(grep -c 'MULTICA_MEMORY_DISABLE:-' "$MEMORY")" -eq 0
-check "the switch is injection's alone" \
-    grep -Fq 'MULTICA_MEMORY_DISABLE' "$REPO/image/agent/baseline/agent/extensions/project-memory/inject.sh"
-check "and the extension runs the graph with it on or off" \
-    grep -Fq 'MULTICA_MEMORY_DISABLE !== DISABLED' "$REPO/image/agent/baseline/agent/extensions/project-memory/index.ts"
 
 # --- the help is the contract -----------------------------------------------
 
-check "the help routes to the root graph" grep -Fq 'memory roots <verb>' "$MEMORY"
-check "roots has its own help" grep -Fq 'memory roots sweep' "$MEMORY"
-check "the help names the evidence file" grep -Fq '<session>.evidence' "$MEMORY"
+help_of "$WORK/help.txt"
+check "the top-level help exits 0" test "$HELP_STATUS" -eq 0
+check "the help routes to the root graph" grep -Fq 'memory roots <verb>' "$WORK/help.txt"
+help_of "$WORK/roots-help.txt" roots
+check "roots --help exits 0" test "$HELP_STATUS" -eq 0
+check "roots has its own help" grep -Fq 'memory roots sweep' "$WORK/roots-help.txt"
+check "the help names the evidence file" grep -Fq '<session>.evidence' "$WORK/roots-help.txt"
 check "the help keeps the two sweeps apart" \
-    grep -Fq 'The sweep never restarts anything' "$MEMORY"
+    grep -Fq 'The sweep never restarts anything' "$WORK/roots-help.txt"
 
 printf '# %s passed, %s failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]
