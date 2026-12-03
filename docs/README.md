@@ -6,12 +6,21 @@
   decision: [adr/0003-docker-sandboxes-harness.md](adr/0003-docker-sandboxes-harness.md)
 - Launcher: `bin/multica-pi-sbx` — the overlay merge, the mount set, the
   preflight, the probes and the orphan sweep. It is the runtime profile's
-  command.
+  command. The overlay exports the ticket it resolved as `MULTICA_TICKET`, in
+  the same lowercase form the sandbox name uses, so a run names the ticket it
+  serves without re-deriving it from a branch or a marker file; a chat run
+  resolves to a session key, not a ticket, and exports nothing.
 - Image: [image/README.md](../image/README.md) — the one locally built image
   and `image/manifest.json`, its only version source.
   `multica-pi-sbx image build` builds, `sbx template load`s and pins it by
   digest; `image check` validates the manifest and `image verify` re-runs Pi
-  from the pin.
+  from the pin. The entrypoint seeds the mounted agent dir from the image's
+  baseline whenever `SBX_IMAGE_DIGEST` differs from the digest recorded in
+  `.sbx-seed`, so an image change reaches an agent dir that already exists; it
+  overwrites the baseline files and leaves the rest of the dir alone.
+  `SBX_PI_BIN`, `SBX_BASELINE_DIR` and `SBX_ROLES_DIR` override the image's
+  paths and exist only so the checks can drive the entrypoint against a
+  fixture tree.
 - Bootstrap: `multica-pi-sbx bootstrap [--check] [--repo <owner>/<repo>]...` —
   installs `sbx` when it is missing, verifies `sbx login` (the one interactive
   host step), adds the one global `**` TCP egress rule, and creates the global
@@ -22,7 +31,90 @@
   changing it.
 - Tests: [tests/run.sh](../tests/run.sh) — the launcher's external behaviour
   against a fake `sbx`, `multica` and `docker`; [tests/image.sh](../tests/image.sh)
-  — the manifest and Dockerfile checks; no Docker and no microVM.
+  — the manifest and Dockerfile checks, the injection and its revision stamp
+  driven against a fake `multica`, and the seed rule driven through the real
+  entrypoint; [tests/memory.sh](../tests/memory.sh) — the memory writer and its
+  audit against a fake `multica` whose edit keeps the real CLI's anchored
+  semantics; no Docker, no microVM and no network.
+- Memory: [spec 0004](specs/0004-project-memory.md) — the two documents per
+  repository, injected at run start by an extension in the image, written only
+  where a run proved something, revised under a budget the check enforces.
+  `MULTICA_MEMORY_DISABLE=1` turns injection off.
+- Memory writer: `image/agent/baseline/agent/bin/memory` — the only supported
+  writer, seeded into every seat's agent dir as `~/.pi/agent/bin/memory` and
+  documented by `memory --help`. `append-fact` and `append-lesson` write one
+  attributed entry; `check` validates the pair; `read` prints it as injection
+  carries it; `audit` is the readback described below. An entry is a `## F<n> — <title>` (or `## L<n> — <title>`) heading
+  and one field per line — facts carry `claim`, `verified by`, `source`,
+  `status`, `date`; lessons carry `trigger`, `rule`, `predicted`, `observed`,
+  `source`, `status`, `date`. `status` is `verified by execution` or `observed
+  in review`, and every entry names at least one ticket, because an entry
+  without a source or a status is not an entry. `check` fails on either, on a
+  document over its budget (2560 bytes of facts, 1536 of lessons), on a
+  heading, field or date the shape has no room for, and on an entry whose
+  title a tombstone names. An append replaces the document's `end of memory`
+  line and nothing else, so two runs appending at the same moment keep
+  both entries; an append that would cross the budget refuses, names the fold
+  requirement and writes nothing, so nothing is evicted silently. Folding two
+  entries into one that keeps both source tickets is the curator's act, and an
+  entry evicted twice stays as a tombstone — the title, not the number, is the
+  entry's identity. The command never creates the document pair: a repository's
+  curator does, and `check` and the appends name the document that is missing.
+  The budgets are the same numbers `inject.sh` injects under, and
+  `tests/memory.sh` asserts that. The end marker is a plain line on purpose:
+  the document store escapes markdown's bracket characters and drops HTML
+  comments, so `[memory:end]` and `<!-- memory:end -->` do not survive a write
+  and cannot anchor an edit.
+- Memory audit: `bin/memory audit <project>` — the join that makes keep-or-drop
+  a query over records the platform already keeps. It lists the project's
+  delivered tickets one page at a time and prints one line per ticket: the
+  `memory-revision` stamp injection wrote (or `unstamped`, never an omitted
+  row), the number of review send-backs in its timeline, and the token counts
+  from its usage. A send-back is a status change out of a review status and
+  back into the matching progress status — `in_review` to `in_progress`,
+  `spec_review` to `spec_progress` — so a workflow's own pair counts without
+  the command naming any workflow's statuses. The last line is the summary, and
+  the rate in it is send-backs over delivered tickets:
+
+      summary: 39 delivered tickets, 13 with at least one send-back, 22 send-backs, 0.56 per ticket, 39 unstamped
+
+  That line is the audit's reading against the records the epic's baseline was
+  measured on, and it reconciles with the baseline rather than contradicting
+  it. The recorded "13 of 40 delivered tickets ... 22 send-backs, 0.55 per
+  ticket" counted 40 tickets where the delivered column holds 39: the 40 is the
+  project's closed set, and one of its tickets was started and cancelled before
+  it ever reached review. The audit counts the delivered (`done`) column, so the
+  same records hold the same 13 tickets and the same 22 send-backs over 39
+  tickets instead of 40. The numerator the analysis turns on is identical, and
+  only the denominator moves, by exactly the ticket that was never delivered. A
+  project whose delivered and closed sets coincide reads the same under either
+  count.
+
+  The audit writes nothing, works from records that predate the stamp, and
+  prints `?` in a column whose read failed rather than stopping the readback;
+  the summary then names how many rows were unreadable, so a join that never
+  happened cannot read as a healthy zero.
+- Injection: `image/agent/baseline/agent/extensions/project-memory/` — one
+  `before_agent_start` section named `project-memory`, added to Pi's structured
+  prompt sections rather than forced, so an unchanged memory is not a cache
+  miss. `inject.sh` resolves the repository from the remote of a checkout under
+  the run's working directory, using the same normalization
+  `origin_slug`/`sanitize` in `bin/multica-pi-sbx` use — change one, change the
+  two others (`bin/memory` resolves the repository the same way) — then reads `memory — <owner>/<repo> (facts)` and `(lessons)` through
+  the Multica CLI. Facts are capped at 2560 bytes and lessons at 1536; a
+  document over its budget is clipped to it with a line that says so. No
+  checkout, no pair, a missing CLI or `jq`, a refused connection or a malformed
+  document means no section and exactly one line in the run log, and the run
+  completes. On a successful read `inject.sh` stamps `memory-revision` on the
+  ticket the launcher resolved, as `<facts-rev>/<lessons-rev>/<hash>` — the
+  hash is 12 hex of the exact text the prompt carries — so a later audit can
+  name the revision a delivery read. A chat run has no ticket and stamps
+  nothing; a refused write is one line in the run log and the section still
+  reaches the prompt, because no stamp can fail a run.
+  `MULTICA_MEMORY_DISABLE=1` returns before anything is read, stamped or logged,
+  so it changes nothing else — the memory-off arm of a comparison.
+  The store's text is content, not code: it lives in Multica docs, never in this
+  repository or the image.
 - Previous records: [adr/0001](adr/0001-per-epic-sandbox.md) and
   [specs/0001](specs/0001-per-epic-sandbox.md) are superseded by 0003. ADR 0002
   and spec 0002 live on the never-released MIR-270 integration branch and

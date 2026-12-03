@@ -53,6 +53,33 @@ per-run **sandbox**, and the `msbx` service box is retired.
 - **Orphan sweep** — `multica-pi-sbx gc`: it removes a sandbox whose run
   record is stale or whose run is gone, and never one with a live record.
 
+- **Project memory** — the curated knowledge a repository accumulates: one
+  facts document and one lessons document, in Multica docs, keyed by the
+  repository's normalized `origin` slug. Injected into every seat's prompt at
+  run start; [spec 0004](docs/specs/0004-project-memory.md).
+- **Memory entry** — one attributed unit in a memory document: a fact carries a
+  claim, the command that verified it and its source ticket; a lesson carries
+  trigger → rule → predicted → observed and its source ticket. Both carry a
+  verification status and a date. An entry with no source ticket is not an
+  entry.
+- **Memory revision** — the pair of document revisions a run read, plus a short
+  hash of the injected text, stamped on the ticket as `memory-revision`. It is
+  what the audit joins to a review outcome.
+- **Root** — the ticket, chat session or epic a run belongs to, and the document
+  that lists its runs and their artifacts. A root outlives every run under it.
+- **Artifact** — something a run produced or fetched that a later reader may
+  need: a URL, a path, a finding. It is recorded under the root, with the run
+  that produced it.
+- **Orphan run** — a run whose parent ends while it is still working, so it is
+  torn down mid-step. It is classified from the transcripts by the run-status
+  sweep, never claimed by the run itself; not to be confused with the sandbox
+  orphan sweep (`multica-pi-sbx gc`).
+- **Run-status sweep** — the pass that folds pending evidence into roots and
+  marks a run completed, failed or orphaned from its transcript. It restarts
+  nothing and never overwrites a status a run wrote.
+- **Kill switch** — `MULTICA_MEMORY_DISABLE=1`. It suppresses injection and
+  changes nothing else, which is what makes a memory-off arm comparable.
+
 The words *scope*, *lease*, *ticket box*, *block*, *zone*, *store*, *envelope*,
 *tunnels* and *driver* are retired with `msbx` and do not describe the current
 repository.

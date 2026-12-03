@@ -198,9 +198,10 @@ RUN set -eux; \
     npm install -g --ignore-scripts --no-audit --no-fund "wrangler@${WRANGLER_VERSION}"; \
     rm -rf /root/.npm
 
-# The baseline agent dir and the role overlays. The entrypoint seeds the
-# per-agent dir once from `baseline/`, applies `roles/<role>/`, and points
-# Pi's home (`~/.pi`) at the mounted agent dir.
+# The baseline agent dir, its extensions and the role overlays. The entrypoint
+# seeds the per-agent dir from `baseline/` whenever the image digest changes,
+# applies `roles/<role>/`, and points Pi's home (`~/.pi`) at the mounted agent
+# dir; the build asserts the baseline the seed depends on is present.
 COPY agent/ /opt/sbx/agent/
 COPY entrypoint.sh /usr/local/bin/sbx-entrypoint
 RUN set -eux; \
@@ -239,6 +240,8 @@ RUN set -eux; \
     test -d /opt/sbx/pi-packages/node_modules/pi-subagents; \
     test -d /opt/sbx/pi-packages/node_modules/pi-web-access; \
     test -f /opt/sbx/agent/baseline/agent/settings.json; \
+    test -f /opt/sbx/agent/baseline/agent/extensions/project-memory/index.ts; \
+    test -f /opt/sbx/agent/baseline/agent/extensions/project-memory/inject.sh; \
     test -f /opt/sbx/agent/roles/general/agent/APPEND_SYSTEM.md; \
     test -x /usr/bin/dockerd; \
     test -x /usr/bin/tini; \

@@ -1,12 +1,13 @@
 #!/bin/sh
 # shellcheck disable=SC2016  # the patterns below contain Dockerfile shell text
-# tests/image.sh — the image source's static checks.
+# tests/image.sh — the image source's checks.
 #
 # These run without Docker, without sbx and without a sandbox: they validate the
-# manifest through the launcher, and assert that the Dockerfile still declares
-# every tool the ticket names and still asserts each version at build time. The
-# real build, load and in-sandbox checks run on the delivery ticket and the
-# release; see spec 0003.
+# manifest through the launcher, assert that the Dockerfile still declares every
+# tool the ticket names and still asserts each version at build time, drive the
+# project-memory injection against a fake `multica` CLI and the entrypoint's
+# digest seed rule against a fixture agent dir. The real build, load and
+# in-sandbox checks run on the delivery ticket and the release; see spec 0003.
 
 set -u
 
@@ -16,6 +17,11 @@ LAUNCHER=${MULTICA_PI_SBX_LAUNCHER:-$REPO/bin/multica-pi-sbx}
 MANIFEST=$REPO/image/manifest.json
 DOCKERFILE=$REPO/image/Dockerfile
 ENTRYPOINT=$REPO/image/entrypoint.sh
+EXTENSION_DIR=$REPO/image/agent/baseline/agent/extensions/project-memory
+INJECT=$EXTENSION_DIR/inject.sh
+
+WORK=$(mktemp -d "${TMPDIR:-/tmp}/sbx-image-tests.XXXXXX") || exit 1
+trap 'rm -rf "$WORK"' 0
 
 PASS=0
 FAIL=0
@@ -127,6 +133,402 @@ check "the baseline settings keep 100k of recent context" contains '"keepRecentT
 for role in general planner implementer reviewer release; do
     check "the $role role overlay exists" test -f "$REPO/image/agent/roles/$role/agent/APPEND_SYSTEM.md"
 done
+
+# The project-memory extension is baseline code: every seat gets it, so the
+# build asserts both of its files and the baseline settings the seed applies.
+check "the extension's entry point is in the baseline" test -f "$EXTENSION_DIR/index.ts"
+check "the extension's section builder is in the baseline" test -f "$INJECT"
+check "the build asserts the extension's entry point" \
+    contains 'test -f /opt/sbx/agent/baseline/agent/extensions/project-memory/index.ts' "$DOCKERFILE"
+check "the build asserts the extension's section builder" \
+    contains 'test -f /opt/sbx/agent/baseline/agent/extensions/project-memory/inject.sh' "$DOCKERFILE"
+check "the build asserts the seeded settings.json" \
+    contains 'test -f /opt/sbx/agent/baseline/agent/settings.json' "$DOCKERFILE"
+check "the entrypoint gates the seed on the image digest" \
+    contains '[ "$seeded" != "$digest" ]' "$ENTRYPOINT"
+check "the memory writer is in the baseline" \
+    test -x "$REPO/image/agent/baseline/agent/bin/memory"
+check "the memory writer is a shell script" \
+    contains '#!/bin/sh' "$REPO/image/agent/baseline/agent/bin/memory"
+check "the memory writer is documented" \
+    contains 'bin/memory' "$REPO/docs/README.md"
+check "the extension is documented" \
+    contains "project-memory" "$REPO/docs/README.md"
+check "the kill switch is documented" \
+    contains 'MULTICA_MEMORY_DISABLE=1' "$REPO/docs/README.md"
+
+# ---------------------------------------------------------------------------
+# The injection: what the section carries, and what a failure looks like.
+#
+# A real checkout fixture and a fake `multica` CLI: the store is a pair of
+# documents, and the fake serves them from fixture JSON in the shapes the CLI
+# prints (`doc list` with a `docs` array, `doc get` with content and revision).
+# ---------------------------------------------------------------------------
+
+mkdir -p "$WORK/bin" "$WORK/plain"
+# The injection reads the store through the CLI, which parses its JSON with jq,
+# and resolves a repository through git. Both are in the image by pin; a host
+# without them is reported here rather than as a quietly empty section.
+check "the checks have jq" command -v jq
+check "the checks have git" command -v git
+check "the checks have sha256sum" command -v sha256sum
+cat > "$WORK/bin/multica" <<'FAKE'
+#!/bin/sh
+[ "${FAKE_MULTICA_FAIL:-0}" = "1" ] && exit 1
+[ "${FAKE_MULTICA_GARBAGE:-0}" = "1" ] && { printf 'not json\n'; exit 0; }
+case "$1 $2" in
+    "doc list") cat "$FAKE_DOC_LIST" ;;
+    "doc get")
+        [ "${FAKE_DOC_GARBAGE:-0}" = "1" ] && { printf 'not json\n'; exit 0; }
+        cat "$FAKE_DOC_DIR/$3.json" ;;
+    "issue metadata")
+        # `issue metadata set <ticket> --key <key> --value <value> ...`: the
+        # stamp the injection writes. The log is the assertion surface.
+        [ "${FAKE_METADATA_FAIL:-0}" = "1" ] && exit 1
+        ticket=$4
+        shift 4
+        key= value=
+        while [ $# -gt 0 ]; do
+            case $1 in
+                --key) key=$2; shift 2 ;;
+                --value) value=$2; shift 2 ;;
+                *) shift ;;
+            esac
+        done
+        printf '%s %s %s\n' "$ticket" "$key" "$value" >> "${FAKE_METADATA_LOG:?}"
+        printf '{"key":"%s","value":"%s"}\n' "$key" "$value" ;;
+    *) exit 2 ;;
+
+esac
+FAKE
+chmod 0755 "$WORK/bin/multica"
+
+REPO_KEY=miran248/multica-sandbox
+
+# checkout <dir> <remote> — a checkout the injection can resolve a repository
+# from; no commit and no network.
+checkout() {
+    mkdir -p "$1"
+    git -C "$1" init -q
+    git -C "$1" remote add origin "$2"
+}
+
+# store <dir> — a store fixture with one facts and one lessons document; both
+# documents' text must already be in <dir>/content/.
+store() {
+    dir=$1
+    mkdir -p "$dir/docs" "$dir/content"
+    jq -n --rawfile c "$dir/content/facts.md" \
+        '{id:"facts-id",title:"memory — miran248/multica-sandbox (facts)",revision:4,content:$c}' \
+        > "$dir/docs/facts-id.json"
+    jq -n --rawfile c "$dir/content/lessons.md" \
+        '{id:"lessons-id",title:"memory — miran248/multica-sandbox (lessons)",revision:2,content:$c}' \
+        > "$dir/docs/lessons-id.json"
+    jq -n '{folders:[],docs:[{id:"facts-id",title:"memory — miran248/multica-sandbox (facts)",revision:4},{id:"lessons-id",title:"memory — miran248/multica-sandbox (lessons)",revision:2}]}' \
+        > "$dir/list.json"
+}
+
+# content <dir> — the pair's text, in the shape the store documents use.
+content() {
+    mkdir -p "$1/content"
+    printf '# Facts\n\nclaim: the check is shellcheck plus tests/run.sh\nsource: MIR-372\nstatus: verified by execution\n' \
+        > "$1/content/facts.md"
+    printf '# Lessons\n\nrule: gate the seed on the digest\nsource: MIR-372\nstatus: observed in review\n' \
+        > "$1/content/lessons.md"
+}
+
+STORE=$WORK/store
+content "$STORE"
+store "$STORE"
+
+EMPTY_STORE=$WORK/empty-store
+mkdir -p "$EMPTY_STORE/docs"
+printf '{"folders":[],"docs":[]}\n' > "$EMPTY_STORE/list.json"
+
+CHECKS=$WORK/checks
+mkdir -p "$CHECKS"
+checkout "$CHECKS" https://github.com/$REPO_KEY.git
+checkout "$WORK/plain" https://github.com/$REPO_KEY.git
+rm -rf "$WORK/plain/.git"
+
+# inject <workdir> — run the section builder the extension runs, with the fake
+# CLI; sets OUT, ERR and STATUS.
+inject() {
+    "$INJECT" "$1" > "$WORK/out" 2> "$WORK/err"
+    STATUS=$?
+    OUT=$(cat "$WORK/out")
+    ERR=$(cat "$WORK/err")
+}
+
+# bytes_between <file> <start marker> <end marker>
+bytes_between() {
+    awk -v a="$2" -v b="$3" 'index($0, a) == 1 { inside = 1; next }
+        index($0, b) == 1 { inside = 0 }
+        inside { print }' "$1" | wc -c | tr -cd '0-9'
+}
+
+MULTICA_CLI_PATH=$WORK/bin/multica
+export MULTICA_CLI_PATH
+FAKE_DOC_LIST=$STORE/list.json
+FAKE_DOC_DIR=$STORE/docs
+export FAKE_DOC_LIST FAKE_DOC_DIR
+
+# ---------------------------------------------------------------------------
+# The stamp: both revisions and a short hash of the text that was injected,
+# written onto the ticket the launcher resolved (spec 0004, D8). The fake
+# records every metadata write, so the assertions read what a later audit would
+# read off the ticket.
+# ---------------------------------------------------------------------------
+
+METADATA_LOG=$WORK/metadata.log
+FAKE_METADATA_LOG=$METADATA_LOG
+export FAKE_METADATA_LOG
+
+# stamped — the last stamp the fake recorded, as `<ticket> <key> <value>`.
+stamped() {
+    tail -n 1 "$METADATA_LOG" 2>/dev/null
+}
+
+# section_hash — the short hash of the section that was just injected, taken
+# from the section itself, which is what "the text actually injected" means.
+section_hash() {
+    printf '%s' "$OUT" | sha256sum | cut -c1-12
+}
+
+: > "$METADATA_LOG"
+unset FAKE_METADATA_FAIL
+MULTICA_TICKET=mir-374
+export MULTICA_TICKET
+inject "$CHECKS"
+check "a run on a ticket stamps its revision" \
+    grep -Eq '^mir-374 memory-revision 4/2/[0-9a-f]{12}$' "$METADATA_LOG"
+check "the stamp carries the hash of the injected text" \
+    grep -Fq "4/2/$(section_hash)" "$METADATA_LOG"
+check "the stamp is written before the section is read as missing nothing" \
+    test -n "$OUT"
+check "a stamped run injects the section as it would without a ticket" \
+    grep -Fq 'Facts: revision 4' "$WORK/out"
+
+# The same ticket, delivered again under a different pair of revisions: the
+# stamp names what that run read, so the two are different.
+first_stamp=$(stamped)
+NEWER=$WORK/newer-store
+content "$NEWER"
+store "$NEWER"
+for doc in facts lessons; do
+    case $doc in
+        facts) revision=5 ;;
+        *) revision=3 ;;
+    esac
+    jq --argjson r "$revision" '.revision = $r' "$NEWER/docs/$doc-id.json" \
+        > "$WORK/doc.json"
+    mv "$WORK/doc.json" "$NEWER/docs/$doc-id.json"
+done
+FAKE_DOC_LIST=$NEWER/list.json
+FAKE_DOC_DIR=$NEWER/docs
+export FAKE_DOC_LIST FAKE_DOC_DIR
+inject "$CHECKS"
+if [ "$(stamped)" = "$first_stamp" ]; then
+    not_ok "a second delivery under other revisions carries a different stamp"
+else
+    ok "a second delivery under other revisions carries a different stamp"
+fi
+check "the second stamp names the revisions it read" \
+    grep -Fq "mir-374 memory-revision 5/3/$(section_hash)" "$METADATA_LOG"
+FAKE_DOC_LIST=$STORE/list.json
+FAKE_DOC_DIR=$STORE/docs
+export FAKE_DOC_LIST FAKE_DOC_DIR
+
+# A chat run has no ticket: nothing is stamped and the section is unchanged.
+: > "$METADATA_LOG"
+unset MULTICA_TICKET
+inject "$CHECKS"
+check "a run with no ticket stamps nothing" test ! -s "$METADATA_LOG"
+check "a run with no ticket still injects" grep -Fq 'Facts: revision 4' "$WORK/out"
+
+# The stamp cannot fail a run: a refused write is one line and the section
+# still reaches the prompt.
+MULTICA_TICKET=mir-374
+FAKE_METADATA_FAIL=1
+export MULTICA_TICKET FAKE_METADATA_FAIL
+inject "$CHECKS"
+check "a refused stamp keeps the section" grep -Fq 'Facts: revision 4' "$WORK/out"
+check "a refused stamp exits 0" test "$STATUS" -eq 0
+check "a refused stamp is logged once, naming the ticket" \
+    test "$(printf '%s\n' "$ERR" | grep -c -- 'memory-revision on mir-374')" -eq 1
+unset FAKE_METADATA_FAIL
+
+# The kill switch suppresses the stamp too: the off arm differs in one
+# observable, the section, and the ticket is left as it was.
+: > "$METADATA_LOG"
+MULTICA_MEMORY_DISABLE=1
+export MULTICA_MEMORY_DISABLE
+inject "$CHECKS"
+check "the kill switch stamps nothing" test ! -s "$METADATA_LOG"
+unset MULTICA_MEMORY_DISABLE
+unset MULTICA_TICKET
+
+inject "$CHECKS"
+if [ "$STATUS" -eq 0 ] && [ -z "$ERR" ]; then
+    ok "the section is built without a diagnostic"
+else
+    not_ok "the section is built without a diagnostic: $ERR"
+fi
+check "the section names the facts revision" \
+    grep -Fq 'Facts: revision 4' "$WORK/out"
+check "the section names the lessons revision" \
+    grep -Fq 'Lessons: revision 2' "$WORK/out"
+check "the section carries the facts document" \
+    grep -Fq 'the check is shellcheck plus tests/run.sh' "$WORK/out"
+check "the section carries the lessons document" \
+    grep -Fq 'gate the seed on the digest' "$WORK/out"
+check "the section names the repository" \
+    grep -Fq "$REPO_KEY" "$WORK/out"
+check "the facts fit the budget" \
+    test "$(bytes_between "$WORK/out" '## Facts' '## Lessons')" -le 2560
+check "the lessons fit the budget" \
+    test "$(bytes_between "$WORK/out" '## Lessons' 'zzz-no-end-marker')" -le 1536
+check "the section is a section, not a forced prompt" \
+    grep -Fq 'sections[SECTION]' "$EXTENSION_DIR/index.ts"
+
+# The off switch: no section and nothing else, which is what makes the control
+# arm a comparison of memory rather than of plumbing.
+MULTICA_MEMORY_DISABLE=1
+export MULTICA_MEMORY_DISABLE
+inject "$CHECKS"
+check "the kill switch leaves the section empty" test -z "$OUT"
+check "the kill switch logs nothing" test -z "$ERR"
+check "the kill switch exits 0" test "$STATUS" -eq 0
+unset MULTICA_MEMORY_DISABLE
+
+# silent_case <label> <needle> — no section, exit 0, exactly one line naming the
+# cause.
+silent_case() {
+    label=$1
+    needle=$2
+    if [ -n "$OUT" ]; then
+        not_ok "$label: injected a section"
+    elif [ "$STATUS" -ne 0 ]; then
+        not_ok "$label: exited $STATUS"
+    elif [ "$(printf '%s\n' "$ERR" | grep -c '')" -ne 1 ]; then
+        not_ok "$label: logged more than one line: $ERR"
+    elif ! printf '%s' "$ERR" | grep -Fq "$needle"; then
+        not_ok "$label: the line does not name the cause: $ERR"
+    else
+        ok "$label"
+    fi
+}
+
+inject "$WORK/plain"
+silent_case "a working directory with no checkout injects nothing" 'no git checkout'
+
+FAKE_DOC_LIST=$EMPTY_STORE/list.json
+export FAKE_DOC_LIST
+inject "$CHECKS"
+silent_case "a repository with no memory documents injects nothing" 'no facts document'
+FAKE_DOC_LIST=$STORE/list.json
+export FAKE_DOC_LIST
+
+MULTICA_CLI_PATH=$WORK/bin/missing-multica
+export MULTICA_CLI_PATH
+inject "$CHECKS"
+silent_case "a missing CLI injects nothing" 'not available'
+MULTICA_CLI_PATH=$WORK/bin/multica
+export MULTICA_CLI_PATH
+
+FAKE_MULTICA_FAIL=1
+export FAKE_MULTICA_FAIL
+inject "$CHECKS"
+silent_case "a refused store injects nothing" 'cannot read the document list'
+unset FAKE_MULTICA_FAIL
+
+FAKE_MULTICA_GARBAGE=1
+export FAKE_MULTICA_GARBAGE
+inject "$CHECKS"
+silent_case "an unreadable document list injects nothing" 'cannot parse the document list'
+unset FAKE_MULTICA_GARBAGE
+
+FAKE_DOC_GARBAGE=1
+export FAKE_DOC_GARBAGE
+inject "$CHECKS"
+silent_case "a malformed document injects nothing" 'unreadable or malformed'
+unset FAKE_DOC_GARBAGE
+
+# A store over its budget is clipped to the budget, with a line that says so:
+# the injection never carries more than the budgeted text.
+FAT_STORE=$WORK/fat-store
+content "$FAT_STORE"
+awk 'BEGIN { for (i = 0; i < 400; i++) printf "fact %d: a line of the document that overruns the budget\n", i }' \
+    > "$FAT_STORE/content/facts.md"
+store "$FAT_STORE"
+FAKE_DOC_LIST=$FAT_STORE/list.json
+FAKE_DOC_DIR=$FAT_STORE/docs
+export FAKE_DOC_LIST FAKE_DOC_DIR
+inject "$CHECKS"
+check "an over-budget store still injects" test -n "$OUT"
+check "the overrun is named in the section" \
+    grep -Fq 'over budget' "$WORK/out"
+check "the facts are clipped to the budget" \
+    test "$(bytes_between "$WORK/out" '## Facts' '## Lessons')" -le 2560
+FAKE_DOC_LIST=$STORE/list.json
+FAKE_DOC_DIR=$STORE/docs
+export FAKE_DOC_LIST FAKE_DOC_DIR
+
+# ---------------------------------------------------------------------------
+# The seed rule: an image change reaches an agent dir that already exists.
+#
+# The real entrypoint, the real baseline and role trees, a stub Pi: the checks
+# read what was seeded, what survived and which digest was recorded.
+# ---------------------------------------------------------------------------
+
+mkdir -p "$WORK/pi"
+printf '#!/bin/sh\nexit 0\n' > "$WORK/pi/pi"
+chmod 0755 "$WORK/pi/pi"
+
+# seed <agent dir> <digest> — run the entrypoint against that agent dir.
+seed() {
+    HOME=$WORK/home SBX_PI_BIN=$WORK/pi/pi \
+        SBX_BASELINE_DIR=$REPO/image/agent/baseline \
+        SBX_ROLES_DIR=$REPO/image/agent/roles \
+        SBX_AGENT_DIR=$1 SBX_IMAGE_DIGEST=$2 \
+        "$ENTRYPOINT" --version > "$WORK/out" 2> "$WORK/err"
+}
+
+mkdir -p "$WORK/home"
+AGENT=$WORK/agents/fresh
+seed "$AGENT" sha256:fresh
+check "a fresh agent dir is seeded with the extension" \
+    test -f "$AGENT/agent/extensions/project-memory/index.ts"
+check "a fresh agent dir records the image digest" \
+    grep -Fxq 'sha256:fresh' "$AGENT/.sbx-seed"
+check "a fresh agent dir is seeded with the memory writer" \
+    test -x "$AGENT/agent/bin/memory"
+check "a fresh agent dir gets ~/.pi" test -L "$WORK/home/.pi"
+
+AGENT=$WORK/agents/stale
+mkdir -p "$AGENT/sessions" "$AGENT/agent"
+printf 'sha256:older\n' > "$AGENT/.sbx-seed"
+printf 'a session that must survive\n' > "$AGENT/sessions/one.jsonl"
+printf 'stale settings\n' > "$AGENT/agent/settings.json"
+seed "$AGENT" sha256:current
+check "an older digest gains the extension" \
+    test -f "$AGENT/agent/extensions/project-memory/index.ts"
+check "an older digest keeps the files the image does not own" \
+    grep -Fq 'a session that must survive' "$AGENT/sessions/one.jsonl"
+check "an older digest is re-seeded over a stale baseline file" \
+    test "$(cat "$AGENT/agent/settings.json")" = "$(cat "$REPO/image/agent/baseline/agent/settings.json")"
+check "an older digest records the new one" \
+    grep -Fxq 'sha256:current' "$AGENT/.sbx-seed"
+
+AGENT=$WORK/agents/current
+mkdir -p "$AGENT/agent"
+printf 'sha256:current\n' > "$AGENT/.sbx-seed"
+printf 'kept settings\n' > "$AGENT/agent/settings.json"
+seed "$AGENT" sha256:current
+check "the current digest is not re-seeded" \
+    test "$(cat "$AGENT/agent/settings.json")" = "kept settings"
+check "the current digest seeds no extension" \
+    test ! -e "$AGENT/agent/extensions/project-memory/index.ts"
 
 printf '# %s passed, %s failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]
