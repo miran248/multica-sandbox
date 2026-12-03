@@ -122,15 +122,21 @@ export default function projectMemory(pi: ExtensionAPI): void {
 	 */
 	const artifactsByCall = new Map<string, Array<{ kind: "url" | "path"; value: string }>>();
 
-	async function memory(args: string[], timeout: number) {
+	/**
+	 * Run one `memory roots` subcommand. The command's own subcommand — `roots` —
+	 * is named on this line and nowhere else: a caller passes only the verb, so
+	 * the one place that can drop it is here. It was once dropped, and every call
+	 * exited 2 on `unknown command: begin`.
+	 */
+	async function roots(verb: string, args: string[], timeout: number) {
 		const binary = memoryPath();
 		if (!binary) return undefined;
 		try {
 			// `/bin/sh` rather than the binary directly: the command is a POSIX
 			// shell script whose execute bit an unpacked agent dir may not carry.
-			return await pi.exec("/bin/sh", [binary, ...args], { timeout });
+			return await pi.exec("/bin/sh", [binary, "roots", verb, ...args], { timeout });
 		} catch (error) {
-			log(`project-memory: roots ${args[0]} failed (${reason(error)}); the run continues`);
+			log(`project-memory: roots ${verb} failed (${reason(error)}); the run continues`);
 			return undefined;
 		}
 	}
@@ -141,10 +147,10 @@ export default function projectMemory(pi: ExtensionAPI): void {
 	 * its roots would not be a control for memory.
 	 */
 	async function beginRun(sessionFile: string | undefined, revision: string | undefined) {
-		const args = ["begin"];
+		const args: string[] = [];
 		if (sessionFile) args.push("--session", sessionFile);
 		if (revision) args.push("--revision", revision);
-		const result = await memory(args, ROOTS_TIMEOUT_MS);
+		const result = await roots("begin", args, ROOTS_TIMEOUT_MS);
 		if (!result || result.killed || result.code !== 0) {
 			logEachLine(result?.stderr);
 			if (!result?.stderr?.trim()) {
@@ -160,7 +166,7 @@ export default function projectMemory(pi: ExtensionAPI): void {
 	async function fold() {
 		if (!evidence) return;
 		dirty = false;
-		const result = await memory(["fold", "--evidence", evidence], ROOTS_TIMEOUT_MS);
+		const result = await roots("fold", ["--evidence", evidence], ROOTS_TIMEOUT_MS);
 		if (!result) return;
 		logEachLine(result.stderr);
 		logEachLine(result.stdout);
@@ -229,9 +235,9 @@ export default function projectMemory(pi: ExtensionAPI): void {
 		artifactsByCall.delete(event.toolCallId);
 		if (!evidence || event.isError) return;
 		for (const artifact of artifacts) {
-			const result = await memory(
+			const result = await roots(
+				"artifact",
 				[
-					"artifact",
 					"--evidence",
 					evidence,
 					"--kind",
@@ -268,8 +274,9 @@ export default function projectMemory(pi: ExtensionAPI): void {
 		if (!evidence) return;
 		if (!finished && event.reason === "quit" && !aborted) {
 			finished = true;
-			const result = await memory(
-				["finish", "--evidence", evidence, "--status", "completed"],
+			const result = await roots(
+				"finish",
+				["--evidence", evidence, "--status", "completed"],
 				ROOTS_TIMEOUT_MS,
 			);
 			if (!result || result.killed || result.code !== 0) logEachLine(result?.stderr);

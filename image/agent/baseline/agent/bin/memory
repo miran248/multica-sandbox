@@ -206,16 +206,23 @@ FOLDING
   the last fold. Folding the same evidence twice leaves the document unchanged,
   so a sweep can run over everything as often as it likes.
 
-  `sweep` folds every evidence file under a directory (default: the agent
-  dir), and for a run that wrote no status of its own classifies it from its
-  transcript: a run whose last record is an error and whose transcript ends
-  within 2000 ms of its parent's last record — the session header's
-  `parentSession` — was orphaned by teardown, not failed by its own logic. The
+  `sweep` folds every evidence file under a directory, and for a run that wrote
+  no status of its own classifies it from its transcript: a run whose last
+  record is an error and whose transcript ends within 2000 ms of its parent's
+  last record — the session header's `parentSession` — was orphaned by
+  teardown, not failed by its own logic. The
   delta between the two last records is recorded on the run's row. A run that
   ends in an error, or on an aborted stop reason, is not completed: alongside
   its parent's end it was orphaned, anywhere else it failed. `--min-age` skips
   a run whose evidence is newer than N seconds, for a sweep that must not
   classify a live run.
+
+  With no --sessions, `sweep` looks in the agent dir and in every directory a
+  run has opened evidence in: a run's session file is not always under the agent
+  dir — the launcher mounts the run's own session directory and hands Pi its
+  file — so `begin` records where it wrote and the sweep reads those back. The
+  record is a hint, not a ledger: it keeps the last 20 directories, skips any
+  that are gone, and never fails a run that cannot write it.
 
   The sweep never restarts anything and never overwrites a status a run wrote
   itself. A run that fetched sources and registered none is reported as a
@@ -1083,8 +1090,49 @@ session_key() {
     sanitize "$id"
 }
 
+agent_dir() {
+    printf '%s' "${SBX_AGENT_DIR:-${HOME:-/nonexistent}/.pi}/agent"
+}
+
 evidence_default() {
-    printf '%s/%s.evidence' "${SBX_AGENT_DIR:-${HOME:-/nonexistent}/.pi}/agent/roots" "$1"
+    printf '%s/roots/%s.evidence' "$(agent_dir)" "$1"
+}
+
+# The evidence registry: the directories this seat has opened evidence files in.
+# A run's transcript is not always under the agent dir — the launcher mounts the
+# run's own session directory and hands Pi its file — so a sweep that looked only
+# under the agent dir would find nothing to fold. `begin` records the directory
+# it wrote to and `sweep` with no --sessions reads them back. It is a hint, not a
+# ledger: a directory that is gone is skipped, only the last 20 are kept, and a
+# failure to record one never fails a run.
+evidence_registry() {
+    printf '%s/roots/evidence-dirs' "$(agent_dir)"
+}
+
+record_evidence_dir() {
+    dir=$1
+    [ -n "$dir" ] || return 0
+    registry=$(evidence_registry)
+    mkdir -p "$(dirname "$registry")" 2>/dev/null || return 0
+    if [ -f "$registry" ] && LC_ALL=C grep -Fqx -e "$dir" "$registry"; then
+        return 0
+    fi
+    printf '%s\n' "$dir" >> "$registry" 2>/dev/null || return 0
+    if [ "$(LC_ALL=C wc -l < "$registry" | tr -cd '0-9')" -gt 20 ]; then
+        LC_ALL=C tail -n 20 "$registry" > "$registry.tmp" 2>/dev/null \
+            && mv "$registry.tmp" "$registry" 2>/dev/null
+    fi
+    return 0
+}
+
+# default_sweep_dirs — where a sweep with no --sessions looks: the agent dir,
+# which holds the evidence of a run with no session file, then every directory a
+# run has opened evidence in.
+default_sweep_dirs() {
+    agent_dir
+    registry=$(evidence_registry)
+    [ -f "$registry" ] && LC_ALL=C awk 'NF && !seen[$0]++' "$registry"
+    return 0
 }
 
 # evidence_run / evidence_artifact / evidence_status read the three kinds of
@@ -1361,6 +1409,7 @@ cmd_roots_begin() {
         '{run:$run, seat:$seat, root:$root, revision:$revision, session:$session, started:$started}' \
         >> "$evidence" \
         || die "cannot append to $evidence"
+    record_evidence_dir "$(cd "$(dirname "$evidence")" && pwd -P)"
     printf '%s\n' "$evidence"
 }
 
@@ -1412,16 +1461,33 @@ cmd_roots_fold() {
 }
 
 cmd_roots_sweep() {
-    sessions=${sessions_option:-${SBX_AGENT_DIR:-${HOME:-/nonexistent}/.pi}/agent}
-    [ -d "$sessions" ] || die "no session directory at $sessions"
     min_age=${min_age_option:-0}
     case $min_age in
         ''|*[!0-9]*) usage_error "--min-age is a whole number of seconds, not $min_age" ;;
     esac
 
+    dirs=$TMP/sweep-dirs.txt
+    if [ -n "$sessions_option" ]; then
+        printf '%s\n' "$sessions_option" > "$dirs"
+    else
+        default_sweep_dirs > "$dirs"
+    fi
+
     path_list=$TMP/evidence-files.txt
-    find "$sessions" -type f -name '*.evidence' -print 2>/dev/null \
-        | LC_ALL=C sort > "$path_list"
+    : > "$path_list"
+    dir_count=0
+    first_dir=
+    while IFS= read -r dir; do
+        [ -n "$dir" ] || continue
+        [ -d "$dir" ] || continue
+        dir_count=$((dir_count + 1))
+        [ -n "$first_dir" ] || first_dir=$dir
+        find "$dir" -type f -name '*.evidence' -print 2>/dev/null >> "$path_list"
+    done < "$dirs"
+    if [ "$dir_count" -eq 0 ]; then
+        die "no session directory to sweep; pass --sessions <dir> (looked in $(tr '\n' ' ' < "$dirs"))"
+    fi
+    LC_ALL=C sort -u "$path_list" -o "$path_list"
 
     total=0 folded=0 unchanged=0 skipped=0 findings=0
     while IFS= read -r evidence; do
@@ -1447,8 +1513,13 @@ cmd_roots_sweep() {
         [ "$FOLD_FINDING" -eq 0 ] || findings=$((findings + 1))
     done < "$path_list"
 
+    if [ "$dir_count" -eq 1 ]; then
+        where=$first_dir
+    else
+        where="$dir_count directories"
+    fi
     summary=$(printf 'sweep: %s runs under %s, %s folded, %s already recorded' \
-        "$total" "$sessions" "$folded" "$unchanged")
+        "$total" "$where" "$folded" "$unchanged")
     [ "$skipped" -eq 0 ] || summary="$summary, $skipped skipped"
     [ "$findings" -eq 0 ] || summary="$summary, $findings findings"
     printf '%s\n' "$summary"

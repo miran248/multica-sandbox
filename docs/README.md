@@ -146,13 +146,20 @@
   crash up to the line it reached — a torn final line is ignored, never fatal;
   `roots finish` records the status the run claims for itself. `roots fold`
   publishes one run's evidence into its root, and `roots sweep` folds every run
-  under a directory and classifies the ones that never wrote a status: a run
-  whose last record is an error and whose transcript ends within 2000 ms of
-  its parent's last record — the session header's `parentSession` — was
-  orphaned by teardown, not failed by its own logic, and the delta between the
-  two records is kept on its row. A run that ends in an error, or on the
-  `aborted` stop reason an interrupted run leaves, is not completed: alongside
-  its parent's end it was orphaned, anywhere else it failed. The extension
+  under a directory and classifies the ones that never wrote a status.
+  With no `--sessions` the sweep looks in the agent dir and in every directory a
+  run has opened evidence in: a run's session file is not always under the agent
+  dir — the launcher mounts the run's own session directory and hands Pi its
+  file — so `begin` records where it wrote and the sweep reads that back. The
+  record is a hint, not a ledger: the last 20 directories, missing ones skipped,
+  and a run never fails because it could not be written.
+  Classification reads the transcript: a run whose last record is an error and
+  whose transcript ends within 2000 ms of its parent's last record — the session
+  header's `parentSession` — was orphaned by teardown, not failed by its own
+  logic, and the delta between the two records is kept on its row. A run that
+  ends in an error, or on the `aborted` stop reason an interrupted run leaves, is
+  not completed: alongside its parent's end it was orphaned, anywhere else it
+  failed. The extension
   claims `completed` only when the session quit and the run was not aborted, so
   a replaced or interrupted session is classified rather than asserted. A
   status a run wrote itself is never overwritten, and the sweep never restarts

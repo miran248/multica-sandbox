@@ -1558,6 +1558,30 @@ memory roots sweep --sessions "$CLASSIFY" --min-age 3600
 check "a run younger than --min-age is left for a later sweep" \
     grep -Fq 'skipped' "$WORK/out"
 
+# --- a default sweep looks where the runs actually ran ----------------------
+#
+# The launcher mounts a run's own session directory and hands Pi its file, so the
+# transcript — and the evidence beside it — is not always under the agent dir. A
+# sweep with no --sessions has to find it anyway, which is what `begin` recording
+# the directory is for.
+
+OUTSIDE=$WORK/outside/sessions
+mkdir -p "$OUTSIDE"
+OUTSIDE_P=$(cd "$OUTSIDE" && pwd -P)
+transcript "$OUTSIDE/r1.jsonl" outside1 "" 2026-12-03T14:43:00.000Z no
+"$MEMORY" roots begin --session "$OUTSIDE/r1.jsonl" --root ticket:mir-382 > /dev/null
+"$MEMORY" roots begin --session "$OUTSIDE/r1.jsonl" --root ticket:mir-382 > /dev/null
+check "begin records the directory it put the evidence in" \
+    grep -Fqx "$OUTSIDE_P" "$SBX_AGENT_DIR/agent/roots/evidence-dirs"
+check "a directory is recorded once, however many runs open evidence in it" \
+    test "$(grep -c -F -x "$OUTSIDE_P" "$SBX_AGENT_DIR/agent/roots/evidence-dirs")" -eq 1
+memory roots sweep
+check "a sweep with no --sessions exits 0" test "$STATUS" -eq 0
+root_content "$R" 'root — ticket:mir-382' > "$WORK/root-outside.md"
+check "a default sweep finds evidence left outside the agent dir" \
+    grep -Fq 'id=outside1 status=completed' "$WORK/root-outside.md"
+check "and says how many directories it walked" grep -Fq 'directories' "$WORK/out"
+
 # --- D12: the graph is not the store ---------------------------------------
 #
 # The same transcripts, once with injection switched off. Nothing about the
