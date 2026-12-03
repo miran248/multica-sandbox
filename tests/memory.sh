@@ -1681,6 +1681,73 @@ check "and the source it fetched" \
     grep -Fq 'artifact: url https://example.com/hosted' "$WORK/root-hosted.md"
 check "not unknown" test "$(grep -c 'status=unknown' "$WORK/root-hosted.md")" -eq 0
 
+# --- the nested layout a default `-p` run writes ----------------------------
+#
+# Pi keeps a sub-agent three levels inside its parent's directory: the child's
+# transcript, and the evidence beside it, in
+# `<sessions>/<parent>/<child>/run-0/`, while the parent's own transcript is one
+# level under the sessions root, `<sessions>/<parent>.jsonl`. A parent is thus
+# never beside its child's evidence, and a resolution that only looks there
+# cannot reach it: the reference crash folded `failed` instead of `orphaned` on
+# `sbx-pi:1.6.0-17`, from a child torn down one millisecond after its parent.
+
+NESTED=$WORK/nested
+NESTED_SESSIONS=$NESTED/sessions
+NESTED_PARENT_ID=01a23cef-04f5-7e39-b17f-3b0a9b5c1e77
+NESTED_CHILD_ID=01a23cef-54fe-7717-aa6a-413a750a9580
+NESTED_RUN=$NESTED_SESSIONS/$NESTED_PARENT_ID/$NESTED_CHILD_ID/run-0
+mkdir -p "$NESTED_RUN"
+transcript "$NESTED_SESSIONS/$NESTED_PARENT_ID.jsonl" "$NESTED_PARENT_ID" "" \
+    2026-12-03T17:24:16.668Z no
+transcript "$NESTED_RUN/session.jsonl" "$NESTED_CHILD_ID" \
+    "/home/agent/.pi/agent/sessions/$NESTED_PARENT_ID.jsonl" \
+    2026-12-03T17:24:16.669Z yes
+jq -cn --arg session "/home/agent/.pi/agent/sessions/$NESTED_PARENT_ID/$NESTED_CHILD_ID/run-0/session.jsonl" \
+    '{run:"nested-child", seat:"implementer", root:"ticket:mir-393",
+      revision:"5/7/a5f4076c7216", session:$session,
+      started:"2026-12-03T17:24:00Z"}' \
+    > "$NESTED_RUN/session.jsonl.evidence"
+"$MEMORY" roots artifact --evidence "$NESTED_RUN/session.jsonl.evidence" \
+    --value https://example.com/nested-1 --what fetch_content \
+    --at 2026-12-03T17:24:10Z
+"$MEMORY" roots artifact --evidence "$NESTED_RUN/session.jsonl.evidence" \
+    --value https://example.com/nested-2 --what fetch_content \
+    --at 2026-12-03T17:24:12Z
+check "the nested evidence sits three levels under the sessions root" \
+    test -f "$NESTED_SESSIONS/$NESTED_PARENT_ID/$NESTED_CHILD_ID/run-0/session.jsonl.evidence"
+check "the parent's transcript is not beside its child's evidence" \
+    test ! -f "$NESTED_RUN/$NESTED_PARENT_ID.jsonl"
+
+# A parent that is nowhere under the sessions tree is not guessed at: the run
+# it started is an error with no end to compare against, which is `failed`.
+NESTED_GONE_PARENT=01a23cef-0aaa-7e39-b17f-3b0a9b5c1e77
+NESTED_GONE_ID=01a23cef-7777-7717-aa6a-413a750a9580
+NESTED_GONE=$NESTED_SESSIONS/$NESTED_GONE_PARENT/$NESTED_GONE_ID/run-0
+mkdir -p "$NESTED_GONE"
+transcript "$NESTED_GONE/session.jsonl" "$NESTED_GONE_ID" \
+    "/home/agent/.pi/agent/sessions/$NESTED_GONE_PARENT.jsonl" \
+    2026-12-03T17:25:00.000Z yes
+jq -cn --arg session "/home/agent/.pi/agent/sessions/$NESTED_GONE_PARENT/$NESTED_GONE_ID/run-0/session.jsonl" \
+    '{run:"nested-gone", seat:"implementer", root:"ticket:mir-394",
+      revision:"5/7/a5f4076c7216", session:$session,
+      started:"2026-12-03T17:25:00Z"}' \
+    > "$NESTED_GONE/session.jsonl.evidence"
+
+memory roots sweep --sessions "$NESTED_SESSIONS"
+check "a sweep of the nested layout exits 0" test "$STATUS" -eq 0
+root_content "$R" 'root — ticket:mir-393' > "$WORK/root-nested.md"
+check "a sub-agent torn down with its parent folds orphaned, not failed" \
+    grep -Fq 'run: seat=implementer id=nested-child status=orphaned revision=5/7/a5f4076c7216 artifacts=2' \
+    "$WORK/root-nested.md"
+check "with the delta to the parent's last record" grep -Fq 'delta=1' "$WORK/root-nested.md"
+check "and the sources it fetched" \
+    test "$(grep -c 'artifact: url https://example.com/nested-' "$WORK/root-nested.md")" -eq 2
+check "no nested run is marked failed" test "$(grep -c 'status=failed' "$WORK/root-nested.md")" -eq 0
+root_content "$R" 'root — ticket:mir-394' > "$WORK/root-nested-gone.md"
+check "a parent that is not there is not guessed at: the run is failed" \
+    grep -Fq 'id=nested-gone status=failed' "$WORK/root-nested-gone.md"
+check "and records no teardown delta" test "$(grep -c 'delta=' "$WORK/root-nested-gone.md")" -eq 0
+
 # --- a host sweep reports a run that fetched and registered nothing ---------
 
 HOSTED_LOST=$WORK/hosted-lost
