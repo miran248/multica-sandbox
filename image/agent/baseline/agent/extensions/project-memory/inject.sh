@@ -131,7 +131,7 @@ doc_id() {
 # log and the run continues — the stamp is evidence, never a gate on delivery.
 stamp() {
     [ -n "${MULTICA_TICKET:-}" ] || return 0
-    digest=$(printf '%s' "$1" | sha256sum 2>/dev/null | cut -c1-12)
+    digest=$1
     if [ -z "$digest" ]; then
         printf 'project-memory: cannot hash the injected text (sha256sum is missing); memory-revision not stamped on %s\n' \
             "$MULTICA_TICKET" >&2
@@ -144,6 +144,17 @@ stamp() {
         || printf 'project-memory: could not stamp memory-revision on %s; the run continues\n' \
             "$MULTICA_TICKET" >&2
     return 0
+}
+
+# report_revision names the revision this run read on stderr, in one line: the
+# root graph records the revision a run read on the run's row in its root, and
+# this line is how the extension learns it (spec 0004, D9). The shape is a
+# contract with `index.ts`; the reading is a diagnostic, so a run with no digest
+# simply does not print it and the row reads `unstamped`.
+report_revision() {
+    [ -n "$1" ] || return 0
+    printf 'project-memory: read revision %s/%s/%s\n' \
+        "$facts_revision" "$lessons_revision" "$1" >&2
 }
 
 # read_doc sets doc_content and doc_revision from the document with id $1.
@@ -203,4 +214,6 @@ section=$(
     printf '## Lessons — revision %s\n\n%s\n' "$lessons_revision" "$(budgeted "$lessons_content" "$LESSONS_BUDGET")"
 )
 printf '%s\n' "$section"
-stamp "$section"
+digest=$(printf '%s' "$section" | sha256sum 2>/dev/null | cut -c1-12)
+report_revision "$digest"
+stamp "$digest"

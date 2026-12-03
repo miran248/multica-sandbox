@@ -27,20 +27,21 @@ children, then the release to `main` and the host cutover. The previous slice
 (MIR-332) delivered the launcher, the image, the host bootstrap and the
 cutover; the `msbx` engine is gone.
 
-The slice just released, [MIR-368](https://multica.ai/miran248/issues/MIR-368),
-adds project memory: an extension in the image injects the repository's
-curated facts and lessons into every seat's prompt at run start. [Spec
-0004](docs/specs/0004-project-memory.md) is approved on `MIR-368` and released
-to `main` by [MIR-376](https://multica.ai/miran248/issues/MIR-376);
-[ADR 0004](docs/adr/0004-project-memory.md) records the decision and
-supersedes two clauses of ADR 0003 without editing it. That slice's children in
-stage order delivered the injection extension, the write discipline and its
-check, the revision stamp with its audit, and this release. The root and
-artifact graph is the specification's second slice:
-[MIR-383](https://multica.ai/miran248/issues/MIR-383) delivers it from its own
-integration branch, after this slice's release, under the same spec and ADR —
-the graph reads and writes no memory content, and a consumer that needs only the
-store does not wait for it.
+Both slices of [spec 0004](docs/specs/0004-project-memory.md) are released to
+`main`. Slice A, [MIR-368](https://multica.ai/miran248/issues/MIR-368), is the
+store: an extension in the image injects the repository's curated facts and
+lessons into every seat's prompt at run start, and the write discipline, the
+budget check, the revision stamp and its audit keep it honest; it went out with
+[MIR-376](https://multica.ai/miran248/issues/MIR-376). Slice B,
+[MIR-383](https://multica.ai/miran248/issues/MIR-383), is the root graph: a run
+records its evidence under its root — a chat session, a ticket or an epic —
+as the evidence lands, and a sweep classifies a run torn down mid-step as
+orphaned rather than failed; it went out with
+[MIR-385](https://multica.ai/miran248/issues/MIR-385).
+[ADR 0004](docs/adr/0004-project-memory.md) records the decision and supersedes
+two clauses of ADR 0003 without editing it. The graph reads and writes no
+memory content, so a consumer that needs only the store is served by slice A
+alone.
 
 ## Project memory
 
