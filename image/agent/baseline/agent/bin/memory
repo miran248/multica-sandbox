@@ -222,9 +222,12 @@ FOLDING
   The header keeps the session at the path it had inside the run's sandbox, so a
   fold or a sweep on the host resolves that path beside the evidence file — the
   same transcript, at its path here — instead of reading a string this host
-  cannot open. A transcript that is genuinely absent is not guessed at: the run
-  is recorded `unknown`, the sweep says which path it looked for, and nothing is
-  classified as failure on a missing file.
+  cannot open. A sub-agent's parent is not beside it: Pi nests the child in
+  `<sessions>/<parent>/<child>/run-0/` and keeps the parent's transcript at
+  `<sessions>/<parent>.jsonl`, so the recorded name is also tried at each of the
+  three directories above the evidence. A transcript that is genuinely absent
+  is not guessed at: the run is recorded `unknown`, the sweep says which path it
+  looked for, and nothing is classified as failure on a missing file.
 
   With no --sessions, `sweep` looks in the agent dir and in every directory a
   run has opened evidence in: a run's session file is not always under the agent
@@ -1008,8 +1011,17 @@ session_parent() {
 # open, and the transcript it names is the same file the evidence sits beside —
 # `begin` writes the evidence next to the session, or under the agent dir's
 # `roots/` with the sessions tree one level over. So the recorded path is tried
-# as written, then by name in those places. A genuinely absent transcript comes
-# back as the recorded string, which the caller reads as absent.
+# as written, then by name in those places.
+#
+# Beside is not where a sub-agent's parent is. Pi nests a sub-agent inside its
+# parent's directory — the child's transcript and its evidence in
+# `<sessions>/<parent>/<child>/run-0/` — and keeps the parent's own transcript at
+# `<sessions>/<parent>.jsonl`, three levels above that evidence. So the recorded
+# name is also tried at each ancestor of the evidence directory, nearest first,
+# and the walk stops at the three levels that layout needs: the key stays the
+# basename the header recorded and the search stays bounded, never a scan of the
+# tree and never a guess by timestamp. A genuinely absent transcript comes back
+# as the recorded string, which the caller reads as absent.
 resolve_transcript() {
     recorded=$2
     [ -n "$recorded" ] || return 0
@@ -1026,6 +1038,16 @@ resolve_transcript() {
         "$dir"/../sessions/*/"$base"; do
         if [ -f "$candidate" ]; then
             printf '%s' "$candidate"
+            return 0
+        fi
+    done
+    up=$dir
+    level=0
+    while [ "$level" -lt 3 ]; do
+        up=$up/..
+        level=$((level + 1))
+        if [ -f "$up/$base" ]; then
+            printf '%s' "$up/$base"
             return 0
         fi
     done
