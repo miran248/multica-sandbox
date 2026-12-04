@@ -218,6 +218,20 @@ case "$1 $2" in
     "doc get")
         [ "${FAKE_DOC_GARBAGE:-0}" = "1" ] && { printf 'not json\n'; exit 0; }
         cat "$FAKE_DOC_DIR/$3.json" ;;
+    "issue get")
+        # The issue a run's daemon marker names: the marker carries an id, the
+        # issue carries the key and the project, the project carries the
+        # repository (MIR-396).
+        [ "${FAKE_ISSUE_FAIL:-0}" = "1" ] && exit 1
+        [ -f "${FAKE_ISSUE_DIR:?}/$3.json" ] || exit 1
+        cat "$FAKE_ISSUE_DIR/$3.json" ;;
+    "project resource")
+        case ${3:-} in
+            list) : ;;
+            *) exit 2 ;;
+        esac
+        [ "${FAKE_RESOURCE_FAIL:-0}" = "1" ] && exit 1
+        cat "${FAKE_PROJECT_RESOURCES:?}" ;;
     "issue metadata")
         # `issue metadata set <ticket> --key <key> --value <value> ...`: the
         # stamp the injection writes. The log is the assertion surface.
@@ -518,6 +532,124 @@ check "the facts are clipped to the budget" \
 FAKE_DOC_LIST=$STORE/list.json
 FAKE_DOC_DIR=$STORE/docs
 export FAKE_DOC_LIST FAKE_DOC_DIR
+
+# ---------------------------------------------------------------------------
+# The shape a workspace run has: the extension runs before the agent has made
+# its checkout (MIR-396). The working directory holds only the Multica daemon's
+# marker, which names the issue; the issue names its project, and the project
+# names the one repository whose pair this run should read. The same evidence
+# the launcher uses for the ticket (spec 0003, "the Ticket key"), reached from
+# the image because the daemon's local runtime exports no `MULTICA_TICKET`.
+# ---------------------------------------------------------------------------
+
+WORKSPACE_ISSUE=01a24089-5910-7d0f-943f-e994e9685621
+ISSUES=$WORK/issues
+mkdir -p "$ISSUES"
+jq -n '{identifier:"MIR-396",project_id:"project-1"}' > "$ISSUES/$WORKSPACE_ISSUE.json"
+RESOURCES=$WORK/resources.json
+jq -n --arg url "https://github.com/$REPO_KEY.git" \
+    '[{resource_type:"github_repo",resource_ref:{url:$url}}]' > "$RESOURCES"
+MANY=$WORK/resources-many.json
+jq -n --arg url "https://github.com/$REPO_KEY.git" \
+    '[{resource_type:"github_repo",resource_ref:{url:$url}},
+      {resource_type:"github_repo",resource_ref:{url:"https://github.com/miran248/other.git"}}]' \
+    > "$MANY"
+OTHER=$WORK/resources-other.json
+jq -n \
+    '[{resource_type:"github_repo",resource_ref:{url:"https://github.com/miran248/other.git"}}]' \
+    > "$OTHER"
+
+# workspace_run <dir> — an empty working directory carrying only the daemon's
+# marker, which is what an agent workspace run starts in.
+workspace_run() {
+    mkdir -p "$1/.multica"
+    printf '{"managed_by":"multica-daemon-task","issue_id":"%s"}\n' "$WORKSPACE_ISSUE" \
+        > "$1/.multica/daemon_task_context.json"
+}
+
+WORKSPACE=$WORK/workspace-run
+workspace_run "$WORKSPACE"
+
+FAKE_ISSUE_DIR=$ISSUES
+FAKE_PROJECT_RESOURCES=$RESOURCES
+export FAKE_ISSUE_DIR FAKE_PROJECT_RESOURCES
+
+: > "$METADATA_LOG"
+unset MULTICA_TICKET
+inject "$WORKSPACE"
+check "a run with no checkout injects the memory its project names" \
+    grep -Fq 'Facts: revision 4' "$WORK/out"
+check "that section names the repository the project names" \
+    grep -Fq "$REPO_KEY" "$WORK/out"
+check "that section names the revision it read" \
+    grep -Eq 'Facts: revision 4 \([0-9]+ of 2560 bytes\)' "$WORK/out"
+check "a run with no checkout stamps the ticket the marker names" \
+    grep -Eq '^mir-396 memory-revision 4/2/[0-9a-f]{12}$' "$METADATA_LOG"
+check "the stamp of a run with no checkout hashes the text it injected" \
+    grep -Fq "4/2/$(section_hash)" "$METADATA_LOG"
+check "the only diagnostic of that run is the revision it read" \
+    test "$(printf '%s\n' "$ERR" | grep -c .)" -eq 1
+check "that line is the revision it read" \
+    grep -Eq '^project-memory: read revision 4/2/[0-9a-f]{12}$' "$WORK/err"
+
+# The launcher's own variable still wins: a run whose launcher resolved the
+# ticket is not re-derived from the marker it left behind.
+MULTICA_TICKET=mir-374
+export MULTICA_TICKET
+: > "$METADATA_LOG"
+inject "$WORKSPACE"
+check "the launcher's ticket wins over the marker's issue" \
+    grep -Eq '^mir-374 memory-revision 4/2/' "$METADATA_LOG"
+unset MULTICA_TICKET
+
+# The off arm, as a pair: no section and no stamp, on the same run shape.
+: > "$METADATA_LOG"
+MULTICA_MEMORY_DISABLE=1
+export MULTICA_MEMORY_DISABLE
+inject "$WORKSPACE"
+check "the kill switch leaves a run with no checkout uninjected" test -z "$OUT"
+check "the kill switch leaves that run's ticket unstamped" test ! -s "$METADATA_LOG"
+check "the kill switch logs nothing for that run" test -z "$ERR"
+unset MULTICA_MEMORY_DISABLE
+
+# A checkout is the run's own repository and is resolved before the project is
+# consulted: a project naming a different repository does not move it.
+FAKE_PROJECT_RESOURCES=$OTHER
+export FAKE_PROJECT_RESOURCES
+inject "$CHECKS"
+check "a checkout resolves the repository before the project does" \
+    grep -Fq 'Facts: revision 4' "$WORK/out"
+FAKE_PROJECT_RESOURCES=$RESOURCES
+export FAKE_PROJECT_RESOURCES
+
+# Two repositories name no single store: a diagnostic, never a guess.
+FAKE_PROJECT_RESOURCES=$MANY
+export FAKE_PROJECT_RESOURCES
+inject "$WORKSPACE"
+silent_case "a project naming two repositories injects nothing" 'names 2 repositories'
+FAKE_PROJECT_RESOURCES=$RESOURCES
+export FAKE_PROJECT_RESOURCES
+
+FAKE_ISSUE_FAIL=1
+export FAKE_ISSUE_FAIL
+inject "$WORKSPACE"
+silent_case "an unreadable ticket injects nothing" 'cannot read the issue'
+unset FAKE_ISSUE_FAIL
+
+FAKE_RESOURCE_FAIL=1
+export FAKE_RESOURCE_FAIL
+inject "$WORKSPACE"
+silent_case "an unreadable project injects nothing" "its project's resources cannot be read"
+unset FAKE_RESOURCE_FAIL
+
+MANYLESS=$WORK/resources-empty.json
+printf '[]\n' > "$MANYLESS"
+FAKE_PROJECT_RESOURCES=$MANYLESS
+export FAKE_PROJECT_RESOURCES
+inject "$WORKSPACE"
+silent_case "a project naming no repository injects nothing" 'names no repository'
+FAKE_PROJECT_RESOURCES=$RESOURCES
+export FAKE_PROJECT_RESOURCES
 
 # ---------------------------------------------------------------------------
 # The seed rule: an image change reaches an agent dir that already exists.

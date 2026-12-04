@@ -105,11 +105,15 @@
   the run's working directory, using the same normalization
   `origin_slug`/`sanitize` in `bin/multica-pi-sbx` use — change one, change the
   two others (`bin/memory` resolves the repository the same way) — then reads `memory — <owner>/<repo> (facts)` and `(lessons)` through
-  the Multica CLI. Facts are capped at 2560 bytes and lessons at 1536; a
-  document over its budget is clipped to it with a line that says so. No
-  checkout, no pair, a missing CLI or `jq`, a refused connection or a malformed
-  document means no section and exactly one line in the run log, and the run
-  completes. On a successful read `inject.sh` stamps `memory-revision` on the
+  the Multica CLI. A run that has no checkout at injection — an agent workspace
+  run starts in an empty directory and makes its checkout afterwards — resolves
+  the repository the project its ticket is filed against names, when that
+  project names exactly one; that is the only resolution `bin/memory` does not
+  share, because a fact is proved in a checkout. Facts are capped at 2560 bytes
+  and lessons at 1536; a document over its budget is clipped to it with a line
+  that says so. No repository, no pair, a missing CLI or `jq`, a refused
+  connection or a malformed document means no section and exactly one line in
+  the run log, and the run completes. On a successful read `inject.sh` stamps `memory-revision` on the
   ticket the launcher resolved, as `<facts-rev>/<lessons-rev>/<hash>` — the
   hash is 12 hex of the exact text the prompt carries — so a later audit can
   name the revision a delivery read. A chat run has no ticket and stamps

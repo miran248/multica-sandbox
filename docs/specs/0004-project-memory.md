@@ -146,8 +146,13 @@ repository: `memory — <owner>/<repo> (facts)` and
 `memory — <owner>/<repo> (lessons)`, in a `memory` folder. The key is the
 normalized `origin` slug — the same normalization the credential group already
 uses — resolved inside the run by scanning the checkouts under the run's working
-directory for a remote. No checkout and no matching document means no injection;
-that is a normal, silent outcome, never a failure.
+directory for a remote. A run that has no checkout yet — an agent workspace run
+is launched into an empty directory and makes its checkout afterwards — resolves
+the repository the project its ticket is filed against names, when that project
+names exactly one repository; two or more leave the repository unresolved rather
+than guessed, because two repositories have two stores. No repository and no
+matching document means no injection; that is a normal, silent outcome, never a
+failure.
 
 **D2 — Injection is one `before_agent_start` section, and it is the preferred
 mutation.** The extension adds a `project-memory` entry to
@@ -200,7 +205,12 @@ re-derived.
 **D8 — The revision stamp is issue metadata, and the join is a readback.** The
 launcher resolves the ticket already; it emits the resolved key as
 `MULTICA_TICKET` so a run can name the ticket it serves without re-deriving it
-from a branch or a marker file. At injection the extension stamps
+from a branch or a marker file. A run launched by the daemon's local runtime — an
+agent workspace run — is given no such variable, so the extension applies the
+launcher's own rule itself (spec 0003, "the Ticket key"): the issue id in
+`.multica/daemon_task_context.json`, then `multica issue get` for the identifier,
+lowercased. The stamp is the same evidence whichever lane produced the run. At
+injection the extension stamps
 `memory-revision` on that ticket — both document revisions and a short hash of
 the injected text. `bin/memory audit` reads a project's recently delivered
 tickets, joins `memory-revision` to timeline send-backs and usage, and prints
@@ -250,8 +260,10 @@ the order of internal calls.
 - **Injection, positive and negative.** A probe run from the pinned image, in a
   directory with a checkout whose repository has a memory document, shows the
   `project-memory` section and both revisions. The same run with
-  `MULTICA_MEMORY_DISABLE=1` shows no section and no other difference. The same
-  run in a directory with no checkout shows no section and exits 0.
+  `MULTICA_MEMORY_DISABLE=1` shows no section and no other difference. A run in a
+  directory with no checkout and no ticket shows no section and exits 0; a run
+  in the empty directory a workspace run starts in, carrying the daemon's marker,
+  shows the section and stamps the ticket the marker names.
 - **The seed rule.** With a fake agent directory whose marker names a different
   digest, the entrypoint re-seeds and the extension file appears; with a
   matching digest it does not. Prior art: the launcher's external-behaviour

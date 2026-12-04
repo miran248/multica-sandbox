@@ -73,7 +73,11 @@ USAGE
   memory roots <verb>   the root graph — see `memory roots --help`
 
 The repository is resolved from the remote of a checkout under the working
-directory, exactly as injection resolves it; --repo names one outright.
+directory, as injection resolves it; --repo names one outright. Injection has
+one more source no write needs: a run that starts with no checkout yet resolves
+the repository the project its ticket is filed against names, because the
+section is built before the agent makes that checkout and a fact is never
+proved before one exists (spec 0004, D1).
 
 THE STORE
   Two Multica documents per repository, in a `memory` folder:

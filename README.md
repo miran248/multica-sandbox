@@ -48,9 +48,11 @@ alone.
 Each repository has a curated memory, one facts document and one lessons
 document in Multica docs, keyed by the repository's normalized `origin` slug.
 The extension in the image resolves the checkout under the run's working
-directory, reads both documents and adds one `project-memory` section stating
-the revisions it read; a missing checkout, a missing document or any read
-failure means no section and one line in the run log, never a failed run.
+directory — or, before that checkout exists, the repository the project its
+ticket is filed against names — reads both documents and adds one
+`project-memory` section stating the revisions it read; a missing repository, a
+missing document or any read failure means no section and one line in the run
+log, never a failed run.
 
 - **Entry** — one attributed unit: a fact carries a claim, the command that
   verified it and its source ticket; a lesson carries trigger → rule →

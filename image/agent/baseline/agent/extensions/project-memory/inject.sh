@@ -4,7 +4,8 @@
 # index.ts runs this at run start with the run's working directory and puts the
 # output into the `project-memory` prompt section. The store is two Multica
 # documents per repository (spec 0004, D1); this script resolves the repository
-# from a checkout under the working directory, reads the pair, prints the
+# from a checkout under the working directory — or, when the run has none yet,
+# from the repository the run's project names — reads the pair, prints the
 # section — or prints nothing and exits 0 after exactly one line on stderr —
 # and stamps the revision it read onto the ticket the run serves.
 #
@@ -86,6 +87,107 @@ repository_url() {
     return 1
 }
 
+# The issue the run serves, fetched at most once: the ticket, the project and
+# the repository a run with no checkout is resolved against all come from it.
+# `issue_note` is what to say when there is no issue to read.
+issue_fetched=
+issue_body=
+issue_note=
+
+# daemon_issue prints the issue id the Multica daemon recorded for this run.
+# `.multica/daemon_task_context.json` is the daemon's own note in the run's
+# working directory and the first source the launcher reads the ticket from
+# (spec 0003, "the Ticket key"); a run launched by the daemon's local runtime —
+# an agent workspace run — is given no `MULTICA_TICKET`, so this is the source
+# it has.
+daemon_issue() {
+    marker=$1/.multica/daemon_task_context.json
+    [ -f "$marker" ] || return 1
+    jq -r '.issue_id // empty' "$marker" 2>/dev/null || return 1
+}
+
+# fetch_issue sets issue_body from the issue the run serves and succeeds when it
+# read one. The marker's id comes first, then the ticket the launcher exported;
+# a chat run has neither and sets issue_note instead.
+fetch_issue() {
+    if [ -z "$issue_fetched" ]; then
+        issue_fetched=1
+        issue_note="no ticket names the run's project"
+        id=$(daemon_issue "$1") || id=
+        [ -n "$id" ] || id=${MULTICA_TICKET:-}
+        if [ -n "$id" ]; then
+            issue_note="$CLI cannot read the issue $id"
+            body=$($CLI issue get "$id" --output json 2>/dev/null) || body=
+            if [ -n "$body" ] && printf '%s' "$body" | jq -e . >/dev/null 2>&1; then
+                issue_body=$body
+                issue_note=
+            fi
+        fi
+    fi
+    [ -n "$issue_body" ]
+}
+
+# ticket_key prints the ticket the run serves in the lowercase key form: the
+# launcher's overlay when it exported one, else the marker's issue resolved to
+# its identifier — the same rule the launcher applies (spec 0003, "the Ticket
+# key"; spec 0004, D8). Nothing is printed for a run that serves no ticket: a
+# chat run stamps no revision.
+ticket_key() {
+    if [ -n "${MULTICA_TICKET:-}" ]; then
+        printf '%s' "$MULTICA_TICKET"
+        return 0
+    fi
+    fetch_issue "$1" || return 1
+    ident=$(printf '%s' "$issue_body" | jq -r '.identifier // empty' 2>/dev/null) || return 1
+    [ -n "$ident" ] || return 1
+    printf '%s' "$ident" | LC_ALL=C tr '[:upper:]' '[:lower:]'
+}
+
+# project_repository sets url to the repository the run's project names, when it
+# names exactly one. An agent workspace run starts in an empty working directory
+# and creates its checkout afterwards, so at injection there is no checkout to
+# read the repository from; the project its ticket is filed against is where the
+# repository is named instead (spec 0004, D1). Two or more repositories name no
+# single store, so that is a diagnostic rather than a guess.
+project_repository() {
+    fetch_issue "$1" || {
+        url_note="$url_note and $issue_note"
+        return 1
+    }
+    project=$(printf '%s' "$issue_body" | jq -r '.project_id // empty' 2>/dev/null) || project=
+    [ -n "$project" ] || {
+        url_note="$url_note and its ticket names no project"
+        return 1
+    }
+    resources=$($CLI project resource list "$project" --output json 2>/dev/null) || resources=
+    if ! printf '%s' "$resources" | jq -e . >/dev/null 2>&1; then
+        url_note="$url_note and its project's resources cannot be read"
+        return 1
+    fi
+    urls=$(printf '%s' "$resources" | jq -r '[.[]? | select(.resource_type == "github_repo") | .resource_ref.url? // empty] | .[]' 2>/dev/null) || urls=
+    count=$(printf '%s\n' "$urls" | grep -c '[^[:space:]]')
+    if [ "$count" -ne 1 ]; then
+        if [ "$count" -eq 0 ]; then
+            url_note="$url_note and its project names no repository"
+        else
+            url_note="$url_note and its project names $count repositories"
+        fi
+        return 1
+    fi
+    url=$urls
+}
+
+# resolve_url sets url from the run's checkout, else from the repository the
+# run's project names; url_note says why there is none when neither resolves.
+# Both resolvers assign url directly: a command substitution would run them in
+# a subshell, and the note they leave behind would die with it.
+resolve_url() {
+    url=$(repository_url "$1") || url=
+    [ -n "$url" ] && return 0
+    url_note="no git checkout with a remote under $1"
+    project_repository "$1"
+}
+
 bytes() {
     printf '%s' "$1" | LC_ALL=C wc -c | tr -cd '0-9'
 }
@@ -126,23 +228,24 @@ doc_id() {
 
 # stamp writes this run's revision onto the ticket the run serves: both
 # document revisions and a short hash of the text that was actually injected
-# (spec 0004, D8). The key comes from the launcher's overlay; a chat run has no
-# ticket and stamps nothing. A refused or failed write is one line in the run
-# log and the run continues — the stamp is evidence, never a gate on delivery.
+# (spec 0004, D8). The key is the launcher's overlay when it exported one, else
+# the daemon marker's issue; a chat run has no ticket and stamps nothing. A
+# refused or failed write is one line in the run log and the run continues —
+# the stamp is evidence, never a gate on delivery.
 stamp() {
-    [ -n "${MULTICA_TICKET:-}" ] || return 0
+    [ -n "$ticket" ] || return 0
     digest=$1
     if [ -z "$digest" ]; then
         printf 'project-memory: cannot hash the injected text (sha256sum is missing); memory-revision not stamped on %s\n' \
-            "$MULTICA_TICKET" >&2
+            "$ticket" >&2
         return 0
     fi
-    $CLI issue metadata set "$MULTICA_TICKET" \
+    $CLI issue metadata set "$ticket" \
         --key memory-revision \
         --value "$facts_revision/$lessons_revision/$digest" \
         --type string --output json >/dev/null 2>&1 \
         || printf 'project-memory: could not stamp memory-revision on %s; the run continues\n' \
-            "$MULTICA_TICKET" >&2
+            "$ticket" >&2
     return 0
 }
 
@@ -174,8 +277,11 @@ command -v git >/dev/null 2>&1 || no_section "git is not available; no memory in
 command -v jq >/dev/null 2>&1 || no_section "jq is not available; no memory injected"
 command -v "$CLI" >/dev/null 2>&1 || no_section "the Multica CLI ($CLI) is not available; no memory injected"
 
-url=$(repository_url "$workdir") \
-    || no_section "no git checkout with a remote under $workdir; no memory injected"
+ticket=$(ticket_key "$workdir") || ticket=
+
+if ! resolve_url "$workdir"; then
+    no_section "$url_note; no memory injected"
+fi
 slug=$(origin_slug "$url")
 [ -n "$slug" ] || no_section "the remote $url does not name a repository; no memory injected"
 
