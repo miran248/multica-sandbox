@@ -184,7 +184,7 @@ One locally built image for every repository: Pi, the in-image `multica` CLI,
 git/gh, terraform, wrangler, hcloud, scw, kubectl, Docker CLI and Compose,
 `sudo`, jq, ripgrep and the language toolchains. `multica-pi-sbx image build`
 builds it, saves it, loads it with `sbx template load`, resolves the digest and
-records `pi --version` and `pi --list-models` in
+records `pi --version`, `pi --list-models` and Pi's model catalog in
 `$XDG_STATE_HOME/sbx/image.json`. Every run names the digest with
 `pullPolicy: never`; a moved tag is refused. A rebuild allocates a new tag and a
 new digest, so on a host whose pin already names a digest a rebuild needs
@@ -206,11 +206,19 @@ host command. When it is absent, the agent takes over.
 image pin with no project, no sandbox and no checkout. A missing pin exits 1
 with the build/load instruction. Any other argv is a task run.
 
+The platform's model discovery is the one argv that answers from the pin
+without being a probe: `--mode rpc` with `--no-session` and no run context
+replays the pin's recorded catalog (`rpc_state`, `rpc_models`) instead of
+creating a sandbox. It is what tells the platform which thinking levels the
+image advertises, so a declared `high` reaches `pi --thinking high` instead of
+being refused.
+
 ## Commands
 
 ```sh
 multica-pi-sbx [harness args...]          # create, preflight, exec Pi, remove
 multica-pi-sbx --version | --probe | --list-models
+multica-pi-sbx --mode rpc --no-session ...  # model discovery, answered from the pin
 multica-pi-sbx image build|load|pin|show  # build, load, pin, print the pin
 multica-pi-sbx bootstrap [--check] [--repo <owner>/<repo>]...
                                           # host setup and the credential layout

@@ -18,6 +18,9 @@
 #   SBX_TEMPLATE_TAG      tag `sbx template load` stores
 #   SBX_TEMPLATE_DIGEST   digest `sbx template load` stores
 #   SBX_PI_VERSION / SBX_PI_MODELS   answers to `pi --version` / `--list-models`
+#   SBX_PI_RPC_STATE / SBX_PI_RPC_MODELS   answers to `pi --mode rpc`
+#   SBX_PI_RPC_STATUS if set, `pi --mode rpc` exits with this status
+#   SBX_RPC_REQUESTS  file the `pi --mode rpc` stdin is copied to
 #   SBX_POLICY_RULES      one `decision|scope|resource|action|type|status` line
 #                         per rule (`status` defaults to `active`)
 #   SBX_POLICY_LOG        `sbx policy allow` invocations
@@ -32,6 +35,11 @@ set -u
 
 log=${SBX_LOG:?SBX_LOG is not set}
 printf '%s\n' "$*" >> "$log"
+
+# The canned model catalog `pi --mode rpc` answers with: the two responses the
+# platform's discovery probe asks for, carrying the level map the table lacks.
+default_pi_rpc_state='{"id":"multica-state","type":"response","command":"get_state","success":true,"data":{"model":{"provider":"deepseek","id":"deepseek-flash"},"thinkingLevel":"medium"}}'
+default_pi_rpc_models='{"id":"multica-models","type":"response","command":"get_available_models","success":true,"data":{"models":[{"id":"deepseek-flash","provider":"deepseek","reasoning":true,"thinkingLevelMap":{"minimal":null,"low":"low","medium":null,"high":"high","max":"max"}}]}}'
 
 # policy_json renders SBX_POLICY_RULES as the daemon's `policy ls --json` shape.
 policy_json() {
@@ -165,6 +173,23 @@ case "$verb" in
                                 "deepseek  deepseek-flash    1M       384K     yes       yes" \
                                 "deepseek  deepseek-v4-pro   1M       384K     yes       no"
                         fi
+                        exit 0
+                        ;;
+                    *" -- pi --mode rpc"*" --session"*)
+                        cat
+                        exit "${SBX_EXEC_STATUS:-0}"
+                        ;;
+                    *" -- pi --mode rpc"*)
+                        if [ -n "${SBX_RPC_REQUESTS:-}" ]; then
+                            cat > "$SBX_RPC_REQUESTS"
+                        else
+                            cat >/dev/null
+                        fi
+                        if [ "${SBX_PI_RPC_STATUS:-0}" != "0" ]; then
+                            exit "$SBX_PI_RPC_STATUS"
+                        fi
+                        printf '%s\n' "${SBX_PI_RPC_STATE:-$default_pi_rpc_state}"
+                        printf '%s\n' "${SBX_PI_RPC_MODELS:-$default_pi_rpc_models}"
                         exit 0
                         ;;
                 esac

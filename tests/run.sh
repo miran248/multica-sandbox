@@ -23,6 +23,11 @@ CASE=
 RUN_PID=
 RUN_STDIN=/dev/null
 
+# The model catalog a pin carries: the two Pi RPC answers the platform's
+# discovery probe asks for, escaped as the pin stores them.
+PIN_RPC_STATE='{\"id\":\"multica-state\",\"type\":\"response\",\"command\":\"get_state\",\"success\":true,\"data\":{\"model\":{\"provider\":\"deepseek\",\"id\":\"deepseek-flash\"},\"thinkingLevel\":\"medium\"}}'
+PIN_RPC_MODELS='{\"id\":\"multica-models\",\"type\":\"response\",\"command\":\"get_available_models\",\"success\":true,\"data\":{\"models\":[{\"id\":\"deepseek-flash\",\"provider\":\"deepseek\",\"reasoning\":true,\"thinkingLevelMap\":{\"minimal\":null,\"low\":\"low\",\"medium\":null,\"high\":\"high\",\"max\":\"max\"}}]}}'
+
 ok() {
     PASS=$((PASS + 1))
     printf 'ok - %s - %s\n' "$CASE_NAME" "$1"
@@ -68,6 +73,7 @@ new_case() {
     unset SBX_EXEC_SLEEP SBX_RM_FAIL FAKE_IDENTIFIER FAKE_LINKED_IDENTIFIER
     unset SBX_IMAGE_DIR SBX_TEMPLATE_TAG SBX_TEMPLATE_DIGEST
     unset SBX_PI_VERSION SBX_PI_MODELS SBX_DOCKER_PLATFORM
+    unset SBX_PI_RPC_STATE SBX_PI_RPC_MODELS SBX_PI_RPC_STATUS SBX_RPC_REQUESTS
     unset SBX_BUILD_DIGEST SBX_BUILD_FAIL
     unset SBX_POLICY_ALLOW_FAIL SBX_POLICY_ERROR
     unset SBX_LOGIN_ERROR SBX_LOGIN_MARKER SBX_LOGIN_STDIN
@@ -96,7 +102,7 @@ new_case() {
 
 write_pin() {
     mkdir -p "$HOME/.local/state/sbx"
-    cat > "$HOME/.local/state/sbx/image.json" <<'EOF'
+    cat > "$HOME/.local/state/sbx/image.json" <<EOF
 {
   "image": "sbx-pi:1.6.0-1",
   "digest": "sha256:deadbeef",
@@ -104,6 +110,26 @@ write_pin() {
   "models": [
     "deepseek/deepseek-v4-flash",
     "deepseek/deepseek-v4"
+  ],
+  "rpc_state": "$PIN_RPC_STATE",
+  "rpc_models": "$PIN_RPC_MODELS",
+  "built_at": "2026-11-29T00:00:00Z",
+  "platform": "darwin/arm64"
+}
+EOF
+}
+
+# write_pin_without_catalog writes the pin a launcher before the model catalog
+# wrote: the discovery probe must refuse it instead of answering without levels.
+write_pin_without_catalog() {
+    mkdir -p "$HOME/.local/state/sbx"
+    cat > "$HOME/.local/state/sbx/image.json" <<'EOF'
+{
+  "image": "sbx-pi:1.6.0-1",
+  "digest": "sha256:deadbeef",
+  "pi_version": "1.6.0",
+  "models": [
+    "deepseek/deepseek-flash"
   ],
   "built_at": "2026-11-29T00:00:00Z",
   "platform": "darwin/arm64"
@@ -184,6 +210,10 @@ run_in() {
         SBX_TEMPLATE_DIGEST="${SBX_TEMPLATE_DIGEST:-}" \
         SBX_PI_VERSION="${SBX_PI_VERSION:-}" \
         SBX_PI_MODELS="${SBX_PI_MODELS:-}" \
+        SBX_PI_RPC_STATE="${SBX_PI_RPC_STATE:-}" \
+        SBX_PI_RPC_MODELS="${SBX_PI_RPC_MODELS:-}" \
+        SBX_PI_RPC_STATUS="${SBX_PI_RPC_STATUS:-0}" \
+        SBX_RPC_REQUESTS="${SBX_RPC_REQUESTS:-}" \
         SBX_DOCKER_PLATFORM="${SBX_DOCKER_PLATFORM:-}" \
         SBX_BUILD_DIGEST="${SBX_BUILD_DIGEST:-}" \
         SBX_BUILD_FAIL="${SBX_BUILD_FAIL:-0}" \
@@ -1290,8 +1320,8 @@ deepseek  deepseek-v4-pro   1M       384K     yes       no"
 
 write_image_pin() {
     mkdir -p "$HOME/.local/state/sbx"
-    printf '{"image":"%s","digest":"%s","pi_version":"%s","models":["deepseek/deepseek-flash","deepseek/deepseek-v4-pro"],"built_at":"2026-11-30T00:00:00Z","platform":"linux/arm64","probe_provider":"deepseek","probe_api_key_env":"DEEPSEEK_API_KEY","probe_api_key":"image-probe"}\n' \
-        "$1" "$2" "${3:-1.6.0}" > "$HOME/.local/state/sbx/image.json"
+    printf '{"image":"%s","digest":"%s","pi_version":"%s","models":["deepseek/deepseek-flash","deepseek/deepseek-v4-pro"],"rpc_state":"%s","rpc_models":"%s","built_at":"2026-11-30T00:00:00Z","platform":"linux/arm64","probe_provider":"deepseek","probe_api_key_env":"DEEPSEEK_API_KEY","probe_api_key":"image-probe"}\n' \
+        "$1" "$2" "${3:-1.6.0}" "$PIN_RPC_STATE" "$PIN_RPC_MODELS" > "$HOME/.local/state/sbx/image.json"
 }
 
 case_image_check() {
@@ -1356,6 +1386,10 @@ case_image_build() {
     assert_file_contains "$CASE/overlay.yaml" "DEEPSEEK_API_KEY"
     assert_exec_contains " -- pi --version"
     assert_exec_contains " -- pi --list-models"
+    assert_exec_contains " -- pi --mode rpc --no-session"
+    assert_file_contains "$HOME/.local/state/sbx/image.json" '"rpc_state"'
+    assert_file_contains "$HOME/.local/state/sbx/image.json" '"rpc_models"'
+    assert_file_contains "$HOME/.local/state/sbx/image.json" 'thinkingLevelMap'
     assert_sbx_contains "rm --force sbx-pi-probe-"
     assert_file_absent "$HOME/.local/state/sbx/image-probe"
     if [ -z "$(ls -A "$HOME/.local/state/sbx/runs" 2>/dev/null)" ]; then
@@ -1526,6 +1560,69 @@ EOF
     assert_output_ascii
 }
 
+case_image_no_catalog() {
+    new_case image_no_catalog
+    SBX_PI_RPC_STATUS=1 \
+    SBX_PI_VERSION=1.6.0 \
+    SBX_PI_MODELS="$MODELS_TABLE" \
+        run_in "$HOME" image build
+    assert_status 1
+    assert_err_contains "pi --mode rpc failed"
+    assert_file_absent "$HOME/.local/state/sbx/image.json"
+
+    SBX_PI_RPC_MODELS="not a response" \
+    SBX_PI_VERSION=1.6.0 \
+    SBX_PI_MODELS="$MODELS_TABLE" \
+        run_in "$HOME" image build
+    assert_status 1
+    assert_err_contains "answered no model catalog"
+    assert_file_absent "$HOME/.local/state/sbx/image.json"
+}
+
+# The platform's model discovery runs Pi's RPC mode from a probe directory with
+# no run context. It answers from the pin: no project, no checkout, no sandbox.
+case_discovery() {
+    new_case discovery
+    write_pin_without_catalog
+    printf '%s\n' '{"id":"multica-models","type":"get_available_models"}' > "$CASE/requests"
+    RUN_STDIN=$CASE/requests \
+        run_in "$HOME" --mode rpc --no-session --no-skills --no-prompt-templates --no-context-files
+    assert_status 1
+    assert_err_contains "records no model catalog"
+    assert_sbx_not_contains "env create"
+
+    write_image_pin sbx-pi:1.6.0-1 "$DIGEST_A"
+    printf '%s\n' \
+        '{"id":"multica-state","type":"get_state"}' \
+        '{"id":"multica-models","type":"get_available_models"}' > "$CASE/requests"
+    SBX_RPC_REQUESTS=$CASE/rpc-requests \
+    RUN_STDIN=$CASE/requests \
+        run_in "$HOME" --mode rpc --no-session --no-skills --no-prompt-templates --no-context-files
+    assert_status 0
+    assert_out_contains '"id":"multica-state"'
+    assert_out_contains '"id":"multica-models"'
+    assert_out_contains '"high":"high"'
+    assert_sbx_not_contains "env create"
+    assert_file_absent "$HOME/.local/state/sbx/runs"
+    if grep -Fq 'get_available_models' "$CASE/rpc-requests" 2>/dev/null; then
+        not_ok "discovery ran Pi in a sandbox"
+    else
+        ok "discovery ran no Pi"
+    fi
+
+    printf '%s\n' '{"id":"multica-other","type":"ping"}' > "$CASE/requests"
+    RUN_STDIN=$CASE/requests run_in "$HOME" --mode rpc --no-session
+    assert_status 0
+    assert_out_contains '"success":false'
+
+    # A run carries a session and a resolved ticket; it stays a run.
+    repo=$HOME/work/repo
+    make_repo "$repo"
+    run_in "$repo" --mode rpc --no-session --session "$CASE/session.jsonl"
+    assert_sbx_contains "env create"
+    assert_file_exists "$CASE/overlay.yaml"
+}
+
 # ---------------------------------------------------------------- dispatch --
 
 case_probes
@@ -1556,6 +1653,8 @@ case_image_moved_tag
 case_image_load
 case_image_verify
 case_image_probe_quiet
+case_image_no_catalog
+case_discovery
 
 printf '# %s passed, %s failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]
