@@ -65,7 +65,7 @@ new_case() {
     unset MULTICA_TASK_CONFIG_ROOT MULTICA_AGENT_NAME MULTICA_PI_SBX_KEEP
     unset MULTICA_TICKET
     unset SBX_LS_ERROR SBX_CREATE_FAIL SBX_PREFLIGHT_STATUS SBX_EXEC_STATUS
-    unset SBX_EXEC_SLEEP SBX_RM_FAIL FAKE_IDENTIFIER
+    unset SBX_EXEC_SLEEP SBX_RM_FAIL FAKE_IDENTIFIER FAKE_LINKED_IDENTIFIER
     unset SBX_IMAGE_DIR SBX_TEMPLATE_TAG SBX_TEMPLATE_DIGEST
     unset SBX_PI_VERSION SBX_PI_MODELS SBX_DOCKER_PLATFORM
     unset SBX_BUILD_DIGEST SBX_BUILD_FAIL
@@ -558,6 +558,21 @@ case_ticket_sources() {
     assert_status 0
     assert_file_contains "$CASE/overlay.yaml" 'MULTICA_TICKET: "mir-334"'
     assert_file_not_contains "$CASE/overlay.yaml" 'mir-999'
+
+    # The issue a run serves can carry links, and the CLI serialises them
+    # before the issue's own fields, so the first identifier in the payload
+    # belongs to blocked_by/blocking. The run must be named for, and export,
+    # the issue it serves rather than a ticket linked to it.
+    new_case ticket_linked
+    make_repo "$HOME/work/repo"
+    write_pin
+    write_layers
+    FAKE_LINKED_IDENTIFIER=MIR-111 MULTICA_TASK_ID=88888888 \
+        run_in "$HOME/work/repo"
+    assert_status 0
+    assert_sbx_contains "sbx-multica-sandbox-mir-334-88888888"
+    assert_file_contains "$CASE/overlay.yaml" 'MULTICA_TICKET: "mir-334"'
+    assert_file_not_contains "$CASE/overlay.yaml" 'mir-111'
 }
 
 case_workdir() {

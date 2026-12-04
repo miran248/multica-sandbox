@@ -87,6 +87,41 @@ json_string() {
     sed -n 's/.*"'"$key"'"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$file" | head -n 1
 }
 
+# json_top_string prints the value of a string member of the file's top-level
+# object, skipping a member of the same name nested inside it. `multica issue
+# get --output json` serialises a ticket's links (`blocked_by`, `blocking`)
+# before the ticket's own fields, so a first match anywhere answers with a
+# linked ticket's identifier. Depth is counted outside string literals, so the
+# answer does not depend on the CLI's indentation.
+json_top_string() {
+    file=$1
+    key=$2
+    awk -v key="$key" '
+        {
+            for (i = 1; i <= length($0); i++) {
+                c = substr($0, i, 1)
+                if (in_string) {
+                    if (escaped) { escaped = 0; buf = buf c; continue }
+                    if (c == "\\") { escaped = 1; continue }
+                    if (c != "\"") { buf = buf c; continue }
+                    in_string = 0
+                    if (depth != 1) continue
+                    if (wanted) { print buf; exit }
+                    last = buf
+                    continue
+                }
+                if (c == "\"") { in_string = 1; buf = ""; escaped = 0; continue }
+                if (depth == 1 && wanted && (c == "{" || c == "[")) wanted = 0
+                if (c == "{" || c == "[") { depth++; continue }
+                if (c == "}" || c == "]") { depth--; continue }
+                if (depth != 1) continue
+                if (c == ":" && last == key) wanted = 1
+                else if (c == ",") wanted = 0
+            }
+        }
+    ' "$file"
+}
+
 json_number() {
     file=$1
     key=$2
@@ -375,8 +410,10 @@ resolve_ticket() {
         if [ -n "$issue_id" ]; then
             cli=${MULTICA_CLI_PATH:-multica}
             if command -v "$cli" >/dev/null 2>&1; then
-                out=$("$cli" issue get "$issue_id" --output json 2>/dev/null) || out=
-                ident=$(printf '%s\n' "$out" | sed -n 's/.*"identifier"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1)
+                out=$(make_temp)
+                "$cli" issue get "$issue_id" --output json >"$out" 2>/dev/null || : >"$out"
+                ident=$(json_top_string "$out" identifier)
+                rm -f "$out"
                 if [ -n "$ident" ]; then
                     printf '%s' "$ident" | LC_ALL=C tr '[:upper:]' '[:lower:]'
                     return 0
