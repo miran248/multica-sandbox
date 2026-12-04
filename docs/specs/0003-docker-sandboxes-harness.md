@@ -406,10 +406,12 @@ One locally built image for every repository, pinned by digest.
   the session history stays), and a fresh dir seeds from the new image.
 - **Build and load.** `bin/multica-pi-sbx image build` builds the image, tags
   `sbx-pi:<pi>-<n>`, saves it as a tar, runs `sbx template load <tar>`, resolves
-  the digest, records `pi --version` and `pi --list-models` once in a throwaway
-  sandbox at build time, and writes
+  the digest, records `pi --version`, `pi --list-models` and Pi's model catalog
+  once in a throwaway sandbox at build time, and writes
   `$XDG_STATE_HOME/sbx/image.json` with `{image, digest, pi_version, models,
-  built_at, platform}`. The pin is the digest.
+  rpc_state, rpc_models, built_at, platform}`. The catalog is the two RPC
+  answers the platform's model discovery asks for; it is the only record that
+  carries a per-model level map. The pin is the digest.
 - **Pin.** The run overlay names the digest with `pullPolicy: never`. A tag is
   never used at run time. A moved tag cannot change a run:
   `multica-pi-sbx image build` refuses to replace a pin with a different digest
@@ -430,6 +432,19 @@ prints the pinned Pi version, `--probe` prints the version and exits 0,
 build/load instruction. Any other argv is a task run and follows the sandbox
 contract. The probe manifest is refreshed by every `image build`, so a model
 list is as fresh as the image.
+
+**Model discovery.** The platform checks a run's declared thinking level against
+the model catalog, and obtains that catalog by running the runtime command as
+`pi --mode rpc --no-session --no-skills --no-prompt-templates
+--no-context-files` from a probe directory — no project, no checkout, no
+session, no run. A task run always carries `--session` and a resolvable ticket,
+so `--mode rpc` with `--no-session` and no run context is discovery, not a run:
+the launcher creates no sandbox, writes no run record and replays the pin's
+recorded answers, `rpc_state` for `get_state` and `rpc_models` for
+`get_available_models`, answering `success: false` to any other request. A pin
+recorded before the catalog was written fails discovery with the `image build`
+instruction: answering without the level map is what makes the platform refuse
+a declared level instead of passing it to `pi --thinking <level>`.
 
 ### Sandbox lifecycle, naming and the orphan sweep
 

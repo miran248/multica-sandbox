@@ -49,7 +49,14 @@ per-run **sandbox**, and the `msbx` service box is retired.
 - **Throwaway database** — a database inside the sandbox, seeded from a tiny
   fixture and removed with the run. There is no dump store and no promotion.
 - **Probe** — `multica-pi-sbx --version`, `--probe` or `--list-models`. A
-  probe answers from the image pin with no project and no sandbox.
+  probe answers from the image pin with no project and no sandbox. Model
+  discovery (`--mode rpc` with `--no-session` and no run context) answers from
+  the same pin and is grouped with the probes: it creates no sandbox either.
+- **Model catalog** — the two Pi RPC answers (`get_state`,
+  `get_available_models`) recorded in the image pin as `rpc_state` and
+  `rpc_models`. It carries the per-model thinking-level map the compatibility
+  table lacks, and it is what the platform checks a run's declared thinking
+  level against.
 - **Orphan sweep** — `multica-pi-sbx gc`: it removes a sandbox whose run
   record is stale or whose run is gone, and never one with a live record.
 

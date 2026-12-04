@@ -9,8 +9,11 @@
 # failure and on a signal.
 #
 # `--version`, `--probe` and `--list-models` answer from the image pin with no
-# project, no checkout and no sandbox. `gc [--dry-run]` sweeps the sandboxes a
-# crashed launcher left behind.
+# project, no checkout and no sandbox. The platform's model-catalog probe
+# (`--mode rpc --no-session`, run from a probe directory with no run context)
+# answers from the same pin, so the thinking level a run declares is checked
+# against the catalog the image actually ships. `gc [--dry-run]` sweeps the
+# sandboxes a crashed launcher left behind.
 #
 # The contract is docs/specs/0003-docker-sandboxes-harness.md; the vocabulary is
 # GLOSSARY.md.
@@ -24,6 +27,11 @@ RECORD_TTL=86400
 # The image probe's sandbox prefix. `probe_pi` writes a live run record for the
 # probe, so a concurrent `gc` spares it.
 PROBE_PREFIX=sbx-pi-probe-
+# The model-catalog requests the platform's discovery probe sends, in order. The
+# image probe asks them once at pin time and records both answers, so discovery
+# never needs a sandbox and never invents a level the image does not advertise.
+PI_RPC_DISCOVERY_REQUESTS='{"id":"multica-state","type":"get_state"}
+{"id":"multica-models","type":"get_available_models"}'
 CHILD_PID=
 
 : "${HOME:?multica-pi-sbx: HOME is not set}"
@@ -41,6 +49,7 @@ usage() {
     cat <<'EOF'
 usage: multica-pi-sbx [harness args...]
        multica-pi-sbx --version | --probe | --list-models
+       multica-pi-sbx --mode rpc --no-session ...   (model-catalog discovery)
        multica-pi-sbx gc [--dry-run]
        multica-pi-sbx image build [--force] [--platform OS/ARCH]
        multica-pi-sbx image load TAR [--force]
@@ -156,6 +165,36 @@ json_array() {
     ' "$file"
 }
 
+# json_escaped_string prints a string member's value with its JSON escapes
+# resolved. json_string cannot read one: a recorded Pi response contains escaped
+# quotes, and the plain pattern stops at the first of them.
+json_escaped_string() {
+    file=$1
+    key=$2
+    awk -v key="$key" '
+        {
+            pos = index($0, "\"" key "\"")
+            if (pos == 0) next
+            rest = substr($0, pos + length(key) + 2)
+            if (rest !~ /^[[:space:]]*:[[:space:]]*"/) next
+            sub(/^[[:space:]]*:[[:space:]]*"/, "", rest)
+            out = ""
+            for (i = 1; i <= length(rest); i++) {
+                c = substr(rest, i, 1)
+                if (c == "\\") {
+                    i++
+                    out = out substr(rest, i, 1)
+                    continue
+                }
+                if (c == "\"") break
+                out = out c
+            }
+            print out
+            exit
+        }
+    ' "$file"
+}
+
 json_models() {
     file=$1
     key=$2
@@ -191,6 +230,11 @@ read_pin() {
     [ -n "$PIN_PI" ] || PIN_PI=$(json_string "$PIN_FILE" pi)
     [ -n "$PIN_PI" ] || die "the image pin $PIN_FILE has no pi_version; rebuild it with \`$NAME image build\`"
     PIN_MODELS=$(json_models "$PIN_FILE" models)
+    # The recorded model catalog answers the platform's discovery probe. A pin
+    # from before the catalog was recorded carries neither field; discovery then
+    # fails with the refresh instruction rather than answering without it.
+    PIN_RPC_STATE=$(json_escaped_string "$PIN_FILE" rpc_state)
+    PIN_RPC_MODELS=$(json_escaped_string "$PIN_FILE" rpc_models)
     PIN_PROBE_KEY_ENV=$(json_string "$PIN_FILE" probe_api_key_env)
     PIN_PROBE_KEY=$(json_string "$PIN_FILE" probe_api_key)
 }
@@ -1692,10 +1736,17 @@ resolve_digest() {
     printf '%s' "$rdigest"
 }
 
-# probe_pi creates a throwaway sandbox from the template, records Pi's version
-# and its model IDs in PROBE_VERSION / PROBE_MODELS, and removes the sandbox.
+# probe_pi creates a throwaway sandbox from the template, records Pi's version,
+# its model IDs and its model catalog in PROBE_VERSION / PROBE_MODELS /
+# PROBE_RPC_STATE + PROBE_RPC_MODELS, and removes the sandbox.
 # The model list needs a provider credential; the probe supplies the manifest's
 # placeholder key so the list is the image's catalog, never a real secret.
+# The catalog is the same RPC answer the platform's model discovery asks for
+# (`--mode rpc --no-session`). It is the only surface that carries a level map:
+# the compatibility table has a yes/no thinking column and no levels, so an
+# image whose pin records only the table makes the daemon refuse a declared
+# `high` instead of passing it to `pi --thinking high`. A probe that cannot
+# capture the catalog fails, so a pin never claims verification it did not get.
 # The probe's caller prints its own one line, so the runtime's human-facing plan
 # from `env create` is dropped: it carries non-ASCII glyphs and an approval line
 # that --force has already answered.
@@ -1760,6 +1811,14 @@ probe_pi() {
         PROBE_ERROR="pi --list-models failed in the probe sandbox $pname"
         return 1
     fi
+    if ! raw_catalog=$(printf '%s\n' "$PI_RPC_DISCOVERY_REQUESTS" \
+        | sbx env exec -i --name "$pname" "$poverlay" \
+            -- pi --mode rpc --no-session --no-skills --no-prompt-templates --no-context-files); then
+        sbx rm --force "$pname" >/dev/null 2>&1 || true
+        rm -f "$precord"
+        PROBE_ERROR="pi --mode rpc failed in the probe sandbox $pname; the image's pi must answer the model-catalog probe"
+        return 1
+    fi
     sbx rm --force "$pname" >/dev/null 2>&1 || note "could not remove probe sandbox $pname"
     rm -f "$precord"
     PROBE_VERSION=$(printf '%s\n' "$PROBE_VERSION" | sed '/^$/d' | head -n 1)
@@ -1775,6 +1834,12 @@ probe_pi() {
         PROBE_ERROR="pi --list-models listed no models; the probe needs a configured provider. Check probe_provider/probe_api_key_env in image/manifest.json, or supply a real model config"
         return 1
     }
+    PROBE_RPC_STATE=$(printf '%s\n' "$raw_catalog" | awk '/"id": *"multica-state"/ { print; exit }')
+    PROBE_RPC_MODELS=$(printf '%s\n' "$raw_catalog" | awk '/"id": *"multica-models"/ { print; exit }')
+    if [ -z "$PROBE_RPC_STATE" ] || [ -z "$PROBE_RPC_MODELS" ]; then
+        PROBE_ERROR="pi --mode rpc in the probe sandbox $pname answered no model catalog; the pin needs the levels it carries for a run's thinking level to be enforced"
+        return 1
+    fi
     return 0
 }
 
@@ -1788,6 +1853,8 @@ write_image_pin() {
     probe_key_env=$7
     probe_key=$8
     probe_provider=$9
+    rpc_state=${10}
+    rpc_models=${11}
     file=$(state_root)/image.json
     mkdir -p "$(state_root)"
     chmod 700 "$(state_root)"
@@ -1810,6 +1877,8 @@ write_image_pin() {
             printf '"%s"' "$(json_escape "$model")"
         done
         printf '],\n'
+        printf '  "rpc_state": "%s",\n' "$(json_escape "$rpc_state")"
+        printf '  "rpc_models": "%s",\n' "$(json_escape "$rpc_models")"
         printf '  "built_at": "%s",\n' "$(json_escape "$built_at")"
         printf '  "platform": "%s",\n' "$(json_escape "$platform")"
         printf '  "probe_provider": "%s",\n' "$(json_escape "$probe_provider")"
@@ -1962,7 +2031,7 @@ image_build() {
         die "the image runs pi $PROBE_VERSION but the manifest pins $pi_version; fix image/manifest.json"
     fi
     write_image_pin "$tag" "$digest" "$PROBE_VERSION" "$PROBE_MODELS" "$built_at" "$platform" \
-        "$probe_key_env" "$probe_key" "$probe_provider"
+        "$probe_key_env" "$probe_key" "$probe_provider" "$PROBE_RPC_STATE" "$PROBE_RPC_MODELS"
     printf '%s\n' "$digest"
 }
 
@@ -2055,7 +2124,7 @@ image_load() {
     fi
     write_image_pin "$tag" "$digest" "$PROBE_VERSION" "$PROBE_MODELS" \
         "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$(default_platform 2>/dev/null || printf 'linux/%s' "$(uname -m)")" \
-        "$probe_key_env" "$probe_key" "$probe_provider"
+        "$probe_key_env" "$probe_key" "$probe_provider" "$PROBE_RPC_STATE" "$PROBE_RPC_MODELS"
     rm -rf "$probe_dir"
     printf '%s\n' "$digest"
 }
@@ -2117,6 +2186,64 @@ cmd_image() {
     esac
 }
 
+# is_discovery_invocation is true for the platform's model-catalog probe: Pi's
+# RPC mode with no session and no run context. A task run always carries a
+# session file and a resolvable ticket, so a run is never answered here.
+is_discovery_invocation() {
+    has_rpc=0
+    has_no_session=0
+    prev=
+    for arg in "$@"; do
+        if [ "$prev" = "--mode" ] && [ "$arg" = "rpc" ]; then
+            has_rpc=1
+        fi
+        if [ "$arg" = "--no-session" ]; then
+            has_no_session=1
+        fi
+        prev=$arg
+    done
+    [ "$has_rpc" = "1" ] && [ "$has_no_session" = "1" ] || return 1
+    [ -z "${SBX_TICKET:-}" ] || return 1
+    if [ -f "$(pwd -P)/.multica/daemon_task_context.json" ]; then
+        return 1
+    fi
+    return 0
+}
+
+# cmd_discovery answers the platform's model-catalog probe from the pin.
+# Pi's RPC loop is the only surface that reports a level map, and a declared
+# thinking level is checked against it: a launcher that answered from the
+# compatibility table would make the daemon refuse the level instead of passing
+# it on. Both answers are Pi's own, recorded at pin time by probe_pi, so this
+# path resolves no project, creates no sandbox and needs no checkout.
+cmd_discovery() {
+    read_pin
+    [ -n "$PIN_RPC_STATE" ] \
+        || die "the image pin $PIN_FILE records no model catalog; refresh it with \`$NAME image build\`"
+    [ -n "$PIN_RPC_MODELS" ] \
+        || die "the image pin $PIN_FILE records no model catalog; refresh it with \`$NAME image build\`"
+    if [ -t 0 ]; then
+        die "model discovery answers Pi RPC requests on the runtime's stdin; it is not an interactive mode"
+    fi
+    request=$(make_temp) || die "cannot create a temporary file"
+    trap 'rm -f "$request"' EXIT
+    while IFS= read -r line; do
+        [ -n "$line" ] || continue
+        printf '%s\n' "$line" > "$request"
+        id=$(json_string "$request" id)
+        type=$(json_string "$request" type)
+        case "$type" in
+            get_state) printf '%s\n' "$PIN_RPC_STATE" ;;
+            get_available_models) printf '%s\n' "$PIN_RPC_MODELS" ;;
+            *)
+                printf '{"id":"%s","type":"response","success":false,"error":"unsupported command"}\n' \
+                    "$(json_escape "$id")"
+                ;;
+        esac
+    done
+    rm -f "$request"
+}
+
 case "${1:-}" in
     --version|--probe|--list-models)
         if [ "$#" -ne 1 ]; then
@@ -2144,6 +2271,10 @@ case "${1:-}" in
         usage
         ;;
     *)
-        cmd_run "$@"
+        if is_discovery_invocation "$@"; then
+            cmd_discovery "$@"
+        else
+            cmd_run "$@"
+        fi
         ;;
 esac
