@@ -233,6 +233,22 @@ make_temp() {
     mktemp "${TMPDIR:-/tmp}/multica-pi-sbx.XXXXXX"
 }
 
+# tail8 prints the last eight characters of $1's lowercase alphanumerics, or
+# fewer when the value carries fewer. A UUIDv7 is a millisecond timestamp in
+# its first eight hex and random after it, so a run key taken from the tail is
+# unique across two tasks minted in the same window while a prefix would not
+# (MIR-435).
+tail8() {
+    t8=$(printf '%s' "$1" | LC_ALL=C tr '[:upper:]' '[:lower:]' | LC_ALL=C sed 's/[^a-z0-9]//g')
+    if [ ${#t8} -ge 8 ]; then
+        t8=${t8#"${t8%????????}"}
+    fi
+    printf '%s' "$t8"
+}
+
+# random8 is a probe name suffix only. A run's identity is the tail of
+# MULTICA_TASK_ID, never a random value: a run that cannot name itself fails
+# loudly instead (MIR-435).
 random8() {
     value=$(od -An -N4 -tx1 /dev/urandom 2>/dev/null | tr -d ' \n' | cut -c1-8) || value=
     if [ ${#value} -ne 8 ]; then
@@ -403,6 +419,18 @@ is_live_record() {
     return 0
 }
 
+# is_live_record_for reports whether <record> is a live record of <name>.
+# The name is what a record is keyed by, so a stale or hand-written record that
+# names another sandbox cannot block this one, even at its own record path.
+is_live_record_for() {
+    lrf_record=$1
+    lrf_name=$2
+    [ -n "$lrf_name" ] || return 1
+    [ -f "$lrf_record" ] || return 1
+    [ "$(json_string "$lrf_record" name)" = "$lrf_name" ] || return 1
+    is_live_record "$lrf_record"
+}
+
 validate_workdir() {
     home=$(cd "$HOME" && pwd -P)
     case "$workdir" in
@@ -501,9 +529,10 @@ resolve_ticket() {
         return 0
     fi
     if [ -n "$SESSION_ARG" ]; then
+        # Pi names a session file <id>.jsonl: the id is the stem, and the
+        # extension is not part of the key (MIR-435).
         sid=$(basename "$SESSION_ARG")
-        sid=$(printf '%s' "$sid" | tr '[:upper:]' '[:lower:]' | sed 's/[^a-z0-9]//g' | cut -c1-8)
-        [ -n "$sid" ] || sid=$(random8)
+        sid=$(tail8 "${sid%.*}")
         printf 'chat-%s' "$sid"
         return 0
     fi
@@ -740,7 +769,6 @@ validate_credentials() {
 }
 
 write_overlay() {
-    RUN_DIR=$(state_root)/runs/$run8
     mkdir -p "$RUN_DIR"
     chmod 700 "$RUN_DIR"
     RUN_OVERLAY=$RUN_DIR/sbxenv.yaml
@@ -853,14 +881,11 @@ write_overlay() {
 }
 
 write_record() {
-    RECORD_DIR=$(state_root)/runs
-    mkdir -p "$RECORD_DIR"
-    chmod 700 "$RECORD_DIR"
-    RECORD=$RECORD_DIR/$run8.json
     old_umask=$(umask)
     umask 077
-    printf '{"name":"%s","pid":%s,"started_at":%s,"overlay":"%s"}\n' \
-        "$(json_escape "$SANDBOX")" "$$" "$(date +%s)" "$(json_escape "$RUN_OVERLAY")" > "$RECORD"
+    printf '{"name":"%s","task_id":"%s","pid":%s,"started_at":%s,"overlay":"%s"}\n' \
+        "$(json_escape "$SANDBOX")" "$(json_escape "$TASK_ID")" "$$" "$(date +%s)" \
+        "$(json_escape "$RUN_OVERLAY")" > "$RECORD"
     chmod 600 "$RECORD"
     umask "$old_umask"
 }
@@ -982,6 +1007,29 @@ cmd_run() {
     workdir=$(pwd -P)
     validate_workdir
     extract_session "$@"
+
+    # The run key is the tail of MULTICA_TASK_ID, never its head: the id is a
+    # UUIDv7, so its first eight hex are the millisecond it was minted and every
+    # task created in the same 65.536 s window would share them (MIR-435). A
+    # by-hand run names itself with SBX_RUN; there is no silent random key, and
+    # the check runs before the sbx daemon is asked anything.
+    TASK_ID=${MULTICA_TASK_ID:-}
+    if [ -z "$TASK_ID" ]; then
+        if [ -n "${SBX_RUN:-}" ]; then
+            # The value itself must be a run key: filtering it would accept a
+            # name that no other run could ever be keyed by.
+            printf '%s' "$SBX_RUN" | grep -Eq '^[a-z0-9]{8}$' \
+                || die "SBX_RUN=$SBX_RUN is not eight lowercase alphanumerics; use e.g. SBX_RUN=deadbeef"
+            run8=$SBX_RUN
+        else
+            die "cannot identify this run: MULTICA_TASK_ID is unset (MULTICA_AGENT_NAME='${MULTICA_AGENT_NAME:-}', MULTICA_TASK_CONFIG_ROOT='${MULTICA_TASK_CONFIG_ROOT:-}'); set SBX_RUN=<8 alphanumerics> for a by-hand run"
+        fi
+    else
+        run8=$(tail8 "$TASK_ID")
+        [ ${#run8} -eq 8 ] \
+            || die "cannot identify this run: MULTICA_TASK_ID='$TASK_ID' carries fewer than eight alphanumerics (MULTICA_AGENT_NAME='${MULTICA_AGENT_NAME:-}', MULTICA_TASK_CONFIG_ROOT='${MULTICA_TASK_CONFIG_ROOT:-}'); set SBX_RUN=<8 alphanumerics> for a by-hand run"
+    fi
+
     require_sbx
 
     origin=$(git -C "$workdir" config --get remote.origin.url 2>/dev/null) || origin=
@@ -1016,15 +1064,6 @@ cmd_run() {
     if printf '%s' "$ticket" | grep -Eq '^[a-z][a-z0-9]*-[0-9]+$'; then
         TICKET=$ticket
     fi
-
-    run8=
-    if [ -n "${MULTICA_TASK_ID:-}" ]; then
-        run8=$(printf '%s' "$MULTICA_TASK_ID" | tr '[:upper:]' '[:lower:]' | sed 's/[^a-z0-9]//g' | cut -c1-8)
-    fi
-    if [ ${#run8} -ne 8 ]; then
-        run8=$(random8)
-    fi
-    printf '%s' "$run8" | grep -Eq '^[a-z0-9]{8}$' || die "the run id '$run8' is invalid"
 
     agent_name=$(sanitize "${MULTICA_AGENT_NAME:-general}")
     [ -n "$agent_name" ] || agent_name=general
@@ -1078,12 +1117,14 @@ cmd_run() {
     rm -f "$WS_CHECK"
 
     record_dir=$(state_root)/runs
-    RECORD=$record_dir/$run8.json
-    RUN_DIR=$record_dir/$run8
+    mkdir -p "$record_dir"
+    chmod 700 "$record_dir"
+    RECORD=$record_dir/$SANDBOX.json
+    RUN_DIR=$record_dir/$SANDBOX
 
     list_sandboxes
     if [ -f "$RECORD" ]; then
-        if is_live_record "$RECORD"; then
+        if is_live_record_for "$RECORD" "$SANDBOX"; then
             rm -f "$SANDBOX_LIST"
             die "the sandbox name $SANDBOX already belongs to a live run; wait for it to finish or remove its record $RECORD"
         fi
@@ -1154,13 +1195,8 @@ cmd_gc() {
             sbx-*-*-*) ;;
             *) continue ;;
         esac
-        run8=${sandbox##*-}
-        case "$run8" in
-            [a-z0-9][a-z0-9][a-z0-9][a-z0-9][a-z0-9][a-z0-9][a-z0-9][a-z0-9]) ;;
-            *) continue ;;
-        esac
-        record=$runs/$run8.json
-        if is_live_record "$record"; then
+        record=$runs/$sandbox.json
+        if is_live_record_for "$record" "$sandbox"; then
             continue
         fi
         if [ "$dry" = "1" ]; then
@@ -1169,9 +1205,33 @@ cmd_gc() {
             printf 'removing %s\n' "$sandbox"
             sbx rm --force "$sandbox" >/dev/null 2>&1 || note "could not remove sandbox $sandbox"
             rm -f "$record"
-            rm -rf "${runs:?}/${run8:?}"
+            rm -rf "${runs:?}/${sandbox:?}"
         fi
     done < "$SANDBOX_LIST"
+
+    # A record is keyed by its sandbox's name, so a record whose sandbox is not
+    # in `sbx ls` is an orphan: an earlier layout's, or one whose name was
+    # shortened differently, would otherwise never be swept. A live record is
+    # spared, because its launcher may not have created the sandbox yet.
+    if [ -d "$runs" ]; then
+        for orphan in "$runs"/*.json; do
+            [ -f "$orphan" ] || continue
+            oname=$(basename "$orphan" .json)
+            if sandbox_exists "$oname"; then
+                continue
+            fi
+            if is_live_record "$orphan"; then
+                continue
+            fi
+            if [ "$dry" = "1" ]; then
+                printf 'would remove %s\n' "$orphan"
+            else
+                printf 'removing %s\n' "$orphan"
+                rm -f "$orphan"
+                rm -rf "${runs:?}/${oname:?}"
+            fi
+        done
+    fi
     rm -f "$SANDBOX_LIST"
 
     if [ "$dry" = "1" ]; then
@@ -1861,7 +1921,7 @@ probe_pi() {
     pruns=$(state_root)/runs
     mkdir -p "$pruns"
     chmod 700 "$pruns"
-    precord=$pruns/${pname##*-}.json
+    precord=$pruns/$pname.json
     old_umask=$(umask)
     umask 077
     printf '{"name":"%s","pid":%s,"started_at":%s,"overlay":""}\n' \

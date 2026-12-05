@@ -67,6 +67,7 @@ new_case() {
     SBX_POLICY_LOG=$CASE/policy.log
     export SBX_POLICY_LOG
     unset XDG_STATE_HOME XDG_CONFIG_HOME XDG_CACHE_HOME SBX_PROJECT SBX_TICKET MULTICA_TASK_ID
+    unset SBX_RUN
     unset MULTICA_TASK_CONFIG_ROOT MULTICA_AGENT_NAME MULTICA_PI_SBX_KEEP
     unset MULTICA_TICKET
     unset SBX_LS_ERROR SBX_CREATE_FAIL SBX_PREFLIGHT_STATUS SBX_EXEC_STATUS
@@ -503,13 +504,14 @@ case_run() {
     MULTICA_PI_SBX_KEEP=1 MULTICA_TASK_ID=abcd1234-0000-1111 \
         run_in "$HOME/work/repo" --model deepseek/deepseek-v4-flash
     assert_status 0
-    assert_sbx_contains "env create --name sbx-multica-sandbox-mir-334-abcd1234 --force"
-    assert_create_order abcd1234
-    assert_sbx_contains "env exec -i --name sbx-multica-sandbox-mir-334-abcd1234"
-    assert_sbx_not_contains "rm --force sbx-multica-sandbox-mir-334-abcd1234"
-    assert_err_contains "keeping sandbox sbx-multica-sandbox-mir-334-abcd1234"
+    # The run key is the id's tail, not its timestamp prefix.
+    assert_sbx_contains "env create --name sbx-multica-sandbox-mir-334-00001111 --force"
+    assert_create_order sbx-multica-sandbox-mir-334-00001111
+    assert_sbx_contains "env exec -i --name sbx-multica-sandbox-mir-334-00001111"
+    assert_sbx_not_contains "rm --force sbx-multica-sandbox-mir-334-00001111"
+    assert_err_contains "keeping sandbox sbx-multica-sandbox-mir-334-00001111"
     assert_file_exists "$CASE/overlay.yaml"
-    assert_file_contains "$CASE/overlay.yaml" 'name: "sbx-multica-sandbox-mir-334-abcd1234"'
+    assert_file_contains "$CASE/overlay.yaml" 'name: "sbx-multica-sandbox-mir-334-00001111"'
     repo_real=$(cd "$HOME/work/repo" && pwd -P)
     assert_file_contains "$CASE/overlay.yaml" "workspace: \"$repo_real\""
     assert_file_contains "$CASE/overlay.yaml" 'template: "sha256:deadbeef"'
@@ -523,16 +525,21 @@ case_run() {
     assert_file_contains "$CASE/overlay.yaml" "bindings:"
     assert_file_contains "$CASE/overlay.yaml" "github:"
     assert_dir_exists "$HOME/.local/state/sbx/agents/general"
-    assert_file_exists "$HOME/.local/state/sbx/runs/abcd1234.json"
-    assert_file_exists "$HOME/.local/state/sbx/runs/abcd1234/sbxenv.yaml"
-    assert_mode "$HOME/.local/state/sbx/runs/abcd1234/sbxenv.yaml" 600
+    # The record and the run overlay are keyed by the sandbox name, and the
+    # record keeps the full task id beside the shortened run key.
+    run_record=$HOME/.local/state/sbx/runs/sbx-multica-sandbox-mir-334-00001111
+    assert_file_exists "$run_record.json"
+    assert_file_contains "$run_record.json" '"name":"sbx-multica-sandbox-mir-334-00001111"'
+    assert_file_contains "$run_record.json" '"task_id":"abcd1234-0000-1111"'
+    assert_file_exists "$run_record/sbxenv.yaml"
+    assert_mode "$run_record/sbxenv.yaml" 600
 
     MULTICA_TASK_ID=abcd1234-0000-1111 run_in "$HOME/work/repo"
     assert_status 0
-    assert_err_contains "removing the orphan sandbox sbx-multica-sandbox-mir-334-abcd1234"
-    assert_sbx_contains "rm --force sbx-multica-sandbox-mir-334-abcd1234"
-    assert_file_absent "$HOME/.local/state/sbx/runs/abcd1234.json"
-    assert_file_absent "$HOME/.local/state/sbx/runs/abcd1234/sbxenv.yaml"
+    assert_err_contains "removing the orphan sandbox sbx-multica-sandbox-mir-334-00001111"
+    assert_sbx_contains "rm --force sbx-multica-sandbox-mir-334-00001111"
+    assert_file_absent "$run_record.json"
+    assert_file_absent "$run_record/sbxenv.yaml"
 }
 
 case_live_name() {
@@ -542,12 +549,137 @@ case_live_name() {
     write_layers
     mkdir -p "$HOME/.local/state/sbx/runs"
     printf '{"name":"sbx-multica-sandbox-mir-334-12121212","pid":%s,"started_at":%s,"overlay":""}\n' \
-        "$$" "$(date +%s)" > "$HOME/.local/state/sbx/runs/12121212.json"
+        "$$" "$(date +%s)" > "$HOME/.local/state/sbx/runs/sbx-multica-sandbox-mir-334-12121212.json"
     printf 'sbx-multica-sandbox-mir-334-12121212\n' > "$CASE/sandboxes.list"
     MULTICA_TASK_ID=12121212 run_in "$HOME/work/repo"
     assert_status 1
     assert_err_contains "already belongs to a live run"
+    assert_err_contains "sbx-multica-sandbox-mir-334-12121212.json"
+    assert_err_contains "wait for it to finish or remove its record"
     assert_sbx_not_contains "env create"
+}
+
+# A run names itself; an unnamed run fails before the daemon is asked anything
+# or the pin is read, and SBX_RUN is the escape for a run started by hand.
+case_run_identity() {
+    new_case run_id_unset
+    make_repo "$HOME/work/repo"
+    MULTICA_AGENT_NAME=planner MULTICA_TASK_CONFIG_ROOT=$CASE \
+        run_in "$HOME/work/repo"
+    assert_status 1
+    assert_err_contains "cannot identify this run"
+    assert_err_contains "MULTICA_TASK_ID is unset"
+    assert_err_contains "MULTICA_AGENT_NAME='planner'"
+    assert_err_contains "MULTICA_TASK_CONFIG_ROOT='$CASE'"
+    assert_err_contains "SBX_RUN"
+    assert_err_not_contains "image pin"
+    assert_file_empty "$CASE/sbx.log"
+
+    new_case run_id_short
+    make_repo "$HOME/work/repo"
+    MULTICA_TASK_ID=1234567 run_in "$HOME/work/repo"
+    assert_status 1
+    assert_err_contains "fewer than eight alphanumerics"
+    assert_err_contains "SBX_RUN"
+    assert_file_empty "$CASE/sbx.log"
+
+    new_case run_id_override
+    make_repo "$HOME/work/repo"
+    write_pin
+    write_layers
+    SBX_RUN=deadbeef run_in "$HOME/work/repo"
+    assert_status 0
+    assert_sbx_contains "env create --name sbx-multica-sandbox-mir-334-deadbeef"
+    assert_file_contains "$CASE/overlay.yaml" 'name: "sbx-multica-sandbox-mir-334-deadbeef"'
+
+    new_case run_id_override_invalid
+    make_repo "$HOME/work/repo"
+    write_pin
+    write_layers
+    SBX_RUN=dead run_in "$HOME/work/repo"
+    assert_status 1
+    assert_err_contains "SBX_RUN=dead is not eight lowercase alphanumerics"
+    assert_file_empty "$CASE/sbx.log"
+
+    # It is the value itself, not what filtering it would leave.
+    SBX_RUN=x-deadbeef run_in "$HOME/work/repo"
+    assert_status 1
+    assert_err_contains "SBX_RUN=x-deadbeef is not eight lowercase alphanumerics"
+    assert_file_empty "$CASE/sbx.log"
+
+    SBX_RUN=DEADBEEF run_in "$HOME/work/repo"
+    assert_status 1
+    assert_err_contains "SBX_RUN=DEADBEEF is not eight lowercase alphanumerics"
+    assert_file_empty "$CASE/sbx.log"
+}
+
+# Two tasks minted in one 65.536 s window share a UUIDv7 timestamp prefix, and
+# two chats opened in one window share theirs. Each still reaches Pi: the run
+# key is the ids' tails, and a live record never blocks another sandbox.
+case_run_window() {
+    new_case run_window
+    make_repo "$HOME/work/repo"
+    write_pin
+    write_layers
+    mkdir -p "$HOME/.local/state/sbx/runs"
+    # The run in flight from the same window: a different ticket, recorded
+    # under the timestamp-prefix key every task in the window used to share.
+    printf '{"name":"sbx-multica-sandbox-mir-424-01a2466a","pid":%s,"started_at":%s,"overlay":""}\n' \
+        "$$" "$(date +%s)" > "$HOME/.local/state/sbx/runs/01a2466a.json"
+    MULTICA_TASK_ID=01a2466a-e87c-7b73-9258-11111111 \
+    FAKE_IDENTIFIER=MIR-424 \
+        run_in "$HOME/work/repo"
+    assert_status 0
+    assert_sbx_contains "env create --name sbx-multica-sandbox-mir-424-11111111"
+    assert_exec_contains " -- pi"
+
+    MULTICA_TASK_ID=01a2466a-c8fc-7b73-9258-22222222 \
+    FAKE_IDENTIFIER=MIR-425 \
+        run_in "$HOME/work/repo"
+    assert_status 0
+    assert_sbx_contains "env create --name sbx-multica-sandbox-mir-425-22222222"
+    assert_exec_contains " -- pi"
+
+    # A live record for another sandbox at this run's record path is not this
+    # run's record and must not block it. Two of them are written: one at the
+    # key this run's id shared under the old layout, one at its own name.
+    new_case run_foreign_record
+    make_repo "$HOME/work/repo"
+    write_pin
+    write_layers
+    mkdir -p "$HOME/.local/state/sbx/runs"
+    printf '{"name":"sbx-multica-sandbox-mir-334-ffffffff","pid":%s,"started_at":%s,"overlay":""}\n' \
+        "$$" "$(date +%s)" > "$HOME/.local/state/sbx/runs/12121212.json"
+    printf '{"name":"sbx-multica-sandbox-mir-334-ffffffff","pid":%s,"started_at":%s,"overlay":""}\n' \
+        "$$" "$(date +%s)" > "$HOME/.local/state/sbx/runs/sbx-multica-sandbox-mir-334-12121212.json"
+    MULTICA_TASK_ID=12121212 run_in "$HOME/work/repo"
+    assert_status 0
+    assert_err_not_contains "already belongs to a live run"
+    assert_sbx_contains "env create --name sbx-multica-sandbox-mir-334-12121212"
+    assert_exec_contains " -- pi"
+
+    # Two chats opened in one window: their session ids share the timestamp
+    # prefix, so the chat key is their tails too. Pi names a session file
+    # `<id>.jsonl`, and the extension is not part of the id.
+    new_case chat_window
+    make_repo "$HOME/work/repo"
+    rm -f "$HOME/work/repo/.multica/daemon_task_context.json"
+    write_pin
+    write_layers
+    mkdir -p "$CASE/sessions" "$HOME/.local/state/sbx/runs"
+    : > "$CASE/sessions/01a2466a-e87c-7b73-9258-11111111.jsonl"
+    : > "$CASE/sessions/01a2466a-c8fc-7b73-9258-22222222.jsonl"
+    printf '{"name":"sbx-multica-sandbox-chat-11111111-11111111","pid":%s,"started_at":%s,"overlay":""}\n' \
+        "$$" "$(date +%s)" > "$HOME/.local/state/sbx/runs/01a2466a.json"
+    MULTICA_TASK_ID=01a2466a-e87c-7b73-9258-11111111 \
+        run_in "$HOME/work/repo" --session "$CASE/sessions/01a2466a-e87c-7b73-9258-11111111.jsonl"
+    assert_status 0
+    assert_sbx_contains "env create --name sbx-multica-sandbox-chat-11111111-11111111"
+
+    MULTICA_TASK_ID=01a2466a-c8fc-7b73-9258-22222222 \
+        run_in "$HOME/work/repo" --session "$CASE/sessions/01a2466a-c8fc-7b73-9258-22222222.jsonl"
+    assert_status 0
+    assert_sbx_contains "env create --name sbx-multica-sandbox-chat-22222222-22222222"
 }
 
 case_create_failure() {
@@ -559,8 +691,8 @@ case_create_failure() {
     assert_status 1
     assert_err_contains "sbx env create failed"
     assert_sbx_contains "rm --force sbx-multica-sandbox-mir-334-13131313"
-    assert_file_absent "$HOME/.local/state/sbx/runs/13131313.json"
-    assert_file_absent "$HOME/.local/state/sbx/runs/13131313/sbxenv.yaml"
+    assert_file_absent "$HOME/.local/state/sbx/runs/sbx-multica-sandbox-mir-334-13131313.json"
+    assert_file_absent "$HOME/.local/state/sbx/runs/sbx-multica-sandbox-mir-334-13131313/sbxenv.yaml"
 }
 
 case_ticket_sources() {
@@ -1087,7 +1219,7 @@ case_preflight() {
     assert_exec_contains ".multica/preflight"
     assert_exec_not_contains " -- pi"
     assert_sbx_contains "rm --force sbx-multica-sandbox-mir-334-66666666"
-    assert_file_absent "$HOME/.local/state/sbx/runs/66666666.json"
+    assert_file_absent "$HOME/.local/state/sbx/runs/sbx-multica-sandbox-mir-334-66666666.json"
 
     new_case preflight_ok
     make_repo "$HOME/work/repo"
@@ -1135,7 +1267,7 @@ case_signal() {
     make_repo "$HOME/work/repo"
     write_pin
     write_layers
-    SBX_EXEC_SLEEP=5 run_signal "$HOME/work/repo"
+    MULTICA_TASK_ID=5e551234 SBX_EXEC_SLEEP=5 run_signal "$HOME/work/repo"
     # Wait for the sandbox and the traps instead of assuming the launcher
     # reaches create within a fixed second: a loaded host would otherwise
     # signal the launcher during its setup and test the wrong thing.
@@ -1184,7 +1316,7 @@ case_gc() {
     write_pin
     mkdir -p "$HOME/.local/state/sbx/runs"
     printf '{"name":"sbx-proj-mir-334-1a5ebeef","pid":%s,"started_at":%s,"overlay":""}\n' \
-        "$$" "$(date +%s)" > "$HOME/.local/state/sbx/runs/1a5ebeef.json"
+        "$$" "$(date +%s)" > "$HOME/.local/state/sbx/runs/sbx-proj-mir-334-1a5ebeef.json"
     printf 'sbx-proj-mir-334-1a5ebeef\n' > "$CASE/sandboxes.list"
     run_in "$HOME" gc
     assert_status 0
@@ -1194,12 +1326,12 @@ case_gc() {
     write_pin
     mkdir -p "$HOME/.local/state/sbx/runs"
     printf '{"name":"sbx-proj-mir-334-5a1e9999","pid":999999,"started_at":0,"overlay":""}\n' \
-        > "$HOME/.local/state/sbx/runs/5a1e9999.json"
+        > "$HOME/.local/state/sbx/runs/sbx-proj-mir-334-5a1e9999.json"
     printf 'sbx-proj-mir-334-5a1e9999\n' > "$CASE/sandboxes.list"
     run_in "$HOME" gc
     assert_status 0
     assert_sbx_contains "rm --force sbx-proj-mir-334-5a1e9999"
-    assert_file_absent "$HOME/.local/state/sbx/runs/5a1e9999.json"
+    assert_file_absent "$HOME/.local/state/sbx/runs/sbx-proj-mir-334-5a1e9999.json"
 
     new_case gc_foreign
     write_pin
@@ -1216,7 +1348,7 @@ case_gc() {
     write_pin
     mkdir -p "$HOME/.local/state/sbx/runs"
     printf '{"name":"sbx-pi-probe-1a2b3c4d","pid":%s,"started_at":%s,"overlay":""}\n' \
-        "$$" "$(date +%s)" > "$HOME/.local/state/sbx/runs/1a2b3c4d.json"
+        "$$" "$(date +%s)" > "$HOME/.local/state/sbx/runs/sbx-pi-probe-1a2b3c4d.json"
     printf 'sbx-pi-probe-1a2b3c4d\n' > "$CASE/sandboxes.list"
     run_in "$HOME" gc
     assert_status 0
@@ -1226,11 +1358,34 @@ case_gc() {
     write_pin
     mkdir -p "$HOME/.local/state/sbx/runs"
     printf '{"name":"sbx-pi-probe-1a2b3c4d","pid":999999,"started_at":0,"overlay":""}\n' \
-        > "$HOME/.local/state/sbx/runs/1a2b3c4d.json"
+        > "$HOME/.local/state/sbx/runs/sbx-pi-probe-1a2b3c4d.json"
     printf 'sbx-pi-probe-1a2b3c4d\n' > "$CASE/sandboxes.list"
     run_in "$HOME" gc
     assert_status 0
     assert_sbx_contains "rm --force sbx-pi-probe-1a2b3c4d"
+    assert_file_absent "$HOME/.local/state/sbx/runs/sbx-pi-probe-1a2b3c4d.json"
+
+    # A record is keyed by its sandbox's name. A dead record whose sandbox is
+    # gone from `sbx ls` is an orphan, from an earlier layout or a differently
+    # shortened name; nothing else would ever sweep it. A live orphan stays: its
+    # launcher may not have created the sandbox yet.
+    new_case gc_orphan_record
+    write_pin
+    mkdir -p "$HOME/.local/state/sbx/runs/sbx-proj-mir-334-0ffee123"
+    printf '{"name":"sbx-proj-mir-334-0ffee123","pid":999999,"started_at":0,"overlay":""}\n' \
+        > "$HOME/.local/state/sbx/runs/sbx-proj-mir-334-0ffee123.json"
+    printf '{"name":"sbx-proj-mir-424-01a2466a","pid":999999,"started_at":0,"overlay":""}\n' \
+        > "$HOME/.local/state/sbx/runs/01a2466a.json"
+    printf '{"name":"sbx-proj-mir-334-0a0a0a0a","pid":%s,"started_at":%s,"overlay":""}\n' \
+        "$$" "$(date +%s)" > "$HOME/.local/state/sbx/runs/sbx-proj-mir-334-0a0a0a0a.json"
+    : > "$CASE/sandboxes.list"
+    run_in "$HOME" gc
+    assert_status 0
+    assert_out_contains "removing $HOME/.local/state/sbx/runs/sbx-proj-mir-334-0ffee123.json"
+    assert_file_absent "$HOME/.local/state/sbx/runs/sbx-proj-mir-334-0ffee123.json"
+    assert_file_absent "$HOME/.local/state/sbx/runs/sbx-proj-mir-334-0ffee123"
+    assert_file_absent "$HOME/.local/state/sbx/runs/01a2466a.json"
+    assert_file_exists "$HOME/.local/state/sbx/runs/sbx-proj-mir-334-0a0a0a0a.json"
 }
 
 case_environment_failures() {
@@ -1811,7 +1966,8 @@ case_discovery() {
     # A run carries a session and a resolved ticket; it stays a run.
     repo=$HOME/work/repo
     make_repo "$repo"
-    run_in "$repo" --mode rpc --no-session --session "$CASE/session.jsonl"
+    MULTICA_TASK_ID=5e55aaaa \
+        run_in "$repo" --mode rpc --no-session --session "$CASE/session.jsonl"
     assert_sbx_contains "env create"
     assert_file_exists "$CASE/overlay.yaml"
 }
@@ -1822,6 +1978,8 @@ case_probes
 case_missing_pin
 case_run
 case_live_name
+case_run_identity
+case_run_window
 case_create_failure
 case_ticket_sources
 case_workdir

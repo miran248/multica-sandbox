@@ -77,7 +77,8 @@ Three `sbxenv.yaml` layers, merged in order (later overrides earlier):
 1. `~/.config/sbx/global.yaml` — shared host defaults.
 2. `~/.config/sbx/credentials/<owner>/<repo>.yaml` — the repository's layer,
    keyed by the normalized `origin`.
-3. `$XDG_STATE_HOME/sbx/runs/<run8>/sbxenv.yaml` — generated per run.
+3. `$XDG_STATE_HOME/sbx/runs/<name>/sbxenv.yaml` — generated per run, keyed by
+   the sandbox name.
 
 The run layer wins on the sandbox name, the workdir, the mount set and the
 image pin; a repository layer cannot redirect them. The run layer carries

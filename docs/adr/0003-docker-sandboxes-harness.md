@@ -141,6 +141,13 @@ state.
   sweeps with `gc` for a manifest that no workspace repository declares. It
   protects against port collisions, not against model intent, and it is a
   second environment substrate beside `.multica/environments.toml`.
+- **A run id from the task id's timestamp prefix.** `MULTICA_TASK_ID` is a
+  UUIDv7, so its first eight hex are the millisecond it was minted: every task
+  created in the same 65.536 s window would share a run key, and the second
+  would refuse to start behind the first's live record. The run key is the
+  id's random tail, the record and the overlay are keyed by the sandbox name,
+  and an absent task id names a run only through `SBX_RUN` rather than a
+  silent random suffix ([MIR-435](https://multica.ai/miran248/issues/MIR-435)).
 - **Per-ticket sandboxes.** A sandbox is per run. A ticket's retries,
   follow-ups and stage moves are separate runs, and a sandbox that outlives its
   run keeps a microVM and its private daemon state alive between them. The
@@ -224,8 +231,8 @@ Revision 2, from [MIR-340](https://multica.ai/miran248/issues/MIR-340):
 - The `sbx` name stays with the substrate: the `sbx` CLI and its subcommands,
   the `SBX_*` values that configure it, the sandbox name
   `sbx-<project>-<ticket>-<run8>`, and the state and config paths. `sbx login`
-  is unchanged and remains the one interactive host step. `SBX_PROJECT` and
-  `SBX_TICKET` remain the launcher's contract inputs.
+  is unchanged and remains the one interactive host step. `SBX_PROJECT`,
+  `SBX_TICKET` and `SBX_RUN` remain the launcher's contract inputs.
 - The rollback is one `--command-name` call back to the previous launcher's
   path, which the release keeps in place as rollback material until the
   Planner's readback; after the readback the release is the rollback.
