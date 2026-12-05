@@ -4,9 +4,10 @@ One image, built locally from this directory, loaded with
 `sbx template load`, and pinned by digest. It serves every repository and all
 five seats (`general`, `planner`, `implementer`, `reviewer`, `release`): Pi, the
 pinned Pi packages, the baseline agent dir and role overlays, the Linux Multica
-CLI, the infrastructure CLIs and the workspace's language toolchains. There is
-no registry, no per-repository image, no pull, and nothing is installed at run
-time.
+CLI, the infrastructure CLIs, the toolchain manager and `just`. It owns no
+toolchain version: a run installs the ones its repository declares. There is
+no registry, no per-repository image and no pull; the harness installs nothing
+at run time, and a toolchain is not the harness.
 
 ```
 image/
@@ -78,13 +79,13 @@ version.
 | `/usr/local/bin/just` | the task runner, pinned |
 | `/home/agent/.tool-versions` | the fallback: `nodejs`, `golang` and `python` as `system`, no version |
 | `/var/lib/sbx/asdf` | the cache's guest path and the `shims` dir that leads PATH |
+| `/usr/local/go`, `/usr/bin/node`, Python | the base template's own tools, shadowed by asdf where a repository declares a version |
 | `/usr/bin/dockerd`, `/usr/bin/containerd`, `/usr/bin/runc` | the in-sandbox Docker Engine from the template |
 | `/usr/bin/docker`, `/usr/libexec/docker/cli-plugins/docker-compose` | the template's Docker CLI and Compose |
 
-What the base template carries and the image does not own: the Go tree at
-`/usr/local/go`, `/usr/bin/node` and Python, with the common tools. The image
-asserts and labels their versions as the template's, never as a toolchain it
-installed.
+The base template's tools arrive with the template, not with the build: the
+image asserts and labels their versions as the template's, never as a toolchain
+it installed, and asdf shadows them wherever a repository declares a version.
 
 What a run installs: exactly the `tool version` pairs its workdir's
 `.tool-versions` names, into the host cache mounted read-write at

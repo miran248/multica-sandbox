@@ -11,5 +11,7 @@ Routing only — agent behavior comes from the workspace agent contract.
   [ADR 0004](docs/adr/0004-project-memory.md)
 - Verification: `shellcheck bin/multica-pi-sbx`, `tests/run.sh`,
   `bin/multica-pi-sbx --probe`, and a real sandbox from the pinned image on
-  macOS 15 or Linux
+  macOS 15 or Linux. `shellcheck` is this repository's own declaration: it is in
+  `.tool-versions` as `shellcheck 0.10.0`, and a run installs it before the agent
+  starts — there is no other install step.
 - This repository owns the launcher, the image and the spec. A project's stack is declared in its own repository and started by its `.multica/preflight` inside the sandbox.
