@@ -65,8 +65,9 @@ check "the in-image CLI is pinned by version" contains '"multica_version":' "$MA
 check "the probe records a provider key" contains '"probe_api_key_env":' "$MANIFEST"
 check "the probe key is a placeholder" contains '"probe_api_key": "image-probe"' "$MANIFEST"
 
-# Every version the ticket names has a build arg in the Dockerfile, and every
-# tool is installed by the build rather than at run time.
+# Every version the image owns has a build arg in the Dockerfile. The build
+# pins the toolchain manager, `just` and the fallback `.tool-versions`; the run
+# installs exactly what the repository declares, or fails.
 for tool in \
     'ARG PI_VERSION' \
     'ARG PI_SUBAGENTS_VERSION' \
@@ -84,9 +85,9 @@ for tool in \
     'ARG GH_VERSION' \
     'ARG JQ_VERSION' \
     'ARG RIPGREP_VERSION' \
-    'ARG PNPM_VERSION' \
+    'ARG ASDF_VERSION' \
+    'ARG JUST_VERSION' \
     'ARG NODE_VERSION' \
-    'ARG RUST_VERSION' \
     'ARG GO_VERSION' \
     'ARG PYTHON_VERSION' \
     '/usr/local/bin/multica' \
@@ -110,6 +111,74 @@ check "the agent home is writable by the agent" contains 'chown -R agent:agent /
 check "the build runs the tools as the agent" contains 'wrangler --version >/dev/null' "$DOCKERFILE"
 check "the image wraps the entrypoint in tini" contains '/usr/bin/tini' "$DOCKERFILE"
 check "Pi's assets are read-only" contains 'chmod -R a-w /opt/sbx/pi /opt/sbx/pi-packages' "$DOCKERFILE"
+
+# The manager and `just` are pinned artifacts asserted at build time.
+check "the build asserts asdf's version" \
+    contains 'asdf --version | grep -F "$ASDF_VERSION"' "$DOCKERFILE"
+check "the build asserts just's version" \
+    contains 'just --version | grep -F "$JUST_VERSION"' "$DOCKERFILE"
+# The manager lives outside the cache, so `command -v asdf` never resolves to a
+# shim: only the tools a run installs get a shim, and those lead PATH.
+check "asdf installs outside the shims directory" \
+    contains 'install -m 0755 /tmp/asdf /usr/local/bin/asdf' "$DOCKERFILE"
+check "just installs outside the shims directory" \
+    contains 'install -m 0755 /tmp/just /usr/local/bin/just' "$DOCKERFILE"
+for key in asdf_version asdf_url_amd64 asdf_sha256_amd64 asdf_url_arm64 \
+    asdf_sha256_arm64 just_version just_url_amd64 just_sha256_amd64 \
+    just_url_arm64 just_sha256_arm64; do
+    check "the manifest pins $key" contains "\"$key\":" "$MANIFEST"
+done
+
+# The cache's shims directory leads PATH and the manager's data dir is the
+# fixed guest path the launcher mounts the cache at, so the launcher exports
+# neither. Empty, they contribute nothing and the image behaves as before.
+check "the shims directory leads PATH" \
+    contains 'PATH=/var/lib/sbx/asdf/shims:' "$DOCKERFILE"
+check "the manager's data dir is the cache path" \
+    contains 'ASDF_DATA_DIR=/var/lib/sbx/asdf' "$DOCKERFILE"
+check "the image creates the shims directory" \
+    contains 'mkdir -p /var/lib/sbx/asdf/shims' "$DOCKERFILE"
+
+# The fallback for a repository that declares nothing is the versionless file
+# naming the base template's tools as `system`; no version number goes in it.
+FALLBACK=$(grep -F 'nodejs system' "$DOCKERFILE")
+case $FALLBACK in
+    '') not_ok "the fallback names the base tools as system" ;;
+    *'nodejs system'*'golang system'*'python system'*) ok "the fallback names the base tools as system" ;;
+    *) not_ok "the fallback names the base tools as system" ;;
+esac
+case $FALLBACK in
+    '') not_ok "the fallback carries no version number" ;;
+    *[0-9]*) not_ok "the fallback carries no version number" ;;
+    *) ok "the fallback carries no version number" ;;
+esac
+check "the build asserts the fallback file" \
+    contains 'test -f /home/agent/.tool-versions' "$DOCKERFILE"
+
+# What the image no longer owns: a toolchain is the repository's declaration,
+# installed into the cache by the run, so no Rust, pnpm or version of either
+# survives in the build or the manifest.
+for gone in cargo rustc rustup RUST_IMAGE RUST_VERSION; do
+    if contains "$gone" "$DOCKERFILE"; then
+        not_ok "the Dockerfile names no $gone"
+    else
+        ok "the Dockerfile names no $gone"
+    fi
+done
+for gone in pnpm PNPM_VERSION; do
+    if grep -Fq -- "$gone" "$DOCKERFILE"; then
+        not_ok "the Dockerfile names no $gone"
+    else
+        ok "the Dockerfile names no $gone"
+    fi
+done
+for gone in rust_image rust_version pnpm_version; do
+    if contains "\"$gone\"" "$MANIFEST"; then
+        not_ok "the manifest carries no $gone"
+    else
+        ok "the manifest carries no $gone"
+    fi
+done
 
 # The entrypoint is what `sbx env exec -- pi` runs: it must seed the mounted
 # agent dir and start the daemon forwarder before exec'ing the real Pi.

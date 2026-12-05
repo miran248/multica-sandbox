@@ -2,8 +2,9 @@
 #
 # The one harness image. `bin/multica-pi-sbx image build` supplies every
 # version, image and checksum from image/manifest.json; nothing in this file
-# floats. The only network access is at build time, and the image installs
-# nothing at run time: a missing tool is an image change for every project.
+# floats. The only network access is at build time: the build pins the toolchain
+# manager, `just` and the fallback `.tool-versions`; a run installs the
+# toolchains its repository declares into the cache, or fails before the agent.
 #
 # The base is the engine-enabled Docker Sandbox template
 # (`docker/sandbox-templates:shell-docker`): it carries the non-root `agent`
@@ -16,12 +17,6 @@
 # named by digest with `pullPolicy: never`. It is never pushed to a registry.
 
 ARG BASE_IMAGE
-ARG RUST_IMAGE
-
-FROM ${RUST_IMAGE} AS rust
-# The upstream Rust image ships rustc and cargo; the workspace's checks need
-# rustfmt and clippy, so add those components to the same pinned toolchain.
-RUN rustup component add rustfmt clippy
 
 FROM ${BASE_IMAGE}
 
@@ -32,10 +27,19 @@ USER root
 ARG TARGETARCH
 ARG BASE_IMAGE
 ARG BASE_OS
+ARG ASDF_VERSION
+ARG ASDF_URL_AMD64
+ARG ASDF_SHA256_AMD64
+ARG ASDF_URL_ARM64
+ARG ASDF_SHA256_ARM64
+ARG JUST_VERSION
+ARG JUST_URL_AMD64
+ARG JUST_SHA256_AMD64
+ARG JUST_URL_ARM64
+ARG JUST_SHA256_ARM64
 ARG NODE_VERSION
 ARG GO_VERSION
 ARG PYTHON_VERSION
-ARG PNPM_VERSION
 ARG GIT_VERSION
 ARG GH_VERSION
 ARG JQ_VERSION
@@ -43,7 +47,6 @@ ARG RIPGREP_VERSION
 ARG SUDO_VERSION
 ARG DOCKER_VERSION
 ARG COMPOSE_VERSION
-ARG RUST_VERSION
 ARG PI_VERSION
 ARG PI_URL_AMD64
 ARG PI_SHA256_AMD64
@@ -86,9 +89,8 @@ ARG BUILT_AT
 ENV LANG=C.UTF-8 \
     LC_ALL=C.UTF-8 \
     HOME=/home/agent \
-    PATH=/usr/local/cargo/bin:/home/agent/.local/bin:/usr/local/share/npm-global/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
-    RUSTUP_HOME=/usr/local/rustup \
-    CARGO_HOME=/usr/local/cargo \
+    PATH=/var/lib/sbx/asdf/shims:/home/agent/.local/bin:/usr/local/share/npm-global/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+    ASDF_DATA_DIR=/var/lib/sbx/asdf \
     GOROOT=/usr/local/go \
     GOTOOLCHAIN=local \
     PI_PACKAGE_DIR=/opt/sbx/pi \
@@ -106,9 +108,46 @@ RUN set -eux; \
     command -v socat >/dev/null; \
     test -x /usr/local/go/bin/go
 
-# Rust from the pinned upstream image; the template has no Rust toolchain.
-COPY --from=rust /usr/local/rustup/ /usr/local/rustup/
-COPY --from=rust /usr/local/cargo/ /usr/local/cargo/
+# asdf, the toolchain manager a run installs through, and `just`, a task
+# runner no repository pins. Each is the project's published release artifact,
+# verified against the manifest checksum for the target arch. No plugin code is
+# vendored: the launcher adds a plugin into the cache on first use.
+RUN set -eux; \
+    case "$TARGETARCH" in \
+        amd64) url="$ASDF_URL_AMD64"; sha="$ASDF_SHA256_AMD64" ;; \
+        arm64) url="$ASDF_URL_ARM64"; sha="$ASDF_SHA256_ARM64" ;; \
+        *) echo "sbx: unsupported architecture $TARGETARCH" >&2; exit 1 ;; \
+    esac; \
+    curl -fsSL "$url" -o /tmp/asdf.tar.gz; \
+    echo "$sha  /tmp/asdf.tar.gz" | sha256sum -c -; \
+    tar -xzf /tmp/asdf.tar.gz -C /tmp asdf; \
+    install -m 0755 /tmp/asdf /usr/local/bin/asdf; \
+    rm -f /tmp/asdf /tmp/asdf.tar.gz
+
+RUN set -eux; \
+    case "$TARGETARCH" in \
+        amd64) url="$JUST_URL_AMD64"; sha="$JUST_SHA256_AMD64" ;; \
+        arm64) url="$JUST_URL_ARM64"; sha="$JUST_SHA256_ARM64" ;; \
+        *) echo "sbx: unsupported architecture $TARGETARCH" >&2; exit 1 ;; \
+    esac; \
+    curl -fsSL "$url" -o /tmp/just.tar.gz; \
+    echo "$sha  /tmp/just.tar.gz" | sha256sum -c -; \
+    tar -xzf /tmp/just.tar.gz -C /tmp just; \
+    install -m 0755 /tmp/just /usr/local/bin/just; \
+    rm -f /tmp/just /tmp/just.tar.gz
+
+# The cache the launcher mounts, and the shims directory that leads PATH. The
+# image creates both so PATH's first entry exists before a run mounts anything;
+# empty, they contribute nothing and the base template's tools run as today.
+RUN set -eux; \
+    mkdir -p /var/lib/sbx/asdf/shims; \
+    chown -R agent:agent /var/lib/sbx
+
+# The fallback for a repository that declares nothing: each tool the base
+# template carries is named `system`, so a shim an earlier run left behind
+# delegates to the image's own binary. No version number goes into this file.
+RUN set -eux; \
+    printf 'nodejs system\ngolang system\npython system\n' > /home/agent/.tool-versions
 
 # Pi standalone, verified against the manifest checksum for the target arch.
 RUN set -eux; \
@@ -139,12 +178,6 @@ RUN set -eux; \
     node -e 'const p = require("/opt/sbx/pi-packages/node_modules/pi-web-access/package.json"); if (p.version !== process.argv[1]) process.exit(1)' \
         "$PI_WEB_ACCESS_VERSION"; \
     rm /tmp/pi-subagents.tgz /tmp/pi-web-access.tgz; \
-    rm -rf /root/.npm
-
-# pnpm for the workspace's Node projects. The template's npm prefix is on PATH.
-RUN set -eux; \
-    npm install -g --ignore-scripts --no-audit --no-fund "pnpm@${PNPM_VERSION}"; \
-    test "$(pnpm --version)" = "$PNPM_VERSION"; \
     rm -rf /root/.npm
 
 # The Linux Multica CLI at the workspace's version.
@@ -224,10 +257,8 @@ RUN set -eux; \
     jq --version | grep -F "$JQ_VERSION"; \
     rg --version | head -n 1 | grep -F "$RIPGREP_VERSION"; \
     sudo -V | grep -F "$SUDO_VERSION"; \
-    rustc --version | grep -F "rustc $RUST_VERSION "; \
-    cargo --version | grep -F "cargo $RUST_VERSION "; \
-    rustfmt --version; \
-    cargo clippy --version; \
+    asdf --version | grep -F "$ASDF_VERSION"; \
+    just --version | grep -F "$JUST_VERSION"; \
     docker --version | grep -F "$DOCKER_VERSION"; \
     docker compose version | grep -F "$COMPOSE_VERSION"; \
     dockerd --version | grep -F "$DOCKER_VERSION"; \
@@ -244,20 +275,22 @@ RUN set -eux; \
     test -f /opt/sbx/agent/baseline/agent/extensions/project-memory/inject.sh; \
     test -x /opt/sbx/agent/baseline/agent/bin/memory; \
     test -f /opt/sbx/agent/roles/general/agent/APPEND_SYSTEM.md; \
+    test -f /home/agent/.tool-versions; \
+    test -d /var/lib/sbx/asdf/shims; \
     test -x /usr/bin/dockerd; \
     test -x /usr/bin/tini; \
     command -v socat >/dev/null
 
 LABEL org.opencontainers.image.title="sbx-pi" \
-      org.opencontainers.image.description="The Multica harness image: Pi, the in-image CLI, the sandbox engine and the workspace toolchains" \
+      org.opencontainers.image.description="The Multica harness image: Pi, the in-image CLI, the sandbox engine, the toolchain manager and the base template's tools" \
       com.sbx.base="$BASE_IMAGE" \
       com.sbx.base_os="$BASE_OS" \
       com.sbx.pi.version="$PI_VERSION" \
       com.sbx.pi.packages="$PI_SUBAGENTS_VERSION $PI_WEB_ACCESS_VERSION" \
       com.sbx.multica.version="$MULTICA_VERSION" \
       com.sbx.node.version="$NODE_VERSION" \
-      com.sbx.pnpm.version="$PNPM_VERSION" \
-      com.sbx.rust.version="$RUST_VERSION" \
+      com.sbx.asdf.version="$ASDF_VERSION" \
+      com.sbx.just.version="$JUST_VERSION" \
       com.sbx.go.version="$GO_VERSION" \
       com.sbx.python.version="$PYTHON_VERSION" \
       com.sbx.git.version="$GIT_VERSION" \
@@ -286,7 +319,9 @@ RUN set -eux; \
     test "$(id -u)" = "1000"; \
     sudo -n true; \
     pi --version >/dev/null; \
-    pnpm --version >/dev/null; \
+    asdf --version >/dev/null; \
+    just --version >/dev/null; \
+    node --version >/dev/null; \
     terraform version >/dev/null; \
     wrangler --version >/dev/null; \
     kubectl version --client >/dev/null; \
