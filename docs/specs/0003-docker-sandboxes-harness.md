@@ -1096,8 +1096,13 @@ resolves inside the task workdir:
   the daemon's branch tip.
 - `HEAD` is the daemon's: a symbolic `refs/heads/<branch>` at the cache's tip, or
   the sha it was detached at.
-- The index reads clean, so `git status --short --branch` prints `## <branch>`,
-  the line the daemon's own linked worktree printed before the conversion.
+- The index reads clean, so `git status --short --branch` prints
+  `## <branch>...origin/<branch>` with no ahead or behind segment, and the
+  daemon's tip is what both ends of that line name. The tracking segment is the
+  one difference from the line the daemon's own linked worktree printed
+  (`## <branch>`): the branch's upstream is carried, so `push` and `pull`
+  address the same remote without an argument, and the line stays the clean
+  tracking form until the run commits.
 - The branch's `origin` is the cache's own: `remote.origin.url` and
   `remote.origin.fetch` are carried from the cache's `config`, and nothing else
   from it.
@@ -1143,15 +1148,18 @@ the run overlay is written, and long before `sbx env create` and the preflight.
    gains no row. The launcher never guesses a cache path, and the workdir's own
    Git directory is what records that it borrows one.
 4. **Build the task-local Git directory beside the pointer**, complete, before
-   the pointer is replaced:
-   - `HEAD` carried verbatim from the admin directory's `HEAD`;
-   - `refs/heads/<branch>` at the cache's tip for that branch, written with
-     `git update-ref`, and `refs/remotes/origin/<branch>` at the same sha so the
-     first status reads `## <branch>` and later ones read ahead or behind;
+   the pointer is replaced, in this order — the object store is wired before any
+   ref is written, because Git refuses to write a ref whose object it cannot
+   resolve (`trying to write ref '<ref>' with nonexistent object <sha>`):
    - `objects/info/alternates` holding the cache's `objects/` directory as one
      absolute host path — absolute because the workdir and the cache are mounted
      at their host paths inside the sandbox, so the same line resolves on both
      sides;
+   - `HEAD` carried verbatim from the admin directory's `HEAD`;
+   - `refs/heads/<branch>` at the cache's tip for that branch, written with
+     `git update-ref`, and `refs/remotes/origin/<branch>` at the same sha, so
+     the first status reads `## <branch>...origin/<branch>` and a later one
+     reads `[ahead N]` after the run's first commit;
    - `config` written fresh, not copied: `core.repositoryformatversion = 1`,
      `core.bare = false`, `core.filemode` from the cache's own value,
      `extensions.worktreeConfig = true`, `remote.origin.url` and
@@ -1285,7 +1293,9 @@ launcher and needs no Docker, `sbx` or sandbox. `tests/run.sh` asserts:
 
 - after a launch, `<workdir>/.git` is a directory and `git -C <workdir>
   rev-parse --git-dir` answers `.git`; `git status --short --branch` prints
-  `## <branch>` with a clean tree, and `HEAD` is the cache's tip;
+  `## <branch>...origin/<branch>` with no ahead or behind segment and a clean
+  tree, and `HEAD` is the cache's tip; after a commit in the fixture the same
+  command prints `## <branch>...origin/<branch> [ahead 1]`;
 - `objects/info/alternates` names the cache's `objects`, `remote.origin.url` is
   the cache's, and `git config --worktree user.name <name>` succeeds and is read
   back from `config.worktree`;

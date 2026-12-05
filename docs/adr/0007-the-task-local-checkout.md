@@ -47,9 +47,11 @@ cache's host path**. Every object the run writes lands under the workdir.
 The launcher prepares it, on the host, before the sandbox exists:
 
 - a pointer file is **converted into a Git directory** inside the workdir — the
-  directory shape, not a second pointer file — with the branch ref at the cache's
-  tip and `objects/info/alternates` naming the cache's `objects/` absolutely, so
-  the same line resolves on the host and inside the sandbox;
+  directory shape, not a second pointer file — with the object store wired first
+  (`objects/info/alternates` naming the cache's `objects/` absolutely, so the
+  same line resolves on the host and inside the sandbox) and only then the
+  branch ref at the cache's tip, because Git refuses a ref whose object it
+  cannot resolve;
 - `config` is written fresh rather than copied: `repositoryformatversion = 1`,
   `extensions.worktreeConfig = true`, `remote.origin.url` and
   `remote.origin.fetch` from the cache, and the branch's upstream;
