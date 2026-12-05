@@ -3,6 +3,11 @@
 Approved specs only. One file per result, cited by the Multica issue that
 approved it at a commit.
 
+- [0005 — Sandboxes install the toolchains a repository declares, cached on the
+  host](0005-declared-toolchains.md) (MIR-409) — proposed; the merge of its pull
+  request on MIR-409 approves it. Three delivery slices follow it, MIR-411 the
+  image, MIR-412 the launcher, MIR-413 the record, released by MIR-414. It amends
+  [ADR 0003](../adr/0003-docker-sandboxes-harness.md).
 - [0004 — Project memory: one curated store per repository, injected at run
   start](0004-project-memory.md) ([MIR-368](https://multica.ai/miran248/issues/MIR-368))
   — approved on MIR-368 and released to `main` in two slices:
