@@ -53,8 +53,8 @@ Three things are missing.
 ## Solution
 
 One curated memory store per repository, injected into every seat's prompt at
-run start, written only where a run proved something, and revised under a budget
-a check enforces.
+run start, written only where a run proved something, and revised with its own
+size reported so curation is a decision rather than a refusal.
 
 - **The store is two Multica documents per repository** — facts and lessons — in
   one folder. Multica docs give revision-checked partial edits, per-edit
@@ -74,11 +74,13 @@ a check enforces.
   writes a blocking finding. Every entry names its source ticket and how it was
   verified; an entry without both is rejected by the check, not by good
   intentions.
-- **The budget is split and fold-before-evict.** Facts get about 2.5 kB and
-  lessons about 1.5 kB, full-read into the prompt with no retrieval, because
-  retrieval cannot beat a full read at that size. Before anything is evicted,
-  two entries must be folded into one; an entry evicted twice is tombstoned and
-  never re-added.
+- **The store is read whole and its size is reported, with no byte cap.** Facts
+  and lessons are injected whole into the prompt with no retrieval, because
+  retrieval cannot beat a full read at that size; every readback states how
+  many bytes and entries each document carries, so growth is visible to the
+  curator before it costs. Nothing is refused, failed or clipped for size.
+  Before anything is evicted, two entries must be folded into one; an entry
+  evicted twice is tombstoned and never re-added.
 - **Every run records the revision it read.** The stamp is issue metadata,
   joined against the outcome the platform already records — usage, timeline
   send-backs, the reviewer's verdict — so keep-or-drop is a query, not a new
@@ -109,10 +111,11 @@ a check enforces.
    verification, so that I can judge whether to trust it before I rely on it.
 8. As a reviewer, I want to see which revision the implementer read, so that I
    can tell a missing lesson from an ignored one.
-9. As the planner, I want the injected text under a fixed budget, so that the
-   run's prompt does not grow silently.
-10. As the planner, I want a check that fails an over-budget or unattributed
-    entry, so that the discipline does not depend on the model remembering it.
+9. As the planner, I want the injected text's size printed by every readback,
+   so that the run's prompt does not grow silently and the number that would
+   matter is visible rather than assumed.
+10. As the planner, I want a check that fails an unattributed entry, so that
+    the discipline does not depend on the model remembering it.
 11. As the planner, I want fold-before-evict and a tombstone, so that the store
     does not churn by re-deriving and re-dropping the same lesson.
 12. As the planner, I want the revision joined to the review outcome, so that
@@ -159,7 +162,8 @@ mutation.** The extension adds a `project-memory` entry to
 `systemPromptOptions.sections` rather than forcing a system prompt: Pi diffs
 sections and patches only what changed, so an unchanged memory costs no cache
 miss and a changed one patches in place. The section states both revisions and
-the budget it fits in. The extension has a hard timeout, and every failure —
+each document's size in bytes. The extension has a hard timeout, and every
+failure —
 network, CLI, parse — degrades to no section plus one line in the run log.
 
 **D3 — The kill switch is `MULTICA_MEMORY_DISABLE=1` and needs no launcher
@@ -193,14 +197,21 @@ finding, and the lesson is the finding's class, not its instance. The other
 three seats append nothing; a spec or a release is not where repository facts
 are learned.
 
-**D7 — The budget is enforced by a check, with fold-before-evict and a
-tombstone.** `bin/memory check` fails on an entry without a source ticket or a
-status, on a facts document over budget, on a lessons document over budget, and
-on a re-added tombstoned entry. `bin/memory append` refuses an append that would
-take a document over budget and says to fold first. Folding is the curator's
-act: two entries become one that keeps both sources. An entry evicted twice is
-kept as a tombstone line with its sources and a count, so it is never silently
-re-derived.
+**D7 — The store has no byte cap; folding and the tombstone are eviction
+discipline.** `bin/memory check` fails on an entry without a source ticket or a
+status and on a re-added tombstoned entry, and never on a document's size.
+`bin/memory append` never refuses for size: it prints the document's new size
+and entry count. `inject.sh` carries each document whole and states its size in
+bytes in the section. Folding is the curator's act: two entries become one that
+keeps both sources. An entry evicted twice is kept as a tombstone line with its
+sources and a count, so it is never silently re-derived.
+
+The cap this replaces — 2,560 bytes of facts and 1,536 of lessons, refused at
+append and clipped at injection — was removed by
+[MIR-407](https://multica.ai/miran248/issues/MIR-407). Its refusals pushed runs
+into curation they were not allowed to perform, and one of those refusals cost
+a blind judging seat a live entry. Size is a readback now; the pair passing
+~8 kB stays the pre-registered retrieval trigger, observed and never enforced.
 
 **D8 — The revision stamp is issue metadata, and the join is a readback.** The
 launcher resolves the ticket already; it emits the resolved key as
@@ -270,13 +281,15 @@ the order of internal calls.
   tests against fake `sbx`, `multica` and `docker` binaries, which is how
   `tests/run.sh` already covers the overlay and the mount set.
 - **The check.** `bin/memory check` against fixture documents: an entry with no
-  source ticket, an entry with no status, an over-budget facts document, an
-  over-budget lessons document, a re-added tombstone. Each fails with the
-  offending entry named. A well-formed store passes.
-- **The append and the cap.** An append that fits lands; an append that would
-  breach refuses and names the fold requirement; two concurrent appends do not
-  lose either entry, because the edit is anchored to text rather than to a
-  whole-document write.
+  source ticket, an entry with no status, a re-added tombstone. Each fails with
+  the offending entry named. A well-formed store passes — including a document
+  larger than the sizes the store used to cap at, which is a size, not a
+  defect.
+- **The append, and the absent cap.** An append lands whatever the document's
+  size and the readback states the new size; a document past 2,560 / 1,536
+  bytes is carried whole by injection with no clip and no budget named. Two
+  concurrent appends do not lose either entry, because the edit is anchored to
+  text rather than to a whole-document write.
 - **The stamp and the join.** A run against a fake `multica` CLI stamps
   `memory-revision` on the resolved ticket with both revisions; `bin/memory
   audit` over fixture issues prints one pair per delivered ticket and counts the
@@ -296,10 +309,9 @@ the order of internal calls.
 - **Root-document code in slice A, and store content in slice B.** Each slice's
   release must be readable without the other's code path.
 - **Retrieval and indexes.** No FTS5, no embeddings, no vector database, no MCP
-  retrieval tool. The pre-registered trigger is the facts or lessons document
-  passing its budget with entries that later matter, or the pair passing ~8 kB
-  combined; below that, a full read is cheaper than any retrieval and has no
-  failure mode.
+  retrieval tool. The pre-registered trigger is the pair passing ~8 kB
+  combined, or one document growing with entries that later matter; below that,
+  a full read is cheaper than any retrieval and has no failure mode.
 - **A stateful service as the store.** Ruled out: a blob you cannot read,
   curate, restore or blame cannot host the discipline this spec requires.
 - **A new mount.** The store is reached over the network through the CLI; no new
@@ -313,8 +325,8 @@ the order of internal calls.
 ## Proposed breakdown
 
 One specification, two slices, two releases. Slice A is the store, its
-injection, the write discipline, the budget, the revision stamp and their
-release. Slice B is the root graph: roots, artifacts, the run ledger and the
+injection, the write discipline, the reported size, the revision stamp and
+their release. Slice B is the root graph: roots, artifacts, the run ledger and the
 orphan sweep. They release separately because the graph has a narrower set of
 readers than the store does — a consumer that needs only the store and the
 stamp should not wait for the graph and a second image rebuild. Slice A bakes no
