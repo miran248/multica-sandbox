@@ -42,6 +42,36 @@ or the Dockerfile. Decision:
   build-verified here — they are an option, not a promise. Removing them is its
   own decision and ticket.
 
+## The checkout a run is handed
+
+The workdir's Git directory is inside the workdir: `<workdir>/.git` is a
+directory, at the daemon's branch tip, with an index that reads clean. The
+launcher prepares it on the host before the sandbox exists, converting the
+daemon's linked worktree, and the shared cache it borrows is mounted read-only
+at its host path. Contract:
+[spec 0003's fourth amendment](docs/specs/0003-docker-sandboxes-harness.md#amendment--the-checkout-a-run-is-handed-is-task-local-over-a-read-only-cache);
+decision: [ADR 0007](docs/adr/0007-the-task-local-checkout.md).
+
+- **Writable, all under the workdir**: the index, the objects a run makes, its
+  refs, `FETCH_HEAD`, `.git/config`, and `.git/config.worktree` — the file
+  `git config --worktree user.name` writes.
+- **Readable only**: the cache's objects, its refs and its `config`. Nothing in
+  this repository or a session may add a `readOnly: false` row for the cache, a
+  `validate_layer` allowance, or a per-repository exception; that is the
+  isolation this harness keeps.
+- The preparation refuses a checkout it cannot make task-local and exits 1
+  before any sandbox exists, naming the workdir, the path its `.git` points at
+  and the cache root it resolved. The fix is on the host or the daemon's
+  checkout, never a clone around the contract: report it on the ticket instead,
+  with the message.
+- A `.git` that is still a `gitdir:` pointer means the preparation did not run
+  or refused. Do not delete the pointer, do not edit the cache, and do not run
+  `git worktree prune` or `repair` against it.
+- Git 2.20 is the floor for the host Git that prepares a checkout
+  (`extensions.worktreeConfig`); the pinned image carries 2.53.0 and this host's
+  Git satisfies both, so no image or manifest change is involved in the
+  contract.
+
 ## Operator state
 
 `main`'s GitHub state, and this repository's place in its Factory project, are
@@ -141,6 +171,11 @@ a probe variant.
 
 ## Traps
 
+- A checkout's `.git` is a directory inside the workdir, and `git config
+  --worktree` writes only because the prepared `config` sets
+  `extensions.worktreeConfig`. Setting that by hand on a checkout the launcher
+  did not prepare creates a writable `config.worktree` over a Git directory that
+  still lives in the cache — the two presentations come back, not a fix.
 - Every version, image and checksum the build uses lives in
   `image/manifest.json`. The Dockerfile takes them as build args and asserts
   each one at the end of the build, so a missing or moved tool fails the build
