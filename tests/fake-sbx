@@ -11,6 +11,8 @@
 #   SBX_CREATE_FAIL   if 1, `sbx env create` fails
 #   SBX_CREATE_PLAN   file whose contents `sbx env create` prints as its plan
 #   SBX_PREFLIGHT_STATUS / SBX_EXEC_STATUS   preflight / Pi exit status
+#   SBX_TOOLCHAIN_FAIL  `plugin`, `install` or `where`: that toolchain step of
+#                       the run's `asdf` sequence exits 1 and the others pass
 #   SBX_EXEC_SLEEP    seconds the Pi exec blocks
 #   SBX_CAPTURE       path to copy the last overlay given to create
 #   SBX_CAPTURE_MODE  path to write that overlay's mode
@@ -192,6 +194,12 @@ case "$verb" in
                         printf '%s\n' "${SBX_PI_RPC_MODELS:-$default_pi_rpc_models}"
                         exit 0
                         ;;
+                esac
+                case "${SBX_TOOLCHAIN_FAIL:-}" in
+                    "") ;;
+                    plugin) case "$*" in *" asdf plugin add "*) exit 1 ;; esac ;;
+                    install) case "$*" in *" asdf install "*) exit 1 ;; esac ;;
+                    where) case "$*" in *" asdf where "*) exit 1 ;; esac ;;
                 esac
                 if [ "${SBX_EXEC_SLEEP:-0}" != "0" ]; then
                     sleep "$SBX_EXEC_SLEEP"

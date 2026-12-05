@@ -66,10 +66,11 @@ new_case() {
     export SBX_POLICY_RULES
     SBX_POLICY_LOG=$CASE/policy.log
     export SBX_POLICY_LOG
-    unset XDG_STATE_HOME XDG_CONFIG_HOME SBX_PROJECT SBX_TICKET MULTICA_TASK_ID
+    unset XDG_STATE_HOME XDG_CONFIG_HOME XDG_CACHE_HOME SBX_PROJECT SBX_TICKET MULTICA_TASK_ID
     unset MULTICA_TASK_CONFIG_ROOT MULTICA_AGENT_NAME MULTICA_PI_SBX_KEEP
     unset MULTICA_TICKET
     unset SBX_LS_ERROR SBX_CREATE_FAIL SBX_PREFLIGHT_STATUS SBX_EXEC_STATUS
+    unset SBX_TOOLCHAIN_FAIL
     unset SBX_EXEC_SLEEP SBX_RM_FAIL FAKE_IDENTIFIER FAKE_LINKED_IDENTIFIER
     unset SBX_IMAGE_DIR SBX_TEMPLATE_TAG SBX_TEMPLATE_DIGEST
     unset SBX_PI_VERSION SBX_PI_MODELS SBX_DOCKER_PLATFORM
@@ -202,6 +203,7 @@ run_in() {
         SBX_CREATE_FAIL="${SBX_CREATE_FAIL:-0}" \
         SBX_PREFLIGHT_STATUS="${SBX_PREFLIGHT_STATUS:-0}" \
         SBX_EXEC_STATUS="${SBX_EXEC_STATUS:-0}" \
+        SBX_TOOLCHAIN_FAIL="${SBX_TOOLCHAIN_FAIL:-}" \
         SBX_EXEC_SLEEP="${SBX_EXEC_SLEEP:-0}" \
         SBX_RM_FAIL="${SBX_RM_FAIL:-0}" \
         MULTICA_PI_SBX_KEEP="${MULTICA_PI_SBX_KEEP:-0}" \
@@ -384,6 +386,49 @@ assert_exec_not_contains() {
     else
         ok "exec log lacks [$1]"
     fi
+}
+
+# assert_exec_order passes only when every argument appears on a later exec-log
+# line than the argument before it.
+assert_exec_order() {
+    prev=0
+    for want in "$@"; do
+        line=$(grep -F -n -e "$want" "$CASE/exec.log" | head -n 1)
+        n=${line%%:*}
+        if [ -z "$n" ]; then
+            not_ok "exec log missing [$want]"
+            return
+        fi
+        if [ "$n" -le "$prev" ]; then
+            not_ok "exec order: [$want] does not follow the step before it"
+            return
+        fi
+        prev=$n
+    done
+    ok "exec order: $*"
+}
+
+# assert_overlay_mount asserts the run overlay mounts <path> at <target>,
+# read-write.
+assert_overlay_mount() {
+    block=$(awk -v head="  - path: \"$1\"" '
+        $0 == head { inblock = 1; print; next }
+        inblock {
+            if ($0 ~ /^  - path:/) exit
+            print
+        }
+    ' "$CASE/overlay.yaml")
+    case "$block" in
+        *"target: \"$2\""*) ;;
+        *)
+            not_ok "overlay mount $1 has no target $2: $block"
+            return
+            ;;
+    esac
+    case "$block" in
+        *"readOnly: false"*) ok "overlay mounts $1 at $2 read-write" ;;
+        *) not_ok "overlay mount $1 at $2 is not read-write: $block" ;;
+    esac
 }
 
 file_mode() {
@@ -1308,6 +1353,154 @@ case_mounts() {
     assert_file_contains "$CASE/overlay.yaml" "$CASE/configroot"
     assert_file_contains "$CASE/overlay.yaml" "$CASE/sessions"
     assert_file_contains "$CASE/overlay.yaml" "$HOME/.local/state/sbx/agents/general"
+    # The toolchain cache is mounted at a fixed guest path, not mirrored.
+    assert_overlay_mount "$HOME/.cache/sbx/asdf" /var/lib/sbx/asdf
+}
+
+# The toolchain cache is one host directory at a fixed guest path (spec 0005,
+# D2), and the run installs and asserts each pair the workdir declares before
+# the preflight and the agent (D6).
+case_toolchains() {
+    new_case toolchains_absent
+    make_repo "$HOME/work/repo"
+    write_pin
+    write_layers
+    MULTICA_TASK_ID=abababab run_in "$HOME/work/repo"
+    assert_status 0
+    assert_dir_exists "$HOME/.cache/sbx/asdf"
+    assert_mode "$HOME/.cache/sbx/asdf" 700
+    assert_overlay_mount "$HOME/.cache/sbx/asdf" /var/lib/sbx/asdf
+    assert_exec_not_contains "asdf"
+    assert_exec_contains " -- pi"
+
+    new_case toolchains_declared
+    make_repo "$HOME/work/repo"
+    write_pin
+    write_layers
+    printf '# the versions this repository declares\nnodejs 26.12.0\nrust 1.99.0\n' \
+        > "$HOME/work/repo/.tool-versions"
+    MULTICA_TASK_ID=acacacac run_in "$HOME/work/repo"
+    assert_status 0
+    assert_exec_order \
+        "asdf plugin add nodejs" \
+        "asdf install nodejs 26.12.0" \
+        "asdf where nodejs 26.12.0" \
+        "asdf plugin add rust" \
+        "asdf install rust 1.99.0" \
+        "asdf where rust 1.99.0"
+    assert_exec_contains "flock /var/lib/sbx/asdf/install.lock asdf plugin add nodejs"
+    assert_exec_contains "flock /var/lib/sbx/asdf/install.lock asdf install nodejs 26.12.0"
+    assert_exec_contains "flock /var/lib/sbx/asdf/install.lock asdf install rust 1.99.0"
+    adds=$(grep -c -F 'asdf plugin add' "$CASE/exec.log")
+    if [ "$adds" = "2" ]; then
+        ok "the comment line declares no pair"
+    else
+        not_ok "want 2 plugin adds, got $adds"
+    fi
+    assert_exec_contains " -- pi"
+
+    # Several versions on one line are several pairs, as asdf reads them.
+    new_case toolchains_multi
+    make_repo "$HOME/work/repo"
+    write_pin
+    write_layers
+    printf 'nodejs 26.12.0 24.0.0\n' > "$HOME/work/repo/.tool-versions"
+    MULTICA_TASK_ID=adadadad run_in "$HOME/work/repo"
+    assert_status 0
+    assert_exec_contains "asdf install nodejs 26.12.0"
+    assert_exec_contains "asdf install nodejs 24.0.0"
+    assert_exec_contains "asdf where nodejs 24.0.0"
+
+    # A last line with no trailing newline is still a declaration: asdf's own
+    # parser reads it, and a run that skipped it would silently keep the image's
+    # tool.
+    new_case toolchains_last_line
+    make_repo "$HOME/work/repo"
+    write_pin
+    write_layers
+    printf 'nodejs 26.12.0\nrust 1.99.0' > "$HOME/work/repo/.tool-versions"
+    MULTICA_TASK_ID=acacacad run_in "$HOME/work/repo"
+    assert_status 0
+    assert_exec_contains "asdf install rust 1.99.0"
+    assert_exec_contains "asdf where rust 1.99.0"
+
+    # XDG_CACHE_HOME moves the one host directory; the guest path does not move.
+    new_case toolchains_cache
+    make_repo "$HOME/work/repo"
+    write_pin
+    write_layers
+    printf 'nodejs 26.12.0\n' > "$HOME/work/repo/.tool-versions"
+    XDG_CACHE_HOME=$CASE/cache MULTICA_TASK_ID=aeaeaeae run_in "$HOME/work/repo"
+    assert_status 0
+    assert_dir_exists "$CASE/cache/sbx/asdf"
+    assert_mode "$CASE/cache/sbx/asdf" 700
+    assert_overlay_mount "$CASE/cache/sbx/asdf" /var/lib/sbx/asdf
+    assert_file_absent "$HOME/.cache/sbx/asdf"
+
+    # A pair that cannot be installed stops the run before the preflight and the
+    # agent, names the pair, and leaves no sandbox behind. Each stage of the
+    # sequence is loud: the plugin, the install, and the assertion.
+    new_case toolchains_fail
+    make_repo "$HOME/work/repo"
+    write_pin
+    write_layers
+    printf 'rust 1.99.0\n' > "$HOME/work/repo/.tool-versions"
+    printf '#!/bin/sh\nexit 0\n' > "$HOME/work/repo/.multica/preflight"
+    SBX_TOOLCHAIN_FAIL=plugin MULTICA_TASK_ID=afafafaf run_in "$HOME/work/repo"
+    assert_status 1
+    assert_err_contains "rust 1.99.0"
+    assert_err_contains "asdf plugin add rust failed"
+    assert_err_contains "the sandbox was removed"
+    assert_exec_contains "asdf uninstall rust 1.99.0"
+    assert_sbx_contains "rm --force sbx-multica-sandbox-mir-334-afafafaf"
+    assert_exec_not_contains ".multica/preflight"
+    assert_exec_not_contains " -- pi"
+    assert_file_absent "$HOME/.local/state/sbx/runs/afafafaf.json"
+
+    new_case toolchains_install_fail
+    make_repo "$HOME/work/repo"
+    write_pin
+    write_layers
+    printf 'rust 1.99.0\n' > "$HOME/work/repo/.tool-versions"
+    SBX_TOOLCHAIN_FAIL=install MULTICA_TASK_ID=abababac run_in "$HOME/work/repo"
+    assert_status 1
+    assert_err_contains "asdf install rust 1.99.0 failed"
+    assert_exec_contains "asdf plugin add rust"
+    assert_exec_not_contains "asdf where rust 1.99.0"
+    assert_sbx_contains "rm --force sbx-multica-sandbox-mir-334-abababac"
+    assert_exec_not_contains " -- pi"
+
+    # The assertion is the loud check: a pair that installs but cannot be where'd
+    # stops the run too, before the preflight and the agent.
+    new_case toolchains_assert_fail
+    make_repo "$HOME/work/repo"
+    write_pin
+    write_layers
+    printf 'rust 1.99.0\n' > "$HOME/work/repo/.tool-versions"
+    printf '#!/bin/sh\nexit 0\n' > "$HOME/work/repo/.multica/preflight"
+    SBX_TOOLCHAIN_FAIL=where MULTICA_TASK_ID=agagagag run_in "$HOME/work/repo"
+    assert_status 1
+    assert_err_contains "asdf where rust 1.99.0 failed"
+    assert_err_contains "rust 1.99.0"
+    assert_exec_contains "asdf install rust 1.99.0"
+    assert_exec_contains "asdf uninstall rust 1.99.0"
+    assert_sbx_contains "rm --force sbx-multica-sandbox-mir-334-agagagag"
+    assert_exec_not_contains ".multica/preflight"
+    assert_exec_not_contains " -- pi"
+
+    # A probe creates no sandbox, so it creates and installs nothing.
+    new_case toolchains_probe
+    write_pin
+    run_in "$HOME" --probe
+    assert_status 0
+    assert_out_eq "1.6.0"
+    assert_file_absent "$HOME/.cache/sbx/asdf"
+    assert_file_empty "$CASE/sbx.log"
+    assert_file_empty "$CASE/exec.log"
+    run_in "$HOME" --list-models
+    assert_status 0
+    assert_file_absent "$HOME/.cache/sbx/asdf"
+    assert_file_empty "$CASE/exec.log"
 }
 
 # ---------------------------------------------------------------- image ----
@@ -1646,6 +1839,7 @@ case_gc
 case_environment_failures
 case_credentials
 case_mounts
+case_toolchains
 case_image_check
 case_image_build
 case_image_no_models
