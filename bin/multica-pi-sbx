@@ -448,16 +448,23 @@ validate_workdir() {
 
 # ------------------------------------------------------- the run's checkout ----
 #
-# The daemon hands a run a linked worktree: <workdir>/.git is a one-line pointer
-# at a directory inside the shared bare cache, which is outside the run's mount
-# set. The run can therefore neither write its Git metadata nor, unmounted,
-# reach it at all. The launcher makes the checkout task-local on the host, before
-# the sandbox exists: the pointer becomes a Git directory inside the workdir whose
-# object database borrows the cache's objects through one read-only mount (spec
-# 0003's fourth amendment; ADR 0007).
+# A run's checkout is task-local in one of two shapes (spec 0003's fourth and
+# fifth amendments; ADR 0007):
 #
-# WORKDIR_CACHE is the cache this workdir's checkout borrows, empty when it
-# borrows none. The run overlay gains one read-only row for it and nothing else.
+#   * The usual shape. The lane calls `multica repo checkout` itself, after the
+#     sandbox exists, so there is no checkout to convert at launch. The launcher
+#     selects the daemon's isolated mode for the run
+#     (MULTICA_REPO_CHECKOUT_MODE, emitted below), and the daemon creates a
+#     standalone clone whose .git is inside the workdir. No cache mount is
+#     needed.
+#   * The pre-existing shape. A reused workdir, or a local-directory worktree,
+#     already carries the daemon's linked worktree when the launcher starts. Its
+#     pointer is converted into a Git directory inside the workdir whose object
+#     database borrows the cache's objects through one read-only mount.
+#
+# WORKDIR_CACHE is the cache a converted checkout borrows, empty for the selected
+# shape and when there is no checkout. The run overlay gains one read-only row
+# for it and nothing else.
 
 WORKDIR_CACHE=
 # The directory shape is chosen over a second pointer file, because a Git
@@ -562,6 +569,11 @@ build_task_local_git() {
     # This is what makes `git config --worktree` writable under the workdir
     # instead of into the cache's config (Git 2.20).
     git --git-dir="$bt_stage" config --local extensions.worktreeConfig true || return 1
+    # The daemon's own record of the shape: a checkout carrying this key is an
+    # isolated checkout to `repo checkout`, so a later call keeps it instead of
+    # refusing the .git directory as "not a Multica isolated checkout"
+    # (multica-ai/multica#12124). Written before the pointer is replaced.
+    git --git-dir="$bt_stage" config --local multica.checkout-mode isolated || return 1
     if [ -n "$bt_url" ]; then
         git --git-dir="$bt_stage" config --local remote.origin.url "$bt_url" || return 1
     fi
@@ -585,10 +597,12 @@ build_task_local_git() {
     git --git-dir="$bt_stage" --work-tree="$workdir" read-tree "$bt_tip" || return 1
 }
 
-# prepare_checkout leaves the workdir's checkout task-local and sets
+# prepare_checkout converts a checkout that already exists at launch and sets
 # WORKDIR_CACHE. A checkout that is already task-local, or that is no checkout at
-# all, is left alone; one this launcher cannot convert refuses the launch before
-# the overlay and the sandbox exist.
+# all, is left alone: the usual checkout is created later by the run's own
+# `multica repo checkout`, which selects the daemon's isolated mode (see the
+# environment emitted below). One this launcher cannot convert refuses the launch
+# before the overlay and the sandbox exist.
 prepare_checkout() {
     WORKDIR_CACHE=
     pc_pointer=$workdir/.git
@@ -1068,17 +1082,26 @@ write_overlay() {
         value=${entry#*=}
         case "$key" in
             MULTICA_*)
-                # Two names are the launcher's to write, never to inherit: the
-                # CLI path it maps, and the ticket this run serves, which a
-                # nested run must not copy from the run that started it.
+                # Three names are the launcher's to write, never to inherit:
+                # the CLI path it maps, the ticket this run serves (a nested run
+                # must not copy it), and the checkout mode this harness selects
+                # for every run.
                 case "$key" in
-                    MULTICA_CLI_PATH|MULTICA_TICKET) continue ;;
+                    MULTICA_CLI_PATH|MULTICA_TICKET|MULTICA_REPO_CHECKOUT_MODE) continue ;;
                 esac
                 emit_env "$key" "$value"
                 ;;
         esac
     done
     emit_env MULTICA_CLI_PATH "$IN_IMAGE_CLI"
+    # The run's own `multica repo checkout` happens after this launcher exits, so
+    # the host-side conversion above cannot see it. Selecting the daemon's
+    # isolated mode makes that call create a standalone clone with .git inside the
+    # workdir; the daemon's checkout handler accepts the value for any provider.
+    # The daemon documents the variable as daemon-set (upstream
+    # multica-ai/multica#12124 asks for a supported runtime input), so tests/run.sh
+    # pins the emitted row and spec 0003's fifth amendment carries the contract.
+    emit_env MULTICA_REPO_CHECKOUT_MODE isolated
     # The resolved ticket key, in the lowercase form the sandbox name uses, so
     # a run names the ticket it serves without re-deriving it (spec 0004, D8).
     # A chat run resolves to a session key, not a ticket: TICKET is empty there
@@ -1118,8 +1141,10 @@ write_overlay() {
             fi
         done
     fi
-    # The cache the checkout borrows, at its host path and read-only: the run
-    # reads history from it in place and writes nothing into it (ADR 0007).
+    # The cache a converted checkout borrows, at its host path and read-only:
+    # the run reads history from it in place and writes nothing into it
+    # (ADR 0007). A checkout the daemon creates on demand in isolated mode is
+    # self-contained and adds no row.
     if [ -n "$WORKDIR_CACHE" ]; then
         emit_workspace "$WORKDIR_CACHE" true
     fi

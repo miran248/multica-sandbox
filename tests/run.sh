@@ -610,6 +610,13 @@ case_run() {
     assert_file_contains "$CASE/overlay.yaml" "MULTICA_TASK_ID"
     assert_file_contains "$CASE/overlay.yaml" 'MULTICA_CLI_PATH: "/usr/local/bin/multica"'
     assert_file_contains "$CASE/overlay.yaml" 'MULTICA_TICKET: "mir-334"'
+    assert_file_contains "$CASE/overlay.yaml" 'MULTICA_REPO_CHECKOUT_MODE: "isolated"'
+    mode_rows=$(grep -c 'MULTICA_REPO_CHECKOUT_MODE:' "$CASE/overlay.yaml")
+    if [ "$mode_rows" = "1" ]; then
+        ok "the checkout mode is emitted exactly once"
+    else
+        not_ok "the checkout mode is emitted $mode_rows times (want 1)"
+    fi
     assert_file_contains "$CASE/overlay.yaml" "SBX_AGENT_DIR"
     assert_file_contains "$CASE/overlay.yaml" "SBX_IMAGE_DIGEST"
     assert_file_contains "$CASE/overlay.yaml" "secrets:"
@@ -1631,6 +1638,12 @@ case_task_local_checkout() {
     # with an index that reads clean and the upstream carried.
     assert_checkout_local "$HOME/work/repo"
     assert_status_clean "$HOME/work/repo" agent/implementer/abcd1234
+    marker=$(git -C "$HOME/work/repo" config --get multica.checkout-mode 2>/dev/null)
+    if [ "$marker" = "isolated" ]; then
+        ok "the converted checkout carries multica.checkout-mode=isolated"
+    else
+        not_ok "converted checkout marker [$marker] (want isolated)"
+    fi
     head=$(git -C "$HOME/work/repo" rev-parse HEAD 2>/dev/null)
     if [ "$head" = "$tip" ]; then
         ok "HEAD is the cache's tip"
@@ -1756,8 +1769,34 @@ case_checkout_continuity() {
     else
         not_ok "the daemon's worktrees record changed"
     fi
+    marker=$(git -C "$HOME/work/repo" config --get multica.checkout-mode 2>/dev/null)
+    if [ "$marker" = "isolated" ]; then
+        ok "the marker survives the second launch"
+    else
+        not_ok "the marker after the second launch is [$marker] (want isolated)"
+    fi
     # The mount row is the one thing derived again from the checkout it left.
     assert_overlay_readonly "$CASE/cache.git"
+}
+
+# The launcher selects the checkout mode for every run and never inherits a
+# value from the parent: one row, and the value is `isolated` (spec 0003's fifth
+# amendment).
+case_checkout_mode_env() {
+    new_case checkout_mode_env
+    make_repo "$HOME/work/repo"
+    write_pin
+    write_layers
+    MULTICA_REPO_CHECKOUT_MODE=bogus MULTICA_TASK_ID=33334444 run_in "$HOME/work/repo"
+    assert_status 0
+    mode_rows=$(grep -c 'MULTICA_REPO_CHECKOUT_MODE:' "$CASE/overlay.yaml")
+    if [ "$mode_rows" = "1" ]; then
+        ok "the inherited checkout mode is replaced, not duplicated"
+    else
+        not_ok "checkout mode rows: $mode_rows (want 1)"
+    fi
+    assert_file_contains "$CASE/overlay.yaml" 'MULTICA_REPO_CHECKOUT_MODE: "isolated"'
+    assert_file_not_contains "$CASE/overlay.yaml" 'MULTICA_REPO_CHECKOUT_MODE: "bogus"'
 }
 
 # A checkout the launcher cannot make task-local fails the launch before the
@@ -2397,6 +2436,7 @@ case_credentials
 case_mounts
 case_task_local_checkout
 case_checkout_continuity
+case_checkout_mode_env
 case_checkout_refused
 case_checkout_no_cache
 case_checkout_probe
