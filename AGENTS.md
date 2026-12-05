@@ -48,3 +48,7 @@ sandbox from the pinned image are the delivery and release steps, not the check.
   never reaches the seats that have run longest.
 - Check extension code against the pinned package's own types, not a stub: a
   stub accepts a field or a hook the API never sends, and the defect passes CI.
+- Name every consumer of a value a change retires: survey the whole
+  repository, not only the files the change edits, and prove the removal on the
+  real check — a retired manifest key stayed required by the launcher's own
+  validation (MIR-410).
