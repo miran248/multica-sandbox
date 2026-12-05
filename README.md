@@ -137,9 +137,12 @@ launcher never does.
 
 One locally built image for every repository: Pi, the in-image `multica` CLI,
 git/gh, terraform, wrangler, hcloud, scw, kubectl, Docker CLI and Compose,
-`sudo`, jq, ripgrep and the language toolchains. `multica-pi-sbx image build`
-builds it, saves it, loads it with `sbx template load`, resolves the digest and
-records `pi --version`, `pi --list-models` and Pi's model catalog in
+`sudo`, jq, ripgrep and, beyond the base template's own tools, the toolchain
+manager `asdf` and `just`. It owns no toolchain version: Node, Go and Python
+arrive with the template, and a run installs the toolchain its repository
+declares through the manager. `multica-pi-sbx image build` builds it, saves it,
+loads it with `sbx template load`, resolves the digest and records `pi --version`,
+`pi --list-models` and Pi's model catalog in
 `$XDG_STATE_HOME/sbx/image.json`. Every run names the digest with
 `pullPolicy: never`; a moved tag is refused. A rebuild allocates a new tag and a
 new digest, so on a host whose pin already names a digest a rebuild needs

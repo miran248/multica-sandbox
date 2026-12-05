@@ -21,10 +21,13 @@ edit.
   retired](0003-docker-sandboxes-harness.md)
   ([MIR-332](https://multica.ai/miran248/issues/MIR-332)) — accepted; released
   to `main` as `95c9fc9` and amended by
-  [MIR-340](https://multica.ai/miran248/issues/MIR-340) and
-  [MIR-357](https://multica.ai/miran248/issues/MIR-357). Supersedes ADR 0001
+  [MIR-340](https://multica.ai/miran248/issues/MIR-340),
+  [MIR-357](https://multica.ai/miran248/issues/MIR-357) and
+  [MIR-409](https://multica.ai/miran248/issues/MIR-409). Supersedes ADR 0001
   and ADR 0002; the contract is
-  [spec 0003](../specs/0003-docker-sandboxes-harness.md).
+  [spec 0003](../specs/0003-docker-sandboxes-harness.md), and the third
+  amendment's contract is
+  [spec 0005](../specs/0005-declared-toolchains.md).
 - [0001 — One sandbox namespace per epic on Docker
   Compose](0001-per-epic-sandbox.md)
   ([MIR-178](https://multica.ai/miran248/issues/MIR-178)) — accepted; superseded

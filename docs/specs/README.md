@@ -3,6 +3,15 @@
 Approved specs only. One file per result, cited by the Multica issue that
 approved it at a commit.
 
+- [0005 — Sandboxes install the toolchains a repository declares, cached on the
+  host](0005-declared-toolchains.md)
+  ([MIR-409](https://multica.ai/miran248/issues/MIR-409)) — approved by the merge
+  of its pull request as `64d3a86` on `MIR-409`, and released to `main` by
+  [MIR-414](https://multica.ai/miran248/issues/MIR-414). Three delivery slices
+  followed the approval: [MIR-411](https://multica.ai/miran248/issues/MIR-411)
+  the image, [MIR-412](https://multica.ai/miran248/issues/MIR-412) the launcher,
+  [MIR-413](https://multica.ai/miran248/issues/MIR-413) the record. It amends
+  [ADR 0003](../adr/0003-docker-sandboxes-harness.md).
 - [0003 — Sandbox-native harness: Pi per run in Docker Sandboxes](0003-docker-sandboxes-harness.md)
   ([MIR-333](https://multica.ai/miran248/issues/MIR-333)) — approved on MIR-332,
   released to `main` as `95c9fc9`; amended by

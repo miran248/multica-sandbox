@@ -16,8 +16,11 @@ This file is the repository's memory of executable facts, traps and routes; agen
 The check is `shellcheck` over the file list in `.github/workflows/ci.yml` plus
 `tests/run.sh` and `tests/image.sh`. None of the three needs Docker, `sbx` or a
 sandbox, so a change is verifiable wherever it is written. A new shell file is
-unlinted until that list names it. `bin/multica-pi-sbx --probe` and a real
-sandbox from the pinned image are the delivery and release steps, not the check.
+unlinted until that list names it. `shellcheck` is this repository's own
+declaration: it is `.tool-versions`' `shellcheck 0.10.0`, and a run installs it
+before the agent starts, so there is no other install step.
+`bin/multica-pi-sbx --probe` and a real sandbox from the pinned image are the
+delivery and release steps, not the check.
 
 ## Traps
 

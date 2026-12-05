@@ -4,9 +4,10 @@ One image, built locally from this directory, loaded with
 `sbx template load`, and pinned by digest. It serves every repository and all
 five seats (`general`, `planner`, `implementer`, `reviewer`, `release`): Pi, the
 pinned Pi packages, the baseline agent dir and role overlays, the Linux Multica
-CLI, the infrastructure CLIs and the workspace's language toolchains. There is
-no registry, no per-repository image, no pull, and nothing is installed at run
-time.
+CLI, the infrastructure CLIs, the toolchain manager and `just`. It owns no
+toolchain version: a run installs the ones its repository declares. There is
+no registry, no per-repository image and no pull; everything the image installs
+happens at build time, and a toolchain is not the harness.
 
 ```
 image/
@@ -59,6 +60,12 @@ build instead of pinning a warning.
 
 ## What it carries
 
+Two kinds of thing, and the difference matters: what the build pins, and what
+the base template happens to carry. The build pins the rows it installs and
+asserts each version; a row from the template is the template's own, asserted
+and labelled as such, and asdf shadows it wherever a repository declares a
+version.
+
 | Path | Contents |
 | --- | --- |
 | `/opt/sbx/pi` | Pi standalone, read-only |
@@ -68,21 +75,38 @@ build instead of pinning a warning.
 | `/usr/local/bin/pi` | the entrypoint, which execs the pinned Pi |
 | `/usr/local/bin/multica` | the in-image Multica CLI at the workspace version |
 | `/usr/local/bin/{terraform,wrangler,hcloud,scw,kubectl}` | the infrastructure CLIs |
+| `/usr/local/bin/asdf` | the toolchain manager, pinned; a run installs through it |
+| `/usr/local/bin/just` | the task runner, pinned |
+| `/home/agent/.tool-versions` | the fallback: `nodejs`, `golang` and `python` as `system`, no version |
+| `/var/lib/sbx/asdf` | the cache's guest path and the `shims` dir that leads PATH |
+| `/usr/local/go`, `/usr/bin/node`, Python | the base template's own tools, shadowed by asdf where a repository declares a version |
 | `/usr/bin/dockerd`, `/usr/bin/containerd`, `/usr/bin/runc` | the in-sandbox Docker Engine from the template |
 | `/usr/bin/docker`, `/usr/libexec/docker/cli-plugins/docker-compose` | the template's Docker CLI and Compose |
-| `/usr/local/cargo` | Rust with rustfmt and clippy |
-| `/usr/local/go`, `/usr/bin/node` | the template's Go and Node, plus pnpm in the npm prefix |
+
+The base template's tools arrive with the template, not with the build: the
+image asserts and labels their versions as the template's, never as a toolchain
+it installed, and asdf shadows them wherever a repository declares a version.
+
+What a run installs: exactly the `tool version` pairs its workdir's
+`.tool-versions` names, into the host cache mounted read-write at
+`/var/lib/sbx/asdf`. `ASDF_DATA_DIR` is that path and PATH begins with its
+`shims` directory, so an installed tool wins over the base template's. The run
+adds each plugin from the asdf index and asserts each install before the agent
+starts; a declaration it cannot satisfy fails the run, naming the tool and the
+version. The manager itself is the only toolchain the build installs.
 
 The image extends the pinned `docker/sandbox-templates:shell-docker` template
 (the engine-enabled variant). It carries the non-root `agent` user with
 passwordless `sudo`, the in-sandbox Docker Engine, the Docker CLI and Compose,
 Node, Go, Python and the common tools. The sandbox runtime starts `dockerd` on
 the template's `/var/lib/docker` block volume, so the project's Compose
-services run inside. Rust comes from the pinned upstream image; the remaining
-CLIs are pinned release artifacts, each verified by checksum at build time.
+services run inside. The manager, `just` and the remaining CLIs are pinned
+release artifacts, each verified by checksum at build time.
 
-The build asserts every version. A missing or moved tool fails the build, so a
-missing runtime is an image change for every project, never a run-time install.
+The build asserts every version it pins. A missing or moved tool fails the
+build, so the manager and `just` cannot silently disappear. A toolchain version
+is not the image's to own: a moved pin is one repository's change and needs no
+image rebuild.
 
 ## Entrypoint and agent dir
 
@@ -111,8 +135,9 @@ rm -rf "$XDG_STATE_HOME/sbx/agents/<agent-name>"
 
 - No registry push or pull; it is built and loaded locally.
 - No per-repository image and no toolbox catalog.
-- No runtime install: every package and toolchain version is in the manifest,
-  and Pi's version check is off.
-- No host mount beyond the run's four task paths and the read-only credential
-  directories; there is no `$HOME`, `~/.ssh`, `~/.config` or host Docker socket
-  beyond them.
+- No Node, Rust or pnpm version it owns: the manager, `just` and the base
+  template's own tools are the only versions the build asserts, and Pi's
+  version check is off.
+- No host mount beyond the run's task paths, the read-only credential
+  directories and the toolchain cache; there is no `$HOME`, `~/.ssh`,
+  `~/.config` or host Docker socket beyond them.
