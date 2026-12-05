@@ -82,9 +82,10 @@ same repository starts without downloading anything.
 `linux-{amd64,arm64}` release artifact, its sha256 in the manifest and a build
 assertion on `asdf --version`. No plugin code is vendored: the launcher adds a
 plugin from the asdf plugin index on first use and the mounted cache keeps it.
-`rust_version` and `pnpm_version` leave the manifest, and `asdf_version` and
-`just_version` join it. `node_version` stays: Node is the base template's, the
-image installs none and asserts and labels the version it carries (D7).
+`rust_image`, `rust_version` and `pnpm_version` leave the manifest, and
+`asdf_version` and `just_version` join it. `node_version` stays: Node is the base
+template's, the image installs none and asserts and labels the version it carries
+(D7).
 
 **D2 — the cache is one host directory at a fixed guest path.** Host
 `${XDG_CACHE_HOME:-$HOME/.cache}/sbx/asdf`, created by the launcher, mounted
@@ -124,11 +125,24 @@ assertion. A failure removes the sandbox and exits naming the pair, so asdf's
 silent "declared but no plugin ⇒ exit 0" is unreachable. `--probe` and
 `--list-models` create no sandbox and take no part in it.
 
-**D7 — what leaves the image.** The Rust stage and its copies,
-`rustup component add`, pnpm in every form, the rust and pnpm version tracking in
-manifest, args, assertions and labels, the README rows, the contract spec's
-toolchain sentence and the ADR's contents list. The Node, Go and Python versions
-stay asserted and labelled as what the base template carries.
+**D7 — what leaves the image, and what leaves the launcher with it.** The Rust
+stage and its copies, `rustup component add`, pnpm in every form, the manifest's
+`rust_image`, `rust_version` and `pnpm_version`, the `RUST_IMAGE`, `RUST_VERSION`
+and `PNPM_VERSION` build arguments with their assertions and labels, the README
+rows, the contract spec's toolchain sentence and the ADR's contents list.
+
+The launcher moves with the manifest it validates: `validate_manifest` in
+`bin/multica-pi-sbx` names `rust_image`, `rust_version` and `pnpm_version` among
+the keys it requires, and holds `rust_image` to the same digest-pin check as
+`base`, so the image slice retires them from that required-key list and from the
+digest check. `image check` must accept the manifest the image ships: the freed
+manifest the validator still demands is refused (`pnpm_version is missing`, exit
+1), and `tests/image.sh`'s "image check accepts the manifest" fails with it.
+That is a validation list, not run-time behaviour: D6 owns the install, and the
+launcher slice implements it.
+
+The Node, Go and Python versions stay asserted and labelled as what the base
+template carries.
 
 **D8 — `just` ships in the image.** One pinned artifact with its sha256 and a
 build assertion. It is a tool, not a toolchain: no repository pins it, and a
@@ -151,9 +165,10 @@ declaration cannot be satisfied, and what the build refuses to ship.
 
 - **Build.** `asdf --version`, `just --version` and the three `system` entries are
   asserted at build time; the build fails if a removed argument survives.
-- **Image test** (`tests/image.sh`): the shims directory leads PATH, the fallback
-  file exists with no digit in it, the image carries no `cargo`/`rustc`/`pnpm`,
-  and the manifest has no `rust_version` or `pnpm_version` key.
+- **Image test** (`tests/image.sh`): `image check` accepts the shipped manifest,
+  the shims directory leads PATH, the fallback file exists with no digit in it,
+  the image carries no `cargo`/`rustc`/`pnpm`, and the manifest has no
+  `rust_image`, `rust_version` or `pnpm_version` key.
 - **Launcher suite** (`tests/run.sh`, against `fake-sbx`): the step is skipped
   when no `.tool-versions` exists; plugin-add, install and assert are called in
   that order per pair; a failing assert removes the sandbox and exits before the
