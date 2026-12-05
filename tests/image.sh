@@ -204,7 +204,7 @@ printf 'a session that must survive\n' > "$AGENT/sessions/one.jsonl"
 seed "$AGENT" sha256:current
 # Copying over a tree only adds, so a slice the image stops shipping would stay
 # in the dir and keep loading: `~/.pi` is this dir, and Pi reads
-# `agent/extensions/*`. The re-seed replaces the trees the image owns, and
+# `agent/extensions/*`. The re-seed replaces the two trees the image owns, and
 # nothing else in the dir is touched.
 check "an older digest loses a slice the image no longer ships" \
     test ! -e "$AGENT/agent/extensions/retired-fixture"
@@ -213,6 +213,21 @@ check "an older digest loses a tool the image no longer ships" \
 check "an older digest is seeded with the baseline it now carries" \
     test -f "$AGENT/agent/settings.json"
 check "an older digest keeps the dir's own state" \
+    grep -Fq 'a session that must survive' "$AGENT/sessions/one.jsonl"
+
+AGENT=$WORK/agents/grown
+mkdir -p "$AGENT/agent/extensions/grown-fixture" "$AGENT/sessions"
+printf 'sha256:older\n' > "$AGENT/.sbx-seed"
+printf 'an extension the dir grew itself\n' > "$AGENT/agent/extensions/grown-fixture/index.ts"
+printf 'a session that must survive\n' > "$AGENT/sessions/one.jsonl"
+seed "$AGENT" sha256:current
+# `agent/extensions` belongs to the image, so the replacement takes an
+# extension the dir grew itself with everything else in that tree. Only the
+# state outside the image's trees survives a digest change; the contract is
+# stated in the entrypoint's comment and `AGENTS.md`.
+check "an older digest loses an extension the dir grew itself" \
+    test ! -e "$AGENT/agent/extensions/grown-fixture"
+check "an older digest keeps the state outside the image's trees" \
     grep -Fq 'a session that must survive' "$AGENT/sessions/one.jsonl"
 
 AGENT=$WORK/agents/current

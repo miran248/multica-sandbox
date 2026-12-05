@@ -27,10 +27,12 @@ sandbox from the pinned image are the delivery and release steps, not the check.
   rather than a run. Change a version there, never in the Dockerfile.
 - The run overlay passes `SBX_AGENT_DIR`. `image/entrypoint.sh` seeds that
   directory from `/opt/sbx/agent/baseline` whenever the image digest changes,
-  clears the image's `agent/extensions` and `agent/bin` trees before copying
-  so a file the image drops does not linger, applies `roles/<role>/` over it,
-  and symlinks `~/.pi` at it. Pi's global directory is therefore
-  `$SBX_AGENT_DIR/agent`, so a global extension is
+  clears the image's `agent/extensions` and `agent/bin` trees before copying,
+  applies `roles/<role>/` over it, and symlinks `~/.pi` at it. Those two trees
+  are the image's, not the seat's: a digest change replaces them whole, so an
+  extension a seat adds there is gone at the next image change — keep durable
+  state (sessions, credentials, project state) outside them. Pi's global
+  directory is therefore `$SBX_AGENT_DIR/agent`, so a global extension is
   `$SBX_AGENT_DIR/agent/extensions/<name>/`.
 - Only `MULTICA_*` host variables reach the run overlay, plus `MULTICA_CLI_PATH`
   pointing at the in-image CLI. A host variable named anything else is absent

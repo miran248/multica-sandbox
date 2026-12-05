@@ -27,10 +27,11 @@ if [ -n "${SBX_AGENT_DIR:-}" ]; then
     # alone would pin every agent dir to the image that created it, so a fixed
     # extension or settings file would never reach the seats that have been
     # running longest. Re-seeding replaces the trees the image owns — it clears
-    # them before copying, so a file an earlier image seeded and this one no
-    # longer ships does not survive in the dir — and leaves everything else
-    # there alone: sessions, credentials, project state, and any extension the
-    # dir grew itself.
+    # `agent/extensions` and `agent/bin` before copying, so the baseline decides
+    # what they hold: a file an earlier image seeded and this one no longer
+    # ships does not survive, and neither does an extension the seat put there
+    # itself. Everything outside those two trees is left alone: sessions,
+    # credentials and project state.
     digest=${SBX_IMAGE_DIGEST:-unknown}
     seeded=
     if [ -f "$SBX_AGENT_DIR/.sbx-seed" ]; then
