@@ -597,7 +597,7 @@ case_ticket_sources() {
     assert_sbx_not_contains "env create"
 
     # A chat run resolves to a session key, not a ticket: the overlay exports
-    # no ticket, so nothing downstream can stamp a memory revision on a chat.
+    # no ticket at all.
     new_case ticket_chat
     make_repo "$HOME/work/repo"
     rm -f "$HOME/work/repo/.multica/daemon_task_context.json"
