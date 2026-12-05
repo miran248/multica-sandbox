@@ -29,8 +29,11 @@ decisions and contracts; `docs/adr/` carries decisions and the alternatives
 they rejected; `docs/specs/` carries contracts. Nothing is injected into a run's
 prompt from outside its repository.
 
-Every repository in this workspace therefore carries an `AGENTS.md`; the two
-that do not are given one as part of this epic.
+Every repository this epic may touch therefore carries an `AGENTS.md`, and both
+— `multica-sandbox` and `multica-workspace` — do. A repository outside those two
+is out of scope for this epic: its tree is not edited, and what the store held
+about it leaves with the store instead of moving into a file the epic will not
+open.
 
 The store and the machinery built around it are retired: the document pair, the
 extension and its injection, the writer, the kill switch, the revision stamp and
@@ -46,10 +49,12 @@ Measured on the slice that shipped, not on the plan:
   `run:` row each, and every run the old image still serves adds one. Nothing in
   the image reads a root document back: `inject.sh` reads the store pair only.
 - **The store is twelve entries, and one is about the store.** Two repositories
-  carry a pair: five facts and three lessons for this repository, two and two
-  for `miner`. Eleven of the twelve are facts and lessons about those
-  repositories. The twelfth — how a document write escapes a bracketed marker —
-  is about the machinery, and dies with it.
+  carry a pair: five facts and three lessons for this repository, four entries
+  for a second one. Eleven of the twelve are facts and lessons about those two
+  trees. The twelfth — how a document write escapes a bracketed marker — is
+  about the machinery, and dies with it. The second repository is out of this
+  epic's scope, so its four entries die with the store rather than moving into
+  its `AGENTS.md`; this repository's seven move into this one's.
 - **The machinery is not twelve entries.** The store's suite alone is 1,900
   lines. The document pair was folded three times
   ([MIR-400](https://multica.ai/miran248/issues/MIR-400),
