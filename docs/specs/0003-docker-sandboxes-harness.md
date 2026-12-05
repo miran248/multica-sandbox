@@ -170,17 +170,27 @@ The keys:
 - **Ticket** — the issue identifier from `.multica/daemon_task_context.json`
   (`issue_id` → `multica issue get` → identifier lowercased), else the worktree
   branch `agent/<role>/<ticket>[-<slug>]`, else `SBX_TICKET`. A chat run has no
-  ticket and uses `chat-` plus the first eight characters of its session id.
+  ticket and uses `chat-` plus the last eight characters of its session id.
   An invalid key is a loud error; there is no silent default.
-- **Run** — `MULTICA_TASK_ID` first eight characters, lowercased, else a random
-  eight-character lowercase suffix. The suffix distinguishes retries.
+- **Run** — the last eight alphanumerics of `MULTICA_TASK_ID`, lowercased;
+  `SBX_RUN` names a run started by hand, and must be eight alphanumerics too.
+  The tail, never the head: the id is a UUIDv7, whose first eight hex are the
+  millisecond it was minted, so a prefix would pair every task created in the
+  same 65.536 s window with one run key. An absent `MULTICA_TASK_ID` or one
+  that filters to fewer than eight characters is a loud error, not a random
+  suffix; it is refused before the pin is read and before `sbx` is asked
+  anything. The suffix distinguishes retries, and the full id is recorded in
+  the run record as `task_id`.
 - **Workdir** — the launcher's current directory, under `$HOME` and never under
   `~/projects`. A path outside `$HOME` or inside `~/projects` is refused before
   any sandbox is created.
 - **Name** — `sbx-<project>-<ticket>-<run8>`, lowercased, dots and hyphens
   allowed, 2–63 characters. A long name is shortened by truncating the project
-  and ticket components while keeping the run suffix. A name that already
-  belongs to a live run record is an error, never a reattachment.
+  and ticket components while keeping the run suffix. The run record and the
+  run overlay directory are keyed by the name, so two runs that share a suffix
+  cannot collide. A name that already belongs to a live run record of the same
+  name is an error, never a reattachment; a record that names another sandbox
+  never blocks one, even at the same path.
 
 The launcher is `bin/multica-pi-sbx`, POSIX `sh`, no build step. It is the
 profile's `command_name`; the daemon discovers its version with `--version`.
@@ -239,7 +249,7 @@ lists append. The launcher passes three files in this order:
 2. `~/.config/sbx/credentials/<owner>/<repo>.yaml` — the per-repository layer,
    keyed by the normalized `origin` (`github.com/miran248/multica-sandbox` →
    `<owner>/<repo>` lowercased, `.git` stripped, non-alphanumerics `-`).
-3. `$XDG_STATE_HOME/sbx/runs/<run8>/sbxenv.yaml` — the generated run overlay.
+3. `$XDG_STATE_HOME/sbx/runs/<name>/sbxenv.yaml` — the generated run overlay.
 
 The run overlay is written mode 0600 outside every checkout and removed with
 the run. It is the only layer the launcher generates. It carries:
@@ -463,14 +473,17 @@ a declared level instead of passing it to `pi --thinking <level>`.
    the agent dir. `MULTICA_PI_SBX_KEEP=1` keeps the sandbox and prints its name
    for debugging; that sandbox is then the orphan sweep's responsibility.
 
-The run record is `$XDG_STATE_HOME/sbx/runs/<run8>.json`: name, host PID, start
-time and overlay path, written before create and removed after `sbx rm`. A
-run record is stale when its PID is gone or it is older than 24 hours.
+The run record is `$XDG_STATE_HOME/sbx/runs/<name>.json`: name, full task id,
+host PID, start time and overlay path, written before create and removed after
+`sbx rm`. A run record is stale when its PID is gone, it is older than 24 hours,
+or it names another sandbox.
 
 `bin/multica-pi-sbx gc [--dry-run]` is the sweep. It lists `sbx ls --json`,
 selects names matching `sbx-<project>-<ticket>-<run8>`, and removes a sandbox
-when its run record is missing or stale, or when the sandbox is stopped. It
-never removes a sandbox with a live run record. It can also run
+when its own run record is missing or stale, or when the sandbox is stopped. It
+never removes a sandbox with a live run record of that name. It also sweeps a
+dead record whose sandbox is not in `sbx ls`, so a record from an earlier layout
+or a shortened name cannot orphan. It can also run
 `sbx prune --filter until=<24h>` for stopped sandboxes whose run record is
 gone. `--dry-run` prints what it would remove. The launch sweeps its own run's
 orphan before it creates, so a repeated run cannot accumulate sandboxes.
@@ -583,7 +596,8 @@ delivery ticket and the release, with the result recorded on the ticket.
 layer's wins; name derivation and truncation; ticket resolution from the
 marker, the branch and `SBX_TICKET`; the probe from a stub pin; workdir refusal;
 credential group resolution (proxy/dir/env); missing-file and missing-value
-errors; the failure-mode table; the orphan sweep's run record check. A fake `sbx`
+errors; the failure-mode table; the run key from a task id's tail and the run
+record keyed by name; the orphan sweep's run record check. A fake `sbx`
 and a fake `multica` are on `PATH`; fixtures are tiny repositories with a
 `.multica/preflight` and a manifest.
 
@@ -611,7 +625,8 @@ and a fake `multica` are on `PATH`; fixtures are tiny repositories with a
 - `--probe` and `--list-models` answer with no project and no sandbox, and exit
   0; a missing pin exits 1 with the build instruction.
 - `multica-pi-sbx gc --dry-run` finds a sandbox whose run record is stale and a
-  stopped sandbox, and never a sandbox with a live run record.
+  stopped sandbox, and never a sandbox with a live run record; it also sweeps a
+  dead record whose sandbox is gone from `sbx ls`.
 - A failed preflight exits non-zero before Pi starts and removes the sandbox; a
   missing `sbx` fails loudly with no fallback.
 
