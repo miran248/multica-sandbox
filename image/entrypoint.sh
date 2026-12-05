@@ -26,8 +26,12 @@ if [ -n "${SBX_AGENT_DIR:-}" ]; then
     # The seed gate is the image digest, not the marker's presence: a marker
     # alone would pin every agent dir to the image that created it, so a fixed
     # extension or settings file would never reach the seats that have been
-    # running longest. Re-seeding overwrites the baseline files and leaves
-    # everything else in the dir — sessions, credentials, project state — alone.
+    # running longest. Re-seeding replaces the trees the image owns — it clears
+    # `agent/extensions` and `agent/bin` before copying, so the baseline decides
+    # what they hold: a file an earlier image seeded and this one no longer
+    # ships does not survive, and neither does an extension the seat put there
+    # itself. Everything outside those two trees is left alone: sessions,
+    # credentials and project state.
     digest=${SBX_IMAGE_DIGEST:-unknown}
     seeded=
     if [ -f "$SBX_AGENT_DIR/.sbx-seed" ]; then
@@ -36,6 +40,13 @@ if [ -n "${SBX_AGENT_DIR:-}" ]; then
     if [ "$seeded" != "$digest" ]; then
         mkdir -p "$SBX_AGENT_DIR"
         if [ -d "$BASELINE" ]; then
+            # Copying over a tree only adds. A global extension is loaded by
+            # Pi from `agent/extensions/`, so one the image stops shipping
+            # would keep loading on every seat that has run longest — the same
+            # defect the digest gate exists to fix, one level up. These two
+            # trees are the image's: cleared and re-copied together, so the
+            # baseline decides what they hold.
+            rm -rf "$SBX_AGENT_DIR/agent/extensions" "$SBX_AGENT_DIR/agent/bin"
             cp -a "$BASELINE/." "$SBX_AGENT_DIR/"
         fi
         printf '%s\n' "$digest" > "$SBX_AGENT_DIR/.sbx-seed"
