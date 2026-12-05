@@ -18,10 +18,9 @@
 
 set -u
 
-# The split budget (spec 0004, D7). A document over its budget is clipped to it
-# with a line that says so; the check in `bin/memory` is what fails it.
-FACTS_BUDGET=2560
-LESSONS_BUDGET=1536
+# No byte cap (spec 0004, D7, amended by MIR-407): the section states each
+# document's size in bytes and carries it whole. A store that outgrows a full
+# read is a curation matter, observed through those sizes, not a clip here.
 
 CLI=${MULTICA_CLI_PATH:-multica}
 
@@ -192,33 +191,8 @@ bytes() {
     printf '%s' "$1" | LC_ALL=C wc -c | tr -cd '0-9'
 }
 
-# clip prints the leading whole lines of a text that fit in a byte budget.
-clip() {
-    printf '%s' "$1" | LC_ALL=C awk -v max="$2" '
-        {
-            n = length($0) + 1
-            if (used + n > max) exit
-            printf "%s\n", $0
-            used += n
-        }
-    '
-}
-
-# budgeted prints a document body capped at its budget, with one line naming the
-# overrun when the document is over it.
-budgeted() {
-    text=$1
-    budget=$2
-    size=$(bytes "$text")
-    if [ "$size" -le "$budget" ]; then
-        printf '%s' "$text"
-        return 0
-    fi
-    note="[over budget: $(bytes "$text") bytes; folded to $budget. Fold this document's entries before relying on the rest.]"
-    room=$((budget - $(bytes "$note") - 1))
-    [ "$room" -gt 0 ] || room=0
-    printf '%s\n%s' "$(clip "$text" "$room")" "$note"
-}
+# clip and budgeted are gone with the cap (spec 0004, D7, amended by MIR-407):
+# the section carries each document whole and states its size.
 
 # doc_id prints the id of the one document titled exactly $1.
 doc_id() {
@@ -312,12 +286,12 @@ lessons_revision=$doc_revision
 # the text the prompt carries: the harness trims the script's own trailing
 # newline, and the body below is what remains of it.
 section=$(
-    printf 'Curated project memory for %s — the facts and lessons earlier runs proved and cited. Facts: revision %s (%s of %s bytes). Lessons: revision %s (%s of %s bytes). Every entry names its source ticket and verification status; re-verify anything that is not marked verified by execution.\n\n' \
+    printf 'Curated project memory for %s — the facts and lessons earlier runs proved and cited. Facts: revision %s (%s bytes). Lessons: revision %s (%s bytes). Every entry names its source ticket and verification status; re-verify anything that is not marked verified by execution.\n\n' \
         "$slug" \
-        "$facts_revision" "$(bytes "$facts_content")" "$FACTS_BUDGET" \
-        "$lessons_revision" "$(bytes "$lessons_content")" "$LESSONS_BUDGET"
-    printf '## Facts — revision %s\n\n%s\n\n' "$facts_revision" "$(budgeted "$facts_content" "$FACTS_BUDGET")"
-    printf '## Lessons — revision %s\n\n%s\n' "$lessons_revision" "$(budgeted "$lessons_content" "$LESSONS_BUDGET")"
+        "$facts_revision" "$(bytes "$facts_content")" \
+        "$lessons_revision" "$(bytes "$lessons_content")"
+    printf '## Facts — revision %s\n\n%s\n\n' "$facts_revision" "$facts_content"
+    printf '## Lessons — revision %s\n\n%s\n' "$lessons_revision" "$lessons_content"
 )
 printf '%s\n' "$section"
 digest=$(printf '%s' "$section" | sha256sum 2>/dev/null | cut -c1-12)

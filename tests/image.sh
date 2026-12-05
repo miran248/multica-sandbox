@@ -443,10 +443,16 @@ check "the section carries the lessons document" \
     grep -Fq 'gate the seed on the digest' "$WORK/out"
 check "the section names the repository" \
     grep -Fq "$REPO_KEY" "$WORK/out"
-check "the facts fit the budget" \
-    test "$(bytes_between "$WORK/out" '## Facts' '## Lessons')" -le 2560
-check "the lessons fit the budget" \
-    test "$(bytes_between "$WORK/out" '## Lessons' 'zzz-no-end-marker')" -le 1536
+# The store has no byte cap (spec 0004, D7, amended by MIR-407): the section
+# carries each document whole, states its size, and clips nothing.
+check "the section carries the facts document whole" \
+    grep -Fq 'status: verified by execution' "$WORK/out"
+check "the section carries the lessons document whole" \
+    grep -Fq 'status: observed in review' "$WORK/out"
+check "the section states the size of each document" \
+    grep -Eq 'Facts: revision 4 \([0-9]+ bytes\)\. Lessons: revision 2 \([0-9]+ bytes\)' "$WORK/out"
+check "the section names no budget and no fold" \
+    test "$(printf '%s%s' "$OUT" "$ERR" | grep -ci 'budget\|folded')" -eq 0
 check "the section is a section, not a forced prompt" \
     grep -Fq 'sections[SECTION]' "$EXTENSION_DIR/index.ts"
 
@@ -513,22 +519,24 @@ inject "$CHECKS"
 silent_case "a malformed document injects nothing" 'unreadable or malformed'
 unset FAKE_DOC_GARBAGE
 
-# A store over its budget is clipped to the budget, with a line that says so:
-# the injection never carries more than the budgeted text.
+# A store far larger than the sizes the section used to be clipped to is
+# injected whole: no clip, no overrun note (spec 0004, D7, amended by MIR-407).
 FAT_STORE=$WORK/fat-store
 content "$FAT_STORE"
-awk 'BEGIN { for (i = 0; i < 400; i++) printf "fact %d: a line of the document that overruns the budget\n", i }' \
+awk 'BEGIN { for (i = 0; i < 400; i++) printf "fact %d: a line of the document that would once have been clipped\n", i }' \
     > "$FAT_STORE/content/facts.md"
 store "$FAT_STORE"
 FAKE_DOC_LIST=$FAT_STORE/list.json
 FAKE_DOC_DIR=$FAT_STORE/docs
 export FAKE_DOC_LIST FAKE_DOC_DIR
 inject "$CHECKS"
-check "an over-budget store still injects" test -n "$OUT"
-check "the overrun is named in the section" \
-    grep -Fq 'over budget' "$WORK/out"
-check "the facts are clipped to the budget" \
-    test "$(bytes_between "$WORK/out" '## Facts' '## Lessons')" -le 2560
+check "a store past the old cap still injects" test -n "$OUT"
+check "the section carries the document's last line" \
+    grep -Fq 'fact 399: a line of the document that would once have been clipped' "$WORK/out"
+check "the facts are carried past the old 2,560-byte cap" \
+    test "$(bytes_between "$WORK/out" '## Facts' '## Lessons')" -gt 2560
+check "nothing is clipped or noted as over budget" \
+    test "$(printf '%s' "$OUT" | grep -ci 'over budget\|folded')" -eq 0
 FAKE_DOC_LIST=$STORE/list.json
 FAKE_DOC_DIR=$STORE/docs
 export FAKE_DOC_LIST FAKE_DOC_DIR
@@ -582,7 +590,7 @@ check "a run with no checkout injects the memory its project names" \
 check "that section names the repository the project names" \
     grep -Fq "$REPO_KEY" "$WORK/out"
 check "that section names the revision it read" \
-    grep -Eq 'Facts: revision 4 \([0-9]+ of 2560 bytes\)' "$WORK/out"
+    grep -Eq 'Facts: revision 4 \([0-9]+ bytes\)' "$WORK/out"
 check "a run with no checkout stamps the ticket the marker names" \
     grep -Eq '^mir-396 memory-revision 4/2/[0-9a-f]{12}$' "$METADATA_LOG"
 check "the stamp of a run with no checkout hashes the text it injected" \

@@ -4,4 +4,4 @@ Project memory is written by `~/.pi/agent/bin/memory` and by nothing else. Appen
 
     ~/.pi/agent/bin/memory append-lesson --title "<one line naming the class>" --trigger "<what made it possible>" --rule "<what to do instead>" --predicted "<what goes wrong without the rule>" --observed "<what this review found, at the class>" --source <this ticket>
 
-The command refuses an append that names no source ticket, one that would take the document over the budget it is injected under — fold first — and one that re-adds a tombstoned entry. Do not append when the finding is not blocking, do not append a second lesson for a class already recorded, and never append the instance.
+The command refuses an append that names no source ticket and one that re-adds a tombstoned entry; it never refuses one for the document's size, which it reports rather than enforces. Do not append when the finding is not blocking, do not append a second lesson for a class already recorded, and never append the instance.

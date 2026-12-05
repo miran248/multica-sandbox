@@ -20,19 +20,19 @@
 #
 # The write is one anchored edit on the document's end marker, never a whole
 # document rewrite: each append replaces only the marker, so two concurrent
-# appends cannot lose each other (spec 0004, D7). An append that would take a
-# document over its budget is refused with the fold requirement named — nothing
-# is evicted silently — and a subject a tombstone names is refused too, so an
-# entry evicted twice cannot be re-derived.
+# appends cannot lose each other (spec 0004, D7). The store has no byte cap: an
+# append is never refused for size, and every readback prints the size so growth
+# is visible and curation is informed rather than forced. A subject a tombstone
+# names is refused, so an entry evicted twice cannot be re-derived.
 #
-# The entry shape, the budget and the tombstone are spec 0004's, not this
+# The entry shape, the reported size and the tombstone are spec 0004's, not this
 # command's invention; `memory --help` states them in full.
 
 set -u
 
-# The split budget (spec 0004, D7): the same numbers `inject.sh` injects under.
-FACTS_BUDGET=2560
-LESSONS_BUDGET=1536
+# No byte cap (spec 0004, D7, amended by MIR-407): nothing here refuses, fails
+# or clips for size. `inject.sh` carries each document whole under the same
+# rule, and both report the size so a curator sees growth before it costs.
 
 # An append anchors on this line. It must occur exactly once in a document and
 # must be the last thing in it; `check` enforces both. The marker is plain text
@@ -82,8 +82,14 @@ proved before one exists (spec 0004, D1).
 THE STORE
   Two Multica documents per repository, in a `memory` folder:
 
-    memory — <owner>/<repo> (facts)      up to 2560 bytes
-    memory — <owner>/<repo> (lessons)    up to 1536 bytes
+    memory — <owner>/<repo> (facts)
+    memory — <owner>/<repo> (lessons)
+
+  Neither document is capped: an append is never refused for size, `check`
+  never fails one for size, and injection carries each document whole. Every
+  readback prints how many bytes and entries a document holds, so size is a
+  number a curator reads rather than a gate a writer hits. The pair passing
+  ~8 kB is the pre-registered trigger for retrieval, measured and not enforced.
 
   Each ends with one `end of memory` line. An append replaces that line
   with the new entry followed by the line again, so nothing else in the document
@@ -126,8 +132,8 @@ TOMBSTONES
 WHAT CHECK FAILS
   An entry with no source ticket, an entry with no status (or a status outside
   the two), an entry with no date, an entry missing its kind's fields, a
-  malformed heading or field, a document with no end marker or more than one, a
-  document over its budget, and an entry whose title a tombstone names.
+  malformed heading or field, a document with no end marker or more than one,
+  and an entry whose title a tombstone names. Size is never a failure.
 
 THE AUDIT
   `memory audit <project>` is the readback that makes keep-or-drop a join
@@ -327,6 +333,10 @@ file_bytes() {
     LC_ALL=C wc -c < "$1" | tr -cd '0-9'
 }
 
+file_entries() {
+    LC_ALL=C grep -c '^## ' "$1" | tr -cd '0-9'
+}
+
 # title_for prints the store document's title for a repository and a kind.
 title_for() {
     printf 'memory — %s (%s)' "$1" "$2"
@@ -394,22 +404,14 @@ cmd_check() {
     for kind in facts lessons; do
         case $kind in
             facts)
-                budget=$FACTS_BUDGET
                 title=$facts_title
                 file=$TMP/facts.md
                 ;;
             *)
-                budget=$LESSONS_BUDGET
                 title=$lessons_title
                 file=$TMP/lessons.md
                 ;;
         esac
-        size=$(file_bytes "$file")
-        if [ "$size" -gt "$budget" ]; then
-            printf '%s: %s bytes, over its %s-byte budget; fold two entries into one that keeps both source tickets before evicting anything\n' \
-                "$title" "$size" "$budget" >&2
-            failed=1
-        fi
         report=$(validate "$kind" "$title" "$file") || {
             printf '%s\n' "$report" >&2
             failed=1
@@ -417,12 +419,12 @@ cmd_check() {
     done
     [ "$failed" -eq 0 ] || exit 1
 
-    printf 'ok: %s — revision %s, %s of %s bytes, %s entries\n' \
+    printf 'ok: %s — revision %s, %s bytes, %s entries\n' \
         "$facts_title" "$facts_revision" "$(file_bytes "$TMP/facts.md")" \
-        "$FACTS_BUDGET" "$(LC_ALL=C grep -c '^## ' "$TMP/facts.md" | tr -cd '0-9')"
-    printf 'ok: %s — revision %s, %s of %s bytes, %s entries\n' \
+        "$(file_entries "$TMP/facts.md")"
+    printf 'ok: %s — revision %s, %s bytes, %s entries\n' \
         "$lessons_title" "$lessons_revision" "$(file_bytes "$TMP/lessons.md")" \
-        "$LESSONS_BUDGET" "$(LC_ALL=C grep -c '^## ' "$TMP/lessons.md" | tr -cd '0-9')"
+        "$(file_entries "$TMP/lessons.md")"
 }
 
 cmd_read() {
@@ -432,11 +434,13 @@ cmd_read() {
     facts_revision=$revision
     read_doc "$lessons_id" "$TMP/lessons.md" || die "cannot read $lessons_title"
     lessons_revision=$revision
-    printf '%s — revision %s, %s of %s bytes\n\n' \
-        "$facts_title" "$facts_revision" "$(file_bytes "$TMP/facts.md")" "$FACTS_BUDGET"
+    printf '%s — revision %s, %s bytes, %s entries\n\n' \
+        "$facts_title" "$facts_revision" "$(file_bytes "$TMP/facts.md")" \
+        "$(file_entries "$TMP/facts.md")"
     cat "$TMP/facts.md"
-    printf '%s — revision %s, %s of %s bytes\n\n' \
-        "$lessons_title" "$lessons_revision" "$(file_bytes "$TMP/lessons.md")" "$LESSONS_BUDGET"
+    printf '%s — revision %s, %s bytes, %s entries\n\n' \
+        "$lessons_title" "$lessons_revision" "$(file_bytes "$TMP/lessons.md")" \
+        "$(file_entries "$TMP/lessons.md")"
     cat "$TMP/lessons.md"
 }
 
@@ -448,14 +452,12 @@ cmd_append() {
     kind=$1
     case $kind in
         facts)
-            budget=$FACTS_BUDGET
             status='verified by execution'
             one_line '--title' "$title_value"
             one_line '--claim' "$claim_value"
             one_line '--verified' "$verified_value"
             ;;
         *)
-            budget=$LESSONS_BUDGET
             status='observed in review'
             one_line '--title' "$title_value"
             one_line '--trigger' "$trigger_value"
@@ -509,9 +511,6 @@ cmd_append() {
     replace_marker "$entry" < "$current" > "$next"
 
     size=$(file_bytes "$next")
-    if [ "$size" -gt "$budget" ]; then
-        die "refusing to append: $doc_title would be $size bytes, over its $budget-byte budget. Fold two entries into one that keeps both source tickets — an eviction is recorded as a tombstone, never by silently dropping an entry — then append again"
-    fi
 
     # The anchor is the marker line and the newline before it, not the marker
     # alone: the store may or may not end the document with a newline, and a
@@ -529,8 +528,9 @@ cmd_append() {
         --output json >/dev/null 2>&1 \
         || die "the append to $doc_title failed; nothing was written. Run \`memory check\` and append again"
 
-    printf '%s: appended %s — %s (%s of %s bytes, %s bytes of room left)\n' \
-        "$doc_title" "$id" "$title_value" "$size" "$budget" "$((budget - size))"
+    printf '%s: appended %s — %s (%s bytes, %s entries now)\n' \
+        "$doc_title" "$id" "$title_value" "$size" \
+        "$(file_entries "$next")"
 }
 
 # one_line refuses a value that would break the field it belongs to.

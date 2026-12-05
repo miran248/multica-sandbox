@@ -7,7 +7,7 @@ Routing only — agent behavior comes from the workspace agent contract.
 - Contract: [spec 0003](docs/specs/0003-docker-sandboxes-harness.md); decision: [ADR 0003](docs/adr/0003-docker-sandboxes-harness.md)
 - Project memory: [spec 0004](docs/specs/0004-project-memory.md) — the two
   documents per repository, injected at run start, written only on proof and
-  revised under the budget the check enforces; decision:
+  read back with their own size — no byte cap; decision:
   [ADR 0004](docs/adr/0004-project-memory.md)
 - Verification: `shellcheck bin/multica-pi-sbx`, `tests/run.sh`,
   `bin/multica-pi-sbx --probe`, and a real sandbox from the pinned image on

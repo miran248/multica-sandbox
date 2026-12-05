@@ -31,7 +31,7 @@ Both slices of [spec 0004](docs/specs/0004-project-memory.md) are released to
 `main`. Slice A, [MIR-368](https://multica.ai/miran248/issues/MIR-368), is the
 store: an extension in the image injects the repository's curated facts and
 lessons into every seat's prompt at run start, and the write discipline, the
-budget check, the revision stamp and its audit keep it honest; it went out with
+size readback, the revision stamp and its audit keep it honest; it went out with
 [MIR-376](https://multica.ai/miran248/issues/MIR-376). Slice B,
 [MIR-383](https://multica.ai/miran248/issues/MIR-383), is the root graph: a run
 records its evidence under its root — a chat session, a ticket or an epic —
@@ -61,9 +61,10 @@ log, never a failed run.
 - **Write discipline** — an implementer appends a fact only after a command
   proved it; a reviewer appends a lesson only when it writes a blocking
   finding; the other seats append nothing. `bin/memory` is the only writer and
-  `bin/memory check` enforces the shape and the budget.
-- **Budget** — about 2.5 kB of facts and 1.5 kB of lessons, read whole rather
-  than retrieved. An append that would breach one refuses and names the fold;
+  `bin/memory check` enforces the shape.
+- **No byte cap** — facts and lessons are read whole rather than retrieved, and
+  every readback prints how many bytes and entries each holds, so growth is
+  visible. An append is never refused for size and injection never clips one;
   two entries fold into one before anything is evicted, and an entry evicted
   twice is tombstoned and never re-added.
 - **Revision** — the pair of document revisions and a short hash of the

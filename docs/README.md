@@ -39,8 +39,9 @@
   transcript pair; no Docker, no microVM and no network.
 - Memory: [spec 0004](specs/0004-project-memory.md) — the two documents per
   repository, injected at run start by an extension in the image, written only
-  where a run proved something, revised under a budget the check enforces;
-  released to `main` by [MIR-376](https://multica.ai/miran248/issues/MIR-376).
+  where a run proved something, and read back with their own size — no byte
+  cap, no clip; released to `main` by
+  [MIR-376](https://multica.ai/miran248/issues/MIR-376).
   `MULTICA_MEMORY_DISABLE=1` turns injection off.
 - Memory writer: `image/agent/baseline/agent/bin/memory` — the only supported
   writer, seeded into every seat's agent dir as `~/.pi/agent/bin/memory` and
@@ -54,18 +55,18 @@
   `source`, `status`, `date`. `status` is `verified by execution` or `observed
   in review`, and every entry names at least one ticket, because an entry
   without a source or a status is not an entry. `check` fails on either, on a
-  document over its budget (2560 bytes of facts, 1536 of lessons), on a
   heading, field or date the shape has no room for, and on an entry whose
-  title a tombstone names. An append replaces the document's `end of memory`
-  line and nothing else, so two runs appending at the same moment keep
-  both entries; an append that would cross the budget refuses, names the fold
-  requirement and writes nothing, so nothing is evicted silently. Folding two
+  title a tombstone names; never on a document's size. An append replaces the
+  document's `end of memory` line and nothing else, so two runs appending at
+  the same moment keep both entries; an append is never refused for size and
+  reports the document's new size instead. Folding two
   entries into one that keeps both source tickets is the curator's act, and an
   entry evicted twice stays as a tombstone — the title, not the number, is the
   entry's identity. The command never creates the document pair: a repository's
   curator does, and `check` and the appends name the document that is missing.
-  The budgets are the same numbers `inject.sh` injects under, and
-  `tests/memory.sh` asserts that. The end marker is a plain line on purpose:
+  There is no byte cap: `inject.sh` carries each document whole and states the
+  same sizes `bin/memory` prints, and `tests/memory.sh` and `tests/image.sh`
+  assert both. The end marker is a plain line on purpose:
   the document store escapes markdown's bracket characters and drops HTML
   comments, so `[memory:end]` and `<!-- memory:end -->` do not survive a write
   and cannot anchor an edit.
@@ -109,9 +110,10 @@
   run starts in an empty directory and makes its checkout afterwards — resolves
   the repository the project its ticket is filed against names, when that
   project names exactly one; that is the only resolution `bin/memory` does not
-  share, because a fact is proved in a checkout. Facts are capped at 2560 bytes
-  and lessons at 1536; a document over its budget is clipped to it with a line
-  that says so. No repository, no pair, a missing CLI or `jq`, a refused
+  share, because a fact is proved in a checkout. There is no byte cap: the
+  section carries each document whole and states its size in bytes, and a store
+  that outgrows a full read is a curation matter rather than a clip. No
+  repository, no pair, a missing CLI or `jq`, a refused
   connection or a malformed document means no section and exactly one line in
   the run log, and the run completes. On a successful read `inject.sh` stamps `memory-revision` on the
   ticket the launcher resolved, as `<facts-rev>/<lessons-rev>/<hash>` — the

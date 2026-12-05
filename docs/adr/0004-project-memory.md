@@ -32,7 +32,7 @@ was a class.
 ## Decision
 
 **A curated memory store per repository, injected into every run, written only
-where a run proved something, and revised under a budget a check enforces.**
+where a run proved something, and read back with its own size.**
 
 1. **The store is content in Multica documents**, two per repository — facts and
    lessons — keyed by the repository's normalized `origin` slug. Documents, not
@@ -45,9 +45,13 @@ where a run proved something, and revised under a budget a check enforces.**
 3. **Writes are gated on proof.** A fact is appended by the run that verified it
    by execution; a lesson is appended by the reviewer that wrote a blocking
    finding. Every entry names a source ticket and a verification status.
-4. **The budget is split, full-read and enforced.** About 2.5 kB of facts and
-   1.5 kB of lessons, injected whole; fold before evicting; a twice-evicted
-   entry is tombstoned and never re-added.
+4. **The store is full-read with no byte cap.** Facts and lessons are injected
+   whole and every readback reports how many bytes each carries; fold before
+   evicting; a twice-evicted entry is tombstoned and never re-added. The split
+   2,560 / 1,536-byte cap this clause carried was removed by
+   [MIR-407](https://multica.ai/miran248/issues/MIR-407) after its refusals
+   pushed runs into curation they were not allowed to perform; size is a
+   readback, and the ~8 kB pair remains the retrieval trigger.
 5. **Every run stamps the revision it read** as issue metadata, and one readback
    joins it to the review outcome the platform already records.
 6. **A run's artifacts live under a root** — a chat session, a ticket or an
@@ -78,10 +82,10 @@ where a run proved something, and revised under a budget a check enforces.**
 - **A new shared mount for the store.** ADR 0003's mount set is closed for a
   reason; the store is reachable through the CLI the run already has, and the
   read is a few kilobytes.
-- **Retrieval in front of the store.** At a 4 kB budget a full read is cheaper
-  than an index and has no failure mode. Retrieval is pre-registered behind a
-  trigger — the pair outgrowing the injection budget, or full-read eviction
-  dropping entries that later matter — not built now.
+- **Retrieval in front of the store.** A full read is cheaper than an index at
+  this size and has no failure mode. Retrieval is pre-registered behind a
+  trigger — the pair passing ~8 kB, or full-read eviction dropping entries that
+  later matter — not built now.
 - **Passive capture.** An append-anything store fills with unattributed
   entries; volume is not knowledge, and a store nobody can audit is a store
   nobody will correct.

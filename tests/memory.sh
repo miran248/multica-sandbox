@@ -328,21 +328,22 @@ variant() {
 }
 
 # padded <file> <target bytes> <facts|lessons> — a single-entry document padded
-# to a target size, so an append can be proven to cross the budget.
+# to a target size, so an append can be proven to cross the sizes this store
+# used to cap at.
 padded() {
     out=$1
     target=$2
     kind=$3
     if [ "$kind" = facts ]; then
         heading='# Facts — miran248/multica-sandbox'
-        entry='## F1 — A padded fact that fills the budget'
+        entry='## F1 — A padded fact document'
         lead='claim: '
-        rest='verified by: nothing; the padding exists only to fill the budget\nsource: MIR-372\nstatus: verified by execution\ndate: 2026-12-02'
+        rest='verified by: nothing; the padding exists only to make the document large\nsource: MIR-372\nstatus: verified by execution\ndate: 2026-12-02'
     else
         heading='# Lessons — miran248/multica-sandbox'
-        entry='## L1 — A padded lesson that fills the budget'
+        entry='## L1 — A padded lesson document'
         lead='rule: '
-        rest='trigger: nothing; the padding exists only to fill the budget\npredicted: the budget is not exercised\nobserved: the budget is exercised\nsource: MIR-372\nstatus: observed in review\ndate: 2026-12-02'
+        rest='trigger: nothing; the padding exists only to make the document large\npredicted: the size is not exercised\nobserved: the size is exercised\nsource: MIR-372\nstatus: observed in review\ndate: 2026-12-02'
     fi
     printf '%s\n\n%s\n\n' "$heading" "$entry" > "$out"
     base=$(file_bytes "$out")
@@ -440,10 +441,11 @@ broken() {
 check "the command is executable" test -x "$MEMORY"
 check "the command is a shell script" grep -Fq '#!/bin/sh' "$MEMORY"
 
-# The budgets are injection's too, but that is a comparison of what the two do,
-# not of the numbers they carry: a section over either budget fails
-# tests/image.sh's byte check, and a document over either is refused below with
-# the budget it broke named.
+# The store has no byte cap (spec 0004, D7, amended by MIR-407). The cases
+# below assert the end state that removal names: a document larger than the
+# sizes the store used to enforce passes check, an append that crosses them
+# lands, and no readback names a budget. tests/image.sh asserts the same for
+# injection, which carries each document whole.
 
 # ---------------------------------------------------------------------------
 # check: a well-formed store passes, and every broken one names its entry.
@@ -660,18 +662,23 @@ date: 2026-12-02
 end of memory
 EOF
 
-# Budget: a document over its cap fails and names the fold.
+# No cap: a document larger than the 2,560 / 1,536 bytes the store used to be
+# capped at passes check, and the readback prints the size it holds rather than
+# a budget it sits under.
 FAT_FACTS=$WORK/fat-facts
 mkdir -p "$FAT_FACTS/content"
 padded "$FAT_FACTS/content/facts.md" 2700 facts
 cp "$GOOD/content/lessons.md" "$FAT_FACTS/content/lessons.md"
 publish "$FAT_FACTS"
 use_store "$FAT_FACTS"
-check "the fat facts fixture is over the budget" test "$(file_bytes "$FAT_FACTS/content/facts.md")" -gt 2560
+check "the fat facts fixture is past the old 2,560-byte cap" \
+    test "$(file_bytes "$FAT_FACTS/content/facts.md")" -gt 2560
 memory check
-fails "check fails an over-budget facts document" '2560-byte budget'
-check "the over-budget message names the fold" \
-    grep -Fq 'fold two entries into one' "$WORK/err"
+check "check accepts a facts document past the old cap" test "$STATUS" -eq 0
+check "the readback states the facts size" \
+    grep -Eq '\(facts\) — revision 1, [0-9]+ bytes, [0-9]+ entries' "$WORK/out"
+check "the readback names no budget" \
+    test "$(printf '%s%s' "$OUT" "$ERR" | grep -ci 'budget')" -eq 0
 
 FAT_LESSONS=$WORK/fat-lessons
 mkdir -p "$FAT_LESSONS/content"
@@ -679,12 +686,15 @@ cp "$GOOD/content/facts.md" "$FAT_LESSONS/content/facts.md"
 padded "$FAT_LESSONS/content/lessons.md" 1700 lessons
 publish "$FAT_LESSONS"
 use_store "$FAT_LESSONS"
-check "the fat lessons fixture is over the budget" test "$(file_bytes "$FAT_LESSONS/content/lessons.md")" -gt 1536
+check "the fat lessons fixture is past the old 1,536-byte cap" \
+    test "$(file_bytes "$FAT_LESSONS/content/lessons.md")" -gt 1536
 memory check
-fails "check fails an over-budget lessons document" '1536-byte budget'
+check "check accepts a lessons document past the old cap" test "$STATUS" -eq 0
+check "the readback states the lessons size" \
+    grep -Eq '\(lessons\) — revision 1, [0-9]+ bytes, [0-9]+ entries' "$WORK/out"
 
 # A tombstone on its own, and a folded entry that keeps both source tickets, are
-# both well-formed: folding is how a document gets smaller under the budget.
+# both well-formed: folding is a curator's act on content, not a size rule.
 FOLDED=$WORK/folded
 mkdir -p "$FOLDED/content"
 cat > "$FOLDED/content/facts.md" <<'EOF'
@@ -829,9 +839,9 @@ check "the marker is still the last line there" \
 memory check
 check "the no-newline store passes check after an append" test "$STATUS" -eq 0
 
-# An append that would cross the budget refuses, names the fold and writes
-# nothing.
-BUDGET=$WORK/budget
+# An append that crosses the sizes the store used to cap at lands, writes the
+# entry and reports the document's new size (spec 0004, D7, amended by MIR-407).
+BUDGET=$WORK/past-old-facts-cap
 mkdir -p "$BUDGET/content"
 padded "$BUDGET/content/facts.md" 2400 facts
 cp "$GOOD/content/lessons.md" "$BUDGET/content/lessons.md"
@@ -839,19 +849,22 @@ publish "$BUDGET"
 use_store "$BUDGET"
 before=$(revision_of "$BUDGET" facts)
 memory append-fact \
-    --title 'A fact that does not fit' \
-    --claim 'The document is nearly full and this entry would take it over the budget it is injected under.' \
-    --verified 'tests/memory.sh: an append that would cross the budget' \
-    --source MIR-373
-fails "an append over the budget refuses" 'refusing to append'
-check "the refusal names the fold requirement" grep -Fq 'Fold two entries into one' "$WORK/err"
-check "the refusal names the budget" grep -Fq '2560-byte budget' "$WORK/err"
-check "a refused append writes nothing" test "$(revision_of "$BUDGET" facts)" -eq "$before"
-check "a refused append leaves no entry" \
-    test "$(LC_ALL=C grep -c '^## F' "$BUDGET/content/facts.md")" -eq 1
+    --title 'A fact that no longer has to fit' \
+    --claim 'The document is past the size the store used to cap at, and the append lands anyway.' \
+    --verified 'tests/memory.sh: an append past the old 2,560-byte cap' \
+    --source MIR-407
+check "an append past the old 2,560-byte cap lands" test "$STATUS" -eq 0
+check "the entry is in the document" \
+    test "$(content_of "$BUDGET" facts | grep -c '^## F2 — A fact that no longer has to fit')" -eq 1
+check "the document is past the old cap" \
+    test "$(content_of "$BUDGET" facts | LC_ALL=C wc -c | tr -cd '0-9')" -gt 2560
+check "the append bumped the revision" \
+    test "$(revision_of "$BUDGET" facts)" -gt "$before"
+check "the readback states the size the append produced" \
+    grep -Eq '\(facts\): appended F2 — .* \([0-9]+ bytes, 2 entries now\)' "$WORK/out"
 
-# The lessons document has its own, smaller budget, and the same refusal.
-BUDGET_LESSONS=$WORK/budget-lessons
+# The lessons document was capped smaller and behaves the same way.
+BUDGET_LESSONS=$WORK/past-old-lessons-cap
 mkdir -p "$BUDGET_LESSONS/content"
 cp "$GOOD/content/facts.md" "$BUDGET_LESSONS/content/facts.md"
 padded "$BUDGET_LESSONS/content/lessons.md" 1400 lessons
@@ -859,16 +872,19 @@ publish "$BUDGET_LESSONS"
 use_store "$BUDGET_LESSONS"
 before=$(revision_of "$BUDGET_LESSONS" lessons)
 memory append-lesson \
-    --title 'A lesson that does not fit' \
-    --trigger 'a lessons document already near its budget' \
-    --rule 'fold two lessons into one before appending a third' \
-    --predicted 'the document is injected clipped and the last lesson is not read' \
-    --observed 'the append was refused and nothing was written' \
-    --source MIR-373
-fails "a lesson append over the budget refuses" 'refusing to append'
-check "the lesson refusal names the 1536-byte budget" grep -Fq '1536-byte budget' "$WORK/err"
-check "a refused lesson append writes nothing" \
-    test "$(revision_of "$BUDGET_LESSONS" lessons)" -eq "$before"
+    --title 'A lesson that no longer has to fit' \
+    --trigger 'a lessons document already past the size the store used to cap at' \
+    --rule 'append it and read the size, rather than fold to make room' \
+    --predicted 'a finding that does not fit is never recorded' \
+    --observed 'the append landed and the readback named the new size' \
+    --source MIR-407
+check "a lesson append past the old 1,536-byte cap lands" test "$STATUS" -eq 0
+check "the lesson is in the document" \
+    test "$(content_of "$BUDGET_LESSONS" lessons | grep -c '^## L2 — A lesson that no longer has to fit')" -eq 1
+check "the lessons document is past the old cap" \
+    test "$(content_of "$BUDGET_LESSONS" lessons | LC_ALL=C wc -c | tr -cd '0-9')" -gt 1536
+check "the lesson append bumped the revision" \
+    test "$(revision_of "$BUDGET_LESSONS" lessons)" -gt "$before"
 
 # A tombstoned subject cannot be re-introduced by an append.
 use_store "$TOMBSTONE"
@@ -1002,6 +1018,12 @@ memory read
 check "read exits 0" test "$STATUS" -eq 0
 check "read names both documents and their revisions" \
     grep -Fq 'memory — miran248/multica-sandbox (facts) — revision 1' "$WORK/out"
+check "read states how many bytes and entries the facts document holds" \
+    grep -Eq '\(facts\) — revision 1, [0-9]+ bytes, 2 entries' "$WORK/out"
+check "read states how many bytes and entries the lessons document holds" \
+    grep -Eq '\(lessons\) — revision 1, [0-9]+ bytes, 1 entries' "$WORK/out"
+check "read names no budget" \
+    test "$(printf '%s%s' "$OUT" "$ERR" | grep -ci 'budget')" -eq 0
 check "read carries the facts text" \
     grep -Fq 'The checks are shellcheck over every shell file' "$WORK/out"
 check "read carries the lessons text" \
