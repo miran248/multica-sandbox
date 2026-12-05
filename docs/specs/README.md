@@ -3,6 +3,14 @@
 Approved specs only. One file per result, cited by the Multica issue that
 approved it at a commit.
 
+- [0006 — The repository records the operator state `main`
+  owes](0006-operator-state.md)
+  ([MIR-461](https://multica.ai/miran248/issues/MIR-461)) — approved by the merge
+  of its pull request as `ae1b031` on `MIR-459`, and released to `main` by
+  [MIR-465](https://multica.ai/miran248/issues/MIR-465). The `Operator state`
+  section of [AGENTS.md](../AGENTS.md) records the expected state, the step, the
+  read and the last snapshot; nothing verifies it. Decision:
+  [ADR 0006](../adr/0006-the-operator-state-record-lives-in-the-repository.md).
 - [0005 — Sandboxes install the toolchains a repository declares, cached on the
   host](0005-declared-toolchains.md)
   ([MIR-409](https://multica.ai/miran248/issues/MIR-409)) — approved by the merge
