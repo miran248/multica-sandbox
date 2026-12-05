@@ -203,12 +203,13 @@ check "the baseline settings tune deepseek-v4-pro compaction" contains 'deepseek
 check "the baseline settings keep 100k of recent context" contains '"keepRecentTokens": 100000' "$REPO/image/agent/baseline/agent/settings.json"
 
 # The subagent menu is what the image can run, not what the model remembers
-# from elsewhere (MIR-454). The six external-CLI adapters are disabled because
-# the pinned base image installs none of their commands; the four native types
-# a seat fans out to are advertised, so the parent prompt carries their names
-# instead of a type it guessed. The settings are read without layout: a name
-# and its value sit in one string, so a renamed entry, a flipped value or a
-# revert fails here rather than in a run that cannot start a child.
+# from elsewhere (MIR-454, MIR-456). The six external-CLI adapters are disabled
+# because the pinned base image installs none of their commands; all seven
+# enabled native types are advertised, so the catalog equals the menu and the
+# parent prompt carries their names instead of a type it guessed. The settings
+# are read without layout: a name and its value sit in one string, so a renamed
+# entry, a flipped value or a revert fails here rather than in a run that cannot
+# start a child.
 SETTINGS=$REPO/image/agent/baseline/agent/settings.json
 FLAT=$WORK/settings.json
 # The file carries no significant spaces, and one name per entry, so removing
@@ -223,15 +224,14 @@ for adapter in claude-code claude-code-writer codex-exec codex-exec-writer \
     check "the baseline hides the $adapter external-CLI adapter" \
         contains "\"$adapter\":{\"disabled\":true" "$FLAT"
 done
-for native in reviewer scout delegate worker; do
+# Each enabled native is asserted by name and by value, so no native stays
+# unadvertised and none of them is both advertised and disabled.
+for native in reviewer scout delegate worker researcher evidence-auditor \
+    oracle; do
     check "the baseline advertises $native to the parent prompt" \
         contains "\"$native\":{\"advertise\":true" "$FLAT"
-done
-for native in evidence-auditor oracle researcher; do
     check "the baseline leaves $native enabled" \
         lacks "\"$native\":{\"disabled\":true" "$FLAT"
-    check "the baseline leaves $native unadvertised" \
-        lacks "\"$native\":{\"advertise\":true" "$FLAT"
 done
 # The adapters are hidden one by one: disabling every builtin would hide the
 # natives the catalog advertises along with them.
