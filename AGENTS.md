@@ -42,6 +42,103 @@ or the Dockerfile. Decision:
   build-verified here — they are an option, not a promise. Removing them is its
   own decision and ticket.
 
+## Operator state
+
+`main`'s GitHub state, and this repository's place in its Factory project, are
+operator state: a person applies them, the lane is `host: human`, and no run
+writes them. The expectation is the workspace apply guide's, not this file's —
+every row below cites the guide section that states it, and a change to the
+expectation is an edit there, never here. The guide is
+[`miran248/multica-workspace`](https://github.com/miran248/multica-workspace):
+`docs/apply.md` (*Repository prerequisites*, *Requiring an up-to-date head on
+`main`*, *The operator read and its record*) and `docs/factory.md` (*Release
+order*, *Edge cases*, *Live acceptance*, *Promotion and the exit rule*).
+
+### The expected state
+
+The four rows this repository records, against the expected value and the guide
+section that fixes it:
+
+| Fact | Expected here | The guide's section |
+| --- | --- | --- |
+| **Allow auto-merge** | off | *Repository prerequisites*; *Edge cases* — "Auto-merge stays off" |
+| **Automatically delete head branches** | on | *Repository prerequisites*; *Edge cases* — "Branch cleanup" |
+| **Require branches to be up to date** on `main` | on, inside a carrier that also requires `launcher` | *Repository prerequisites*; *Requiring an up-to-date head on `main`*; *Release order*; *Live acceptance* — "no serialization" |
+| this repository bound to its Factory project | a `github_repo` resource whose URL is this repository | *Promotion and the exit rule* — a ticket's `Repo:` resolves against the project's resource repository; *Live acceptance* — a project with a repository resource |
+
+The guide's other prerequisite is the integration branch, and it is
+**unprotected**, which is not a gap: that branch deploys nothing, it is the base
+of the spec approval and every delivery pull request, and the Planner deletes it
+on acceptance (*Repository prerequisites*).
+
+### The step a person performs
+
+On `main` alone, with the operator's own credentials:
+
+- **Carrier** — a branch protection rule on `main`, or a branch ruleset
+targeting `main` with its enforcement active. Either satisfies the requirement;
+use the one the repository already carries rather than converting it.
+- **Required check** — `launcher`, the single job of this repository's workflow
+`ci` (`.github/workflows/ci.yml`) and the check run GitHub reports for a pull
+request into `main`. Requiring the workflow's *name*, `ci`, matches no check run
+and leaves every pull request into `main` waiting for a status that never
+arrives.
+- **Switch** — *Require branches to be up to date before merging*, on:
+`required_status_checks.strict` on a protection rule,
+`strict_required_status_checks_policy` on a ruleset. A carrier that requires the
+check without it leaves a behind branch mergeable, and *Release order* loses its
+carrier for "behind".
+- **Scope and lane** — `main` alone, as above; lane `host: human`.
+
+The step is account-level, so no run writes a repository or organization setting
+and no ticket's acceptance is the write.
+
+### The route that answers it again
+
+Four reads answer the four rows. All four are reads and work with a read-scoped
+token; none of them becomes a check or a script.
+
+| Row | Read |
+| --- | --- |
+| auto-merge, head-branch deletion | `GET /repos/miran248/multica-sandbox` → `allow_auto_merge`, `delete_branch_on_merge` |
+| up-to-date requirement on `main` | `GET /repos/miran248/multica-sandbox/branches/main/protection` → `required_status_checks.strict` and `.contexts`; `GET /repos/miran248/multica-sandbox/rules/branches/main` → `strict_required_status_checks_policy` and the required checks |
+| the project binding | `multica project resource list 5ac35b9d-4489-4ef9-8304-394e735244d0` → the `github_repo` resource whose URL is this repository |
+
+Read both carriers together. A ruleset-governed branch answers `404 Branch not
+protected` on the protection endpoint while the requirement is fully in force, so
+**a protection 404 alone is not absence**, and the record says which carrier
+answered. Read the required contexts as well as the switch: the context must be
+the check run GitHub reports, and a context no check run reports is a finding —
+not a silently blocked `main`.
+
+### The last read
+
+One dated snapshot, replaced in place by the next read — the ticket that took a
+read records the same read, and `git log -p AGENTS.md` is the history the
+replacement keeps. This file holds one read, not a register. `Applied by` names
+who set the carrier and the read that confirmed it, and is `—` while the
+requirement is absent.
+
+| Read at (UTC) | Repository | Allow auto-merge | Delete head branches | Up-to-date on `main` | Applied by | Project binding | Read by |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `2026-12-05T20:23:16Z` | `miran248/multica-sandbox` | off | on | absent — protection `404 Branch not protected`, `rules/branches/main` `[]`, `rulesets` `[]` | — | present — `91e0e1f6-ae63-49b8-be57-0f93e45bfa07`, labelled `multica-sandbox` | `MIR-464`'s Implementer run |
+
+The up-to-date requirement is absent on the read above, so it is an **operator
+delta**: the setting is named, both endpoints were read, the lane is
+`host: human`, and it is reported with the read. It is never a park, never a hold
+on a green merge, and never a write a run attempts.
+
+### What this repository never does about it
+
+- **No settings check in `ci`** — a workflow reading repository or organization
+settings needs an administrative credential, and the guide verifies nothing.
+- **No read at sync or launch time** — nothing in `bin/`, `tests/` or `image/`
+reads a repository setting, and the check stays offline.
+- **No simulated branch protection in a test or a test double** — it would assert
+a fiction rather than the setting.
+- **No launcher subcommand that answers the question** — not a `state` verb, not
+a probe variant.
+
 ## Traps
 
 - Every version, image and checksum the build uses lives in
