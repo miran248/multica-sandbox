@@ -509,7 +509,10 @@ resolve_ticket() {
         return 0
     fi
     if [ -n "$SESSION_ARG" ]; then
-        sid=$(tail8 "$(basename "$SESSION_ARG")")
+        # Pi names a session file <id>.jsonl: the id is the stem, and the
+        # extension is not part of the key (MIR-435).
+        sid=$(basename "$SESSION_ARG")
+        sid=$(tail8 "${sid%.*}")
         printf 'chat-%s' "$sid"
         return 0
     fi
@@ -918,9 +921,11 @@ cmd_run() {
     TASK_ID=${MULTICA_TASK_ID:-}
     if [ -z "$TASK_ID" ]; then
         if [ -n "${SBX_RUN:-}" ]; then
-            run8=$(tail8 "$SBX_RUN")
-            [ ${#run8} -eq 8 ] \
-                || die "SBX_RUN=$SBX_RUN is not an eight-character run key; use e.g. SBX_RUN=deadbeef"
+            # The value itself must be a run key: filtering it would accept a
+            # name that no other run could ever be keyed by.
+            printf '%s' "$SBX_RUN" | grep -Eq '^[a-z0-9]{8}$' \
+                || die "SBX_RUN=$SBX_RUN is not eight lowercase alphanumerics; use e.g. SBX_RUN=deadbeef"
+            run8=$SBX_RUN
         else
             die "cannot identify this run: MULTICA_TASK_ID is unset (MULTICA_AGENT_NAME='${MULTICA_AGENT_NAME:-}', MULTICA_TASK_CONFIG_ROOT='${MULTICA_TASK_CONFIG_ROOT:-}'); set SBX_RUN=<8 alphanumerics> for a by-hand run"
         fi

@@ -547,13 +547,24 @@ case_run_identity() {
     assert_sbx_contains "env create --name sbx-multica-sandbox-mir-334-deadbeef"
     assert_file_contains "$CASE/overlay.yaml" 'name: "sbx-multica-sandbox-mir-334-deadbeef"'
 
-    new_case run_id_override_short
+    new_case run_id_override_invalid
     make_repo "$HOME/work/repo"
     write_pin
     write_layers
     SBX_RUN=dead run_in "$HOME/work/repo"
     assert_status 1
-    assert_err_contains "SBX_RUN=dead is not an eight-character run key"
+    assert_err_contains "SBX_RUN=dead is not eight lowercase alphanumerics"
+    assert_file_empty "$CASE/sbx.log"
+
+    # It is the value itself, not what filtering it would leave.
+    SBX_RUN=x-deadbeef run_in "$HOME/work/repo"
+    assert_status 1
+    assert_err_contains "SBX_RUN=x-deadbeef is not eight lowercase alphanumerics"
+    assert_file_empty "$CASE/sbx.log"
+
+    SBX_RUN=DEADBEEF run_in "$HOME/work/repo"
+    assert_status 1
+    assert_err_contains "SBX_RUN=DEADBEEF is not eight lowercase alphanumerics"
     assert_file_empty "$CASE/sbx.log"
 }
 
@@ -603,24 +614,25 @@ case_run_window() {
     assert_exec_contains " -- pi"
 
     # Two chats opened in one window: their session ids share the timestamp
-    # prefix, so the chat key is their tails too.
+    # prefix, so the chat key is their tails too. Pi names a session file
+    # `<id>.jsonl`, and the extension is not part of the id.
     new_case chat_window
     make_repo "$HOME/work/repo"
     rm -f "$HOME/work/repo/.multica/daemon_task_context.json"
     write_pin
     write_layers
     mkdir -p "$CASE/sessions" "$HOME/.local/state/sbx/runs"
-    : > "$CASE/sessions/01a2466a-e87c-7b73-9258-11111111"
-    : > "$CASE/sessions/01a2466a-c8fc-7b73-9258-22222222"
+    : > "$CASE/sessions/01a2466a-e87c-7b73-9258-11111111.jsonl"
+    : > "$CASE/sessions/01a2466a-c8fc-7b73-9258-22222222.jsonl"
     printf '{"name":"sbx-multica-sandbox-chat-11111111-11111111","pid":%s,"started_at":%s,"overlay":""}\n' \
         "$$" "$(date +%s)" > "$HOME/.local/state/sbx/runs/01a2466a.json"
     MULTICA_TASK_ID=01a2466a-e87c-7b73-9258-11111111 \
-        run_in "$HOME/work/repo" --session "$CASE/sessions/01a2466a-e87c-7b73-9258-11111111"
+        run_in "$HOME/work/repo" --session "$CASE/sessions/01a2466a-e87c-7b73-9258-11111111.jsonl"
     assert_status 0
     assert_sbx_contains "env create --name sbx-multica-sandbox-chat-11111111-11111111"
 
     MULTICA_TASK_ID=01a2466a-c8fc-7b73-9258-22222222 \
-        run_in "$HOME/work/repo" --session "$CASE/sessions/01a2466a-c8fc-7b73-9258-22222222"
+        run_in "$HOME/work/repo" --session "$CASE/sessions/01a2466a-c8fc-7b73-9258-22222222.jsonl"
     assert_status 0
     assert_sbx_contains "env create --name sbx-multica-sandbox-chat-22222222-22222222"
 }

@@ -170,10 +170,12 @@ The keys:
 - **Ticket** — the issue identifier from `.multica/daemon_task_context.json`
   (`issue_id` → `multica issue get` → identifier lowercased), else the worktree
   branch `agent/<role>/<ticket>[-<slug>]`, else `SBX_TICKET`. A chat run has no
-  ticket and uses `chat-` plus the last eight characters of its session id.
+  ticket and uses `chat-` plus the last eight characters of its session id, the
+  session file's name without its extension (Pi names it `<id>.jsonl`).
   An invalid key is a loud error; there is no silent default.
 - **Run** — the last eight alphanumerics of `MULTICA_TASK_ID`, lowercased;
-  `SBX_RUN` names a run started by hand, and must be eight alphanumerics too.
+  `SBX_RUN` names a run started by hand, and must itself be eight lowercase
+  alphanumerics; a filtered value is refused rather than shortened.
   The tail, never the head: the id is a UUIDv7, whose first eight hex are the
   millisecond it was minted, so a prefix would pair every task created in the
   same 65.536 s window with one run key. An absent `MULTICA_TASK_ID` or one
@@ -497,6 +499,7 @@ orphan before it creates, so a repeated run cannot accumulate sandboxes.
 | image pin or template missing | exit 1, name `multica-pi-sbx image build\|load\|pin` |
 | workdir outside `$HOME` or under `~/projects` | exit 1 before create |
 | ticket unresolved | exit 1, name the marker, the branch and the fix |
+| run id absent, short or invalid | exit 1 before `read_pin` and `sbx ls`, print the observed `MULTICA_AGENT_NAME` and `MULTICA_TASK_CONFIG_ROOT`, name `SBX_RUN` |
 | name already live | exit 1 before create |
 | `sbx env create` fails | remove a partial sandbox, exit 1 |
 | preflight non-zero | remove the sandbox, exit 1, Pi never starts |
@@ -731,7 +734,7 @@ its subcommands (`sbx login`, `sbx env`, `sbx exec`, `sbx rm`, `sbx ls`,
 `SBX_*` values that configure `sbx` itself, the sandbox name
 `sbx-<project>-<ticket>-<run8>`, and the state and config under
 `$XDG_STATE_HOME/sbx/` and `~/.config/sbx/`. `sbx login` is unchanged and stays
-the one interactive host step. `SBX_PROJECT` and `SBX_TICKET` are the
+the one interactive host step. `SBX_PROJECT`, `SBX_TICKET` and `SBX_RUN` are the
 launcher's contract inputs and keep their names: they name the substrate, not
 the command.
 

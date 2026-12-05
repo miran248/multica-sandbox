@@ -210,8 +210,8 @@ Revision 2, from [MIR-340](https://multica.ai/miran248/issues/MIR-340):
 - The `sbx` name stays with the substrate: the `sbx` CLI and its subcommands,
   the `SBX_*` values that configure it, the sandbox name
   `sbx-<project>-<ticket>-<run8>`, and the state and config paths. `sbx login`
-  is unchanged and remains the one interactive host step. `SBX_PROJECT` and
-  `SBX_TICKET` remain the launcher's contract inputs.
+  is unchanged and remains the one interactive host step. `SBX_PROJECT`,
+  `SBX_TICKET` and `SBX_RUN` remain the launcher's contract inputs.
 - The rollback is one `--command-name` call back to the previous launcher's
   path, which the release keeps in place as rollback material until the
   Planner's readback; after the readback the release is the rollback.
