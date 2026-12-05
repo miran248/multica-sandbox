@@ -1546,9 +1546,10 @@ validate_manifest() {
     file=$1
     [ -f "$file" ] || die "no image manifest at $file"
     [ "$(json_number "$file" schema)" = "1" ] || die "$file: schema must be 1"
-    for key in base base_os node_version go_version python_version pnpm_version \
+    for key in base base_os asdf_version just_version \
+        node_version go_version python_version \
         git_version gh_version jq_version ripgrep_version sudo_version \
-        docker_version compose_version rust_image rust_version pi_version \
+        docker_version compose_version pi_version \
         pi_subagents_version pi_subagents_url pi_subagents_sha256 \
         pi_web_access_version pi_web_access_url pi_web_access_sha256 \
         multica_version terraform_version wrangler_version hcloud_version \
@@ -1556,14 +1557,12 @@ validate_manifest() {
         probe_api_key; do
         [ -n "$(json_string "$file" "$key")" ] || die "$file: $key is missing"
     done
-    for key in base rust_image; do
-        value=$(json_string "$file" "$key")
-        case "$value" in
-            *@sha256:*) digest=${value##*@} ;;
-            *) die "$file: $key '$value' is not pinned by digest" ;;
-        esac
-        digest_ok "$digest" || die "$file: $key digest '$digest' is not sha256:<64 hex>"
-    done
+    value=$(json_string "$file" base)
+    case "$value" in
+        *@sha256:*) digest=${value##*@} ;;
+        *) die "$file: base '$value' is not pinned by digest" ;;
+    esac
+    digest_ok "$digest" || die "$file: base digest '$digest' is not sha256:<64 hex>"
     for pkg in pi_subagents pi_web_access; do
         case "$(json_string "$file" "${pkg}_url")" in
             https://*) ;;
@@ -1579,7 +1578,7 @@ validate_manifest() {
         docker/sandbox-templates:shell-docker@sha256:*) ;;
         *) die "$file: base is not the engine-enabled shell-docker template; a Debian base has no in-sandbox Docker Engine" ;;
     esac
-    for tool in pi multica terraform hcloud scw kubectl; do
+    for tool in pi multica terraform hcloud scw kubectl asdf just; do
         for arch in amd64 arm64; do
             url=$(json_string "$file" "${tool}_url_${arch}")
             sha=$(json_string "$file" "${tool}_sha256_${arch}")
@@ -1976,11 +1975,10 @@ image_build() {
     set -- "$@" --build-arg "BUILT_AT=$built_at" \
         --build-arg "BASE_IMAGE=$(json_string "$manifest" base)" \
         --build-arg "BASE_OS=$(json_string "$manifest" base_os)" \
-        --build-arg "RUST_IMAGE=$(json_string "$manifest" rust_image)" \
-        --build-arg "RUST_VERSION=$(json_string "$manifest" rust_version)" \
+        --build-arg "ASDF_VERSION=$(json_string "$manifest" asdf_version)" \
+        --build-arg "JUST_VERSION=$(json_string "$manifest" just_version)" \
         --build-arg "NODE_VERSION=$(json_string "$manifest" node_version)" \
         --build-arg "GO_VERSION=$(json_string "$manifest" go_version)" \
-        --build-arg "PNPM_VERSION=$(json_string "$manifest" pnpm_version)" \
         --build-arg "PYTHON_VERSION=$(json_string "$manifest" python_version)" \
         --build-arg "GIT_VERSION=$(json_string "$manifest" git_version)" \
         --build-arg "GH_VERSION=$(json_string "$manifest" gh_version)" \
@@ -2002,7 +2000,7 @@ image_build() {
         --build-arg "HCLOUD_VERSION=$(json_string "$manifest" hcloud_version)" \
         --build-arg "SCW_VERSION=$(json_string "$manifest" scw_version)" \
         --build-arg "KUBECTL_VERSION=$(json_string "$manifest" kubectl_version)"
-    for tool in pi multica terraform hcloud scw kubectl; do
+    for tool in pi multica terraform hcloud scw kubectl asdf just; do
         uarg=$(printf '%s' "$tool" | tr '[:lower:]' '[:upper:]')
         for a in amd64 arm64; do
             aarg=$(printf '%s' "$a" | tr '[:lower:]' '[:upper:]')
