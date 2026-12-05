@@ -2,7 +2,9 @@
 
 - Status: Accepted, 2026-12-05 (approved by the merge of the
   [MIR-471](https://multica.ai/miran248/issues/MIR-471) spec pull request into
-  `MIR-470`)
+  `MIR-470`); amended 2026-12-05 by
+  [MIR-474](https://multica.ai/miran248/issues/MIR-474) — the run selects the
+  daemon's isolated mode
 - Supersedes: nothing; amends [ADR 0003](0003-docker-sandboxes-harness.md)'s
   mount set, which gains one read-only row
 - Contract: the fourth amendment to
@@ -130,3 +132,40 @@ becomes a simplification rather than a prerequisite.
 - `AGENTS.md` carries the executable facts and the trap — which row exists, what
   a lane may write, and what to do when the preparation refuses — so a lane reads
   the contract before it meets the boundary.
+
+## Amendment — the run selects the mode (2026-12-05)
+
+The release exposed a timing assumption in the decision above: the conversion
+runs on the host before the sandbox, but the checkout is created by the lane's
+own `multica repo checkout` after the sandbox exists. A fresh workdir therefore
+has no `.git` to convert, the boundary returns on the first run, and the epic
+recorded the host readback pending rather than claiming it.
+
+The decision is now two shapes under one contract.
+
+**Selected mode — the usual path.** The launcher exports
+`MULTICA_REPO_CHECKOUT_MODE=isolated`; the daemon's `repo checkout` creates a
+standalone clone with `.git` inside the workdir (the Linux/Windows Codex path).
+The cache is read through the clone, not mounted; the run's objects are local and
+the cache stays immutable.
+
+**Converted checkout — what already exists at launch.** Unchanged, plus
+`multica.checkout-mode=isolated` so the daemon recognizes the converted
+repository as an isolated checkout and reports a later checkout kept, rather than
+refusing it as "checkout path already exists and is not a Multica isolated
+checkout".
+
+The cost. The selected mode trades the zero-copy read-only mount for a local
+clone: the clone hardlinks the cache's objects where the filesystem allows, so a
+sandbox with write access to its checkout can reach a cache object inode through
+it — the one isolation weakening this slice accepts, and part of why the upstream
+contract is preferred. It also depends on an input the daemon documents as
+daemon-set; the launcher pins the value and the host readback proves it, and
+[multica-ai/multica#12124](https://github.com/multica-ai/multica/issues/12124)
+asks for a supported runtime input so the dependency becomes a contract instead
+of undocumented behavior.
+
+The rejected options stand: a writable cache, and a clone-first contract. The
+fourth amendment's "prepared before the sandbox" premise is superseded; its mount
+row applies only to the converted shape.
+

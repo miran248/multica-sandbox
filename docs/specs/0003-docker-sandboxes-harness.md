@@ -228,15 +228,16 @@ third amendment gives below.
 | the agent dir | `additionalWorkspaces` | rw |
 | the toolchain cache, `${XDG_CACHE_HOME:-$HOME/.cache}/sbx/asdf` → `/var/lib/sbx/asdf` | `additionalWorkspaces` | rw |
 | the credential group's `kube/`, `aws/`, `gcloud/` | `additionalWorkspaces` | ro |
-| the checkout's cache, as the workdir's Git directory borrows it (the fourth amendment) | `additionalWorkspaces` | ro |
+| the checkout's cache, as a converted checkout's Git directory borrows it (the fourth and fifth amendments; a selected-mode checkout adds no row) | `additionalWorkspaces` | ro |
 
 The workdir, the config root, the session dir and the agent dir exist only when
 their source exists, and the credential rows only when the group does. The
 toolchain cache is the exception: the launcher creates it before it creates the
 sandbox, so every run mounts one. The checkout's cache row exists only when the
-workdir's Git directory borrows a cache — a workdir with no checkout, or one
-that already carries its own objects, adds no row. A probe run creates no
-sandbox and therefore mounts none of the rows above.
+launcher converted a checkout that already existed at launch — a workdir with no
+checkout (the usual case: the run's own `repo checkout` creates it later in the
+daemon's isolated mode), or one that already carries its own objects, adds no
+row. A probe run creates no sandbox and therefore mounts none of the rows above.
 The agent dir is `$XDG_STATE_HOME/sbx/agents/<agent-name>` (default
 `~/.local/state/sbx/agents/...`), keyed by `MULTICA_AGENT_NAME` sanitized. It is
 mounted at its host path and the image entrypoint points Pi's home (`~/.pi`) at
@@ -245,10 +246,12 @@ applied. It is never the host's real `~/.pi`.
 
 There is no `$HOME`, `~/.ssh`, `~/.config`, Docker socket or ambient checkout in
 the sandbox. The one checkout a run has is the workdir's own, with its Git
-directory inside that workdir; when it borrows the daemon's shared cache, the
-cache is mounted at its host path read-only and is an object store the run reads
-— never a second checkout and never writable. The sandbox's own Docker daemon is
-at `/var/run/docker.sock`; the host daemon is not reachable.
+directory inside that workdir; when the launcher converted a checkout that
+existed at launch, the cache it borrows is mounted at its host path read-only and
+is an object store the run reads — never a second checkout and never writable. A
+checkout the daemon creates on demand in isolated mode is self-contained and
+mounts no cache. The sandbox's own Docker daemon is at
+`/var/run/docker.sock`; the host daemon is not reachable.
 
 **The toolchain cache is the one mount outside path identity.** It is mounted at
 `/var/lib/sbx/asdf`, not at its host path, and shared read-write by every run on
@@ -1063,6 +1066,12 @@ pull request merges into MIR-470. Epic:
 [MIR-470](https://multica.ai/miran248/issues/MIR-470). Decision:
 [ADR 0007](../adr/0007-the-task-local-checkout.md).
 
+> **Amended by the fifth amendment below.** The usual checkout is created on
+> demand by the run's own `multica repo checkout`, after the sandbox exists; the
+> launcher selects the daemon's isolated mode for it. The host-side conversion
+> this amendment describes applies to a checkout that already exists at launch
+> (a reused workdir, or a `local_directory` worktree).
+
 This amendment changes what a run is handed: the checkout's Git directory moves
 inside the task workdir and borrows the daemon's shared cache through one
 read-only mount, so a lane can stage, commit, fetch and set its worktree identity
@@ -1335,3 +1344,89 @@ from the fixture.
 
 The stage barrier is the platform's and no child carries a manual blocker. The
 merge of this amendment's pull request approves this set.
+
+## Amendment — the run selects the daemon's isolated mode
+
+follow-up: MIR-474; integration branch MIR-474. Approved when this amendment's
+pull request merges into `main`. Epic:
+[MIR-470](https://multica.ai/miran248/issues/MIR-470). Decision:
+[ADR 0007](../adr/0007-the-task-local-checkout.md); upstream request:
+[multica-ai/multica#12124](https://github.com/multica-ai/multica/issues/12124).
+
+The fourth amendment above assumes the daemon has already created the workdir's
+linked worktree when the launcher starts, and converts it. That is one shape, not
+the usual one. A lane obtains its checkout by calling `multica repo checkout`
+itself, after the sandbox exists; the workdir holds no `.git` at launch, so
+`prepare_checkout` correctly converts nothing and the call creates the linked
+worktree the fourth amendment was meant to remove. The conversion is still
+correct for a checkout that already exists — a reused workdir, or a
+`local_directory` worktree — but it cannot reach one created later.
+
+This amendment keeps the contract and adds the shape a run actually meets.
+
+### The selected mode
+
+The launcher emits `MULTICA_REPO_CHECKOUT_MODE=isolated` in every run's
+environment. The CLI forwards it as `checkout_mode`; the daemon's
+`/repo/checkout` handler accepts it for any provider and creates a **standalone
+clone** whose `.git` is inside the workdir (`WorktreeParams.IsolatedGitMetadata`,
+the path Linux and Windows Codex already use — upstream #5575, #6565). `origin`
+is the real remote, so fetch and push address the same remote; the clone reuses
+the cache's objects where it can, and every object the run writes is under the
+workdir. No cache row is added for this shape: the checkout is self-contained.
+
+The daemon selects the mode from the provider and platform, and documents the
+variable as daemon-set. The transport is platform-agnostic, so a wrapped runtime
+can select it without a daemon change; upstream issue #12124 asks for this to
+become a supported runtime input (or for `repo checkout --isolated`). When that
+lands, the launcher switches to the documented form and this contract does not
+change.
+
+The launcher owns the value: it skips any inherited `MULTICA_REPO_CHECKOUT_MODE`
+and emits exactly one row, so a parent environment or a nested run cannot unset
+or redirect the mode.
+
+### The converted shape stays
+
+A checkout that exists when the launcher starts is still converted as the fourth
+amendment describes, cache row included. The conversion now also writes
+`multica.checkout-mode = isolated` into the new Git directory — the daemon's own
+record of an isolated checkout — so a later `multica repo checkout` on that path
+is kept rather than refused as "checkout path already exists and is not a
+Multica isolated checkout". Without that key the daemon recognizes only its own
+isolated clones, and a converted checkout is not one of them.
+
+The two shapes are one contract: `git -C <checkout> rev-parse --git-dir`
+resolves inside the workdir, `git add`, `git commit`, `git fetch origin <ref>`
+and `git config --worktree user.name` succeed, and the cache is never written.
+The difference is the row: a converted checkout mounts the cache read-only and
+borrows its objects through alternates; a selected-mode checkout mounts nothing
+beyond the closed set and writes its own objects.
+
+### What stays closed
+
+- The cache is never writable: no `readOnly: false` row, no `validate_layer`
+  allowance, no per-repository exception. The cache row exists only for a
+  converted checkout.
+- The mount set gains nothing for the selected shape; `validate_layer` is
+  unchanged and still refuses the cache read-write and any path outside the task
+  paths, the converted checkout's cache and the credential directories.
+- No daemon change is made or assumed; no image change; no repository or GitHub
+  setting.
+- A daemon that ignores `checkout_mode` is not detected by the launcher: the
+  call returns the linked worktree and the boundary is back. Upstream #12124 is
+  the durable fix; until then the host readback is what proves the selected mode,
+  and it is never claimed from the fixture.
+
+### Testing and the confirming read
+
+`tests/run.sh` asserts that every run's environment carries exactly one
+`MULTICA_REPO_CHECKOUT_MODE=isolated` row — including a run whose parent exported
+another value — and that a converted checkout records
+`multica.checkout-mode=isolated` and keeps it on a second launch. The fixture
+does not create the selected-mode checkout: that clone is the daemon's, so the
+four commands for it and the second `repo checkout` reporting kept are the host
+readback: one real sandbox whose workdir had no checkout at launch, `multica repo
+checkout` inside it, the four commands with their output, and the cache's `refs`
+and `git count-objects -v` unchanged on the host before and after.
+
