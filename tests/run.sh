@@ -174,6 +174,97 @@ EOF
     git -C "$repo" remote add origin https://github.com/miran248/multica-sandbox.git
 }
 
+# make_fixture_repo commits the tiny repository a fixture cache is filled from,
+# under an identity the fixture owns rather than the host's.
+make_fixture_repo() {
+    make_repo "$1"
+    git -C "$1" config user.name "Fixture"
+    git -C "$1" config user.email "fixture@example.test"
+    git -C "$1" add -A
+    git -C "$1" commit -qm "the fixture's first commit"
+}
+
+# make_daemon_checkout creates the shape the daemon hands a run: a bare cache
+# holding a branch and the repository's own origin, plus the linked worktree
+# `git worktree add` makes, whose .git is a one-line pointer into that cache
+# (MIR-470, ADR 0007). Git runs for real against it, so what the assertions read
+# is Git's answer rather than a stub's.
+make_daemon_checkout() {
+    mdc_source=$1
+    mdc_cache=$2
+    mdc_worktree=$3
+    mdc_branch=${4:-agent/implementer/abcd1234}
+    git init -q --bare "$mdc_cache" || return 1
+    git -C "$mdc_cache" config remote.origin.url https://github.com/miran248/multica-sandbox.git
+    git -C "$mdc_cache" config remote.origin.fetch '+refs/heads/*:refs/remotes/origin/*'
+    git -C "$mdc_source" push -q "$mdc_cache" "HEAD:refs/heads/$mdc_branch" || return 1
+    git -C "$mdc_cache" symbolic-ref HEAD "refs/heads/$mdc_branch" || return 1
+    git -C "$mdc_cache" worktree add -q "$mdc_worktree" "$mdc_branch" || return 1
+}
+
+# assert_checkout_local asserts the workdir's Git directory resolves inside the
+# workdir, which is the contract's first clause, and that no staging directory
+# was left beside it.
+assert_checkout_local() {
+    acl_dir=$1
+    if [ -d "$acl_dir/.git" ]; then
+        ok "$acl_dir/.git is a Git directory"
+    else
+        not_ok "$acl_dir/.git is not a Git directory"
+        return
+    fi
+    acl_gitdir=$(git -C "$acl_dir" rev-parse --git-dir 2>/dev/null)
+    if [ "$acl_gitdir" = ".git" ]; then
+        ok "rev-parse --git-dir answers .git"
+    else
+        not_ok "rev-parse --git-dir answers [$acl_gitdir] (want [.git])"
+    fi
+    if [ -z "$(find "$acl_dir" -maxdepth 1 -name .git.sbx-new 2>/dev/null)" ]; then
+        ok "no staging directory is left beside the pointer"
+    else
+        not_ok "a staging directory is left beside the pointer"
+    fi
+}
+
+# assert_overlay_readonly asserts the run overlay mounts <path> exactly once and
+# read-only -- the one row the mount set gained, in the only form it may take.
+assert_overlay_readonly() {
+    aor_path=$1
+    aor_count=$(grep -c -F -e "  - path: \"$aor_path\"" "$CASE/overlay.yaml")
+    if [ "$aor_count" = "1" ]; then
+        ok "overlay mounts $aor_path exactly once"
+    else
+        not_ok "overlay mounts $aor_path $aor_count times (want 1)"
+        return
+    fi
+    aor_block=$(awk -v head="  - path: \"$aor_path\"" '
+        $0 == head { inblock = 1; print; next }
+        inblock {
+            if ($0 ~ /^  - path:/) exit
+            print
+        }
+    ' "$CASE/overlay.yaml")
+    case "$aor_block" in
+        *"readOnly: true"*) ok "overlay mounts $aor_path read-only" ;;
+        *) not_ok "overlay mount $aor_path is not read-only: $aor_block" ;;
+    esac
+}
+
+# assert_status_clean asserts the checkout reads clean at the branch and its
+# carried upstream: the tracked form is the one difference from the line the
+# daemon's own linked worktree printed before the conversion.
+assert_status_clean() {
+    asc_dir=$1
+    asc_branch=$2
+    asc_got=$(git -C "$asc_dir" status --short --branch 2>&1)
+    asc_want="## $asc_branch...origin/$asc_branch"
+    if [ "$asc_got" = "$asc_want" ]; then
+        ok "status reads \"$asc_want\" and nothing changed"
+    else
+        not_ok "status (want [$asc_want], got [$asc_got])"
+    fi
+}
+
 run_in() {
     run_dir=$1
     shift
@@ -1512,6 +1603,313 @@ case_mounts() {
     assert_overlay_mount "$HOME/.cache/sbx/asdf" /var/lib/sbx/asdf
 }
 
+# The checkout a run is handed is task-local over a read-only cache (MIR-470,
+# spec 0003's fourth amendment, ADR 0007). The fixture is the daemon's shape -- a
+# bare cache with a branch and its origin, plus a linked worktree -- and Git runs
+# for real, so the assertions are about Git's own answers.
+case_task_local_checkout() {
+    new_case task_local_checkout
+    make_fixture_repo "$CASE/source"
+    tip=$(git -C "$CASE/source" rev-parse HEAD)
+    mkdir -p "$HOME/work"
+    make_daemon_checkout "$CASE/source" "$CASE/cache.git" "$HOME/work/repo"
+    write_pin
+    write_layers
+
+    # The boundary reproduced before the launcher runs: .git is a pointer at the
+    # cache, which is outside the workdir the run can reach.
+    assert_file_contains "$HOME/work/repo/.git" "gitdir: $CASE/cache.git/worktrees/"
+
+    cache_refs=$(git -C "$CASE/cache.git" show-ref)
+    cache_objects=$(git -C "$CASE/cache.git" count-objects -v)
+    worktree_records=$(cd "$CASE/cache.git/worktrees" && find . -type f | LC_ALL=C sort | xargs cat | cksum)
+
+    MULTICA_TASK_ID=11112222-3333 run_in "$HOME/work/repo"
+    assert_status 0
+
+    # The Git directory resolves inside the workdir, at the daemon's branch tip,
+    # with an index that reads clean and the upstream carried.
+    assert_checkout_local "$HOME/work/repo"
+    assert_status_clean "$HOME/work/repo" agent/implementer/abcd1234
+    head=$(git -C "$HOME/work/repo" rev-parse HEAD 2>/dev/null)
+    if [ "$head" = "$tip" ]; then
+        ok "HEAD is the cache's tip"
+    else
+        not_ok "HEAD (want $tip, got $head)"
+    fi
+    assert_file_contains "$HOME/work/repo/.git/objects/info/alternates" "$CASE/cache.git/objects"
+    url=$(git -C "$HOME/work/repo" config --get remote.origin.url 2>/dev/null)
+    if [ "$url" = "https://github.com/miran248/multica-sandbox.git" ]; then
+        ok "remote.origin.url is the cache's own"
+    else
+        not_ok "remote.origin.url (want the cache's, got [$url])"
+    fi
+
+    # The mount set gains exactly one row, the cache at its host path, read-only.
+    assert_overlay_readonly "$CASE/cache.git"
+
+    # The four commands a lane needs, against the fixture: task-local writes all
+    # land under the workdir.
+    if git -C "$HOME/work/repo" config --worktree user.name "Fixture Lane" 2>/dev/null; then
+        ok "git config --worktree user.name succeeds"
+    else
+        not_ok "git config --worktree user.name failed"
+    fi
+    git -C "$HOME/work/repo" config --worktree user.email fixture@example.test 2>/dev/null
+    assert_file_contains "$HOME/work/repo/.git/config.worktree" "Fixture Lane"
+    printf 'two\n' >> "$HOME/work/repo/AGENTS.md"
+    if git -C "$HOME/work/repo" add -A 2>/dev/null && git -C "$HOME/work/repo" commit -qm "the run's commit" 2>/dev/null; then
+        ok "git add -A and git commit succeed"
+    else
+        not_ok "git add -A and git commit failed"
+    fi
+    committed=$(git -C "$HOME/work/repo" rev-parse HEAD 2>/dev/null)
+    if [ -n "$committed" ] && [ "$committed" != "$tip" ]; then
+        ok "the run's commit moved the task-local branch"
+    else
+        not_ok "the run's commit did not move HEAD"
+    fi
+    later=$(git -C "$HOME/work/repo" status --short --branch 2>&1)
+    if [ "$later" = "## agent/implementer/abcd1234...origin/agent/implementer/abcd1234 [ahead 1]" ]; then
+        ok "a second status reads the ahead form"
+    else
+        not_ok "status after the commit (got [$later])"
+    fi
+
+    # A fetch between two fixture repositories, off the network.
+    git clone -q --bare "$CASE/source" "$CASE/remote.git"
+    if git -C "$HOME/work/repo" fetch -q "$CASE/remote.git" '+refs/heads/*:refs/remotes/other/*' 2>/dev/null; then
+        ok "a fetch from another fixture repository succeeds"
+    else
+        not_ok "a fetch from another fixture repository failed"
+    fi
+    assert_file_exists "$HOME/work/repo/.git/FETCH_HEAD"
+
+    # The run's new objects are under the workdir and the cache is untouched.
+    local_objects=$(git -C "$HOME/work/repo" count-objects -v | sed -n 's/^count: //p')
+    if [ -n "$local_objects" ] && [ "$local_objects" -gt 0 ]; then
+        ok "the run's objects are under the workdir"
+    else
+        not_ok "no objects were written under the workdir"
+    fi
+    if [ "$(git -C "$CASE/cache.git" show-ref)" = "$cache_refs" ]; then
+        ok "the cache's refs are identical"
+    else
+        not_ok "the cache's refs moved"
+    fi
+    if [ "$(git -C "$CASE/cache.git" count-objects -v)" = "$cache_objects" ]; then
+        ok "the cache's object count is identical"
+    else
+        not_ok "the cache's object count moved"
+    fi
+    if [ "$(cd "$CASE/cache.git/worktrees" && find . -type f | LC_ALL=C sort | xargs cat | cksum)" = "$worktree_records" ]; then
+        ok "the daemon's worktrees record is byte-identical"
+    else
+        not_ok "the daemon's worktrees record changed"
+    fi
+}
+
+# The preparation is idempotent and self-describing: a second launch converts
+# nothing, writes nothing under the workdir and keeps the commit the first one
+# made (ADR 0007, Continuity).
+case_checkout_continuity() {
+    new_case checkout_continuity
+    make_fixture_repo "$CASE/source"
+    mkdir -p "$HOME/work"
+    make_daemon_checkout "$CASE/source" "$CASE/cache.git" "$HOME/work/repo"
+    write_pin
+    write_layers
+    MULTICA_TASK_ID=22223333 run_in "$HOME/work/repo"
+    assert_status 0
+    git -C "$HOME/work/repo" config --worktree user.name "Fixture Lane" 2>/dev/null
+    git -C "$HOME/work/repo" config --worktree user.email fixture@example.test 2>/dev/null
+    printf 'two\n' >> "$HOME/work/repo/AGENTS.md"
+    git -C "$HOME/work/repo" add -A 2>/dev/null
+    git -C "$HOME/work/repo" commit -qm "the first run's commit" 2>/dev/null
+    kept=$(git -C "$HOME/work/repo" rev-parse HEAD)
+    worktree_records=$(cd "$CASE/cache.git/worktrees" && find . -type f | LC_ALL=C sort | xargs cat | cksum)
+
+    touch "$CASE/marker"
+    sleep 1
+    MULTICA_TASK_ID=22224444 run_in "$HOME/work/repo"
+    assert_status 0
+    newer=$(find "$HOME/work/repo/.git" -newer "$CASE/marker" 2>/dev/null | head -n 5)
+    if [ -z "$newer" ]; then
+        ok "a second launch writes nothing under the workdir"
+    else
+        not_ok "a second launch wrote under the workdir: $newer"
+    fi
+    head=$(git -C "$HOME/work/repo" rev-parse HEAD 2>/dev/null)
+    if [ "$head" = "$kept" ]; then
+        ok "the commit the first launch made is still HEAD"
+    else
+        not_ok "HEAD moved on the second launch (want $kept, got $head)"
+    fi
+    later=$(git -C "$HOME/work/repo" status --short --branch 2>&1)
+    if [ "$later" = "## agent/implementer/abcd1234...origin/agent/implementer/abcd1234 [ahead 1]" ]; then
+        ok "the branch and its upstream survive the second launch"
+    else
+        not_ok "status after the second launch (got [$later])"
+    fi
+    if [ "$(cd "$CASE/cache.git/worktrees" && find . -type f | LC_ALL=C sort | xargs cat | cksum)" = "$worktree_records" ]; then
+        ok "the daemon's worktrees record is still byte-identical"
+    else
+        not_ok "the daemon's worktrees record changed"
+    fi
+    # The mount row is the one thing derived again from the checkout it left.
+    assert_overlay_readonly "$CASE/cache.git"
+}
+
+# A checkout the launcher cannot make task-local fails the launch before the
+# sandbox exists, naming the boundary and the two presentations a lane otherwise
+# meets, and leaves the worktree exactly as it was found.
+case_checkout_refused() {
+    new_case checkout_pointer_absent
+    make_fixture_repo "$CASE/source"
+    mkdir -p "$HOME/work"
+    make_daemon_checkout "$CASE/source" "$CASE/cache.git" "$HOME/work/repo"
+    write_pin
+    write_layers
+    pointer=$(cat "$HOME/work/repo/.git")
+    rm -rf "$CASE/cache.git"
+    MULTICA_TASK_ID=33334455 run_in "$HOME/work/repo"
+    assert_status 1
+    assert_err_contains "cannot be made task-local"
+    assert_err_contains "$HOME/work/repo"
+    assert_err_contains "$CASE/cache.git/worktrees/"
+    assert_err_contains "Operation not permitted"
+    assert_err_contains "fatal: not a git repository"
+    assert_sbx_not_contains "env create"
+    assert_file_absent "$CASE/overlay.yaml"
+    if [ "$(cat "$HOME/work/repo/.git")" = "$pointer" ]; then
+        ok "the pointer is left exactly as it was found"
+    else
+        not_ok "the pointer was rewritten"
+    fi
+    assert_file_absent "$HOME/work/repo/.git.sbx-new"
+
+    # The cache the record names exists but is not a Git object store any more.
+    new_case checkout_cache_unreadable
+    make_fixture_repo "$CASE/source"
+    mkdir -p "$HOME/work"
+    make_daemon_checkout "$CASE/source" "$CASE/cache.git" "$HOME/work/repo"
+    write_pin
+    write_layers
+    pointer=$(cat "$HOME/work/repo/.git")
+    rm -rf "$CASE/cache.git/objects"
+    MULTICA_TASK_ID=33346655 run_in "$HOME/work/repo"
+    assert_status 1
+    assert_err_contains "cannot be made task-local"
+    assert_err_contains "not readable as a Git object store"
+    assert_err_contains "Operation not permitted"
+    assert_err_contains "fatal: not a git repository"
+    assert_sbx_not_contains "env create"
+    assert_file_absent "$CASE/overlay.yaml"
+    if [ "$(cat "$HOME/work/repo/.git")" = "$pointer" ]; then
+        ok "the pointer is left exactly as it was found"
+    else
+        not_ok "the pointer was rewritten"
+    fi
+
+    # The host Git below the floor refuses too: an unprepared checkout must
+    # never be handed over, and `git config --worktree` needs 2.20.
+    new_case checkout_git_floor
+    make_fixture_repo "$CASE/source"
+    mkdir -p "$HOME/work"
+    make_daemon_checkout "$CASE/source" "$CASE/cache.git" "$HOME/work/repo"
+    write_pin
+    write_layers
+    cat > "$CASE/bin/git" <<'EOF'
+#!/bin/sh
+if [ "$1" = "--version" ]; then
+    printf 'git version 2.19.6\n'
+    exit 0
+fi
+exit 1
+EOF
+    chmod +x "$CASE/bin/git"
+    MULTICA_TASK_ID=33348866 run_in "$HOME/work/repo"
+    assert_status 1
+    assert_err_contains "cannot be made task-local"
+    assert_err_contains "2.19.6"
+    assert_err_contains "2.20 is the floor"
+    assert_sbx_not_contains "env create"
+    assert_file_absent "$CASE/overlay.yaml"
+
+    # A cache mounted read-write in a credential layer is refused before the
+    # sandbox exists: the isolation is the point of the contract.
+    new_case checkout_cache_rw
+    make_fixture_repo "$CASE/source"
+    mkdir -p "$HOME/work"
+    make_daemon_checkout "$CASE/source" "$CASE/cache.git" "$HOME/work/repo"
+    write_pin
+    write_layers
+    cat > "$HOME/.config/sbx/credentials/miran248/multica-sandbox.yaml" <<EOF
+schemaVersion: "1"
+agent: shell
+additionalWorkspaces:
+  - path: $CASE/cache.git
+    readOnly: false
+EOF
+    MULTICA_TASK_ID=33347755 run_in "$HOME/work/repo"
+    assert_status 1
+    assert_err_contains "readOnly: true"
+    assert_sbx_not_contains "env create"
+}
+
+# A workdir that borrows no cache gains no row, and a checkout that is already
+# task-local is left alone.
+case_checkout_no_cache() {
+    new_case checkout_plain
+    make_fixture_repo "$HOME/work/plain"
+    write_pin
+    write_layers
+    MULTICA_TASK_ID=44445566 run_in "$HOME/work/plain"
+    assert_status 0
+    assert_dir_exists "$HOME/work/plain/.git"
+    assert_file_absent "$HOME/work/plain/.git.sbx-new"
+    # The mount set is unchanged: the workdir, the agent directory and the
+    # toolchain cache at its fixed guest path, and no read-only row at all.
+    rows=$(grep -c -F -e '  - path: ' "$CASE/overlay.yaml")
+    if [ "$rows" = "3" ]; then
+        ok "the mount set gains no row for a checkout that borrows no cache"
+    else
+        not_ok "the mount set has $rows rows (want 3): $(cat "$CASE/overlay.yaml")"
+    fi
+    assert_file_not_contains "$CASE/overlay.yaml" "readOnly: true"
+
+    # No checkout at all: a run outside a repository prepares nothing.
+    new_case checkout_absent
+    write_pin
+    write_layers
+    mkdir -p "$HOME/work/tooling"
+    SBX_TICKET=mir-334 MULTICA_TASK_ID=44446677 run_in "$HOME/work/tooling"
+    assert_status 0
+    assert_file_absent "$HOME/work/tooling/.git.sbx-new"
+    assert_file_not_contains "$CASE/overlay.yaml" "readOnly: true"
+}
+
+# `--probe` and `--list-models` answer from the pin, so they prepare nothing and
+# mount nothing: the pointer is still the pointer afterwards.
+case_checkout_probe() {
+    new_case checkout_probe
+    make_fixture_repo "$CASE/source"
+    mkdir -p "$HOME/work"
+    make_daemon_checkout "$CASE/source" "$CASE/cache.git" "$HOME/work/repo"
+    write_pin
+    run_in "$HOME/work/repo" --probe
+    assert_status 0
+    assert_out_eq "1.6.0"
+    assert_file_contains "$HOME/work/repo/.git" "gitdir: $CASE/cache.git/worktrees/"
+    assert_file_empty "$CASE/sbx.log"
+
+    run_in "$HOME/work/repo" --list-models
+    assert_status 0
+    assert_out_contains "deepseek/deepseek-v4-flash"
+    assert_file_contains "$HOME/work/repo/.git" "gitdir: $CASE/cache.git/worktrees/"
+    assert_file_empty "$CASE/sbx.log"
+}
+
 # The toolchain cache is one host directory at a fixed guest path (spec 0005,
 # D2), and the run installs and asserts each pair the workdir declares before
 # the preflight and the agent (D6).
@@ -1997,6 +2395,11 @@ case_gc
 case_environment_failures
 case_credentials
 case_mounts
+case_task_local_checkout
+case_checkout_continuity
+case_checkout_refused
+case_checkout_no_cache
+case_checkout_probe
 case_toolchains
 case_image_check
 case_image_build

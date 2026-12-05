@@ -3,6 +3,13 @@
 One decision per file, dated, immutable once accepted. Supersede rather than
 edit.
 
+- [0007 — The checkout a run is handed is task-local over a read-only
+  cache](0007-the-task-local-checkout.md)
+  ([MIR-470](https://multica.ai/miran248/issues/MIR-470)) — accepted; approved
+  by the merge of its specification's pull request into `MIR-470`, the epic that
+  owns it. It amends 0003's mount set with one read-only row, and the launcher
+  prepares the checkout before the sandbox exists.
+
 - [0006 — The operator state record lives in the repository](0006-the-operator-state-record-lives-in-the-repository.md)
   ([MIR-461](https://multica.ai/miran248/issues/MIR-461)) — accepted; approved
   by the merge of its specification's pull request into `MIR-459`, which is the
