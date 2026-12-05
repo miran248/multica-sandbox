@@ -195,15 +195,38 @@ check "an older digest is re-seeded over a stale baseline file" \
 check "an older digest records the new one" \
     grep -Fxq 'sha256:current' "$AGENT/.sbx-seed"
 
+AGENT=$WORK/agents/retired
+mkdir -p "$AGENT/agent/extensions/retired-fixture" "$AGENT/agent/bin" "$AGENT/sessions"
+printf 'sha256:older\n' > "$AGENT/.sbx-seed"
+printf 'a slice the image no longer ships\n' > "$AGENT/agent/extensions/retired-fixture/index.ts"
+printf 'a tool the image no longer ships\n' > "$AGENT/agent/bin/retired-tool"
+printf 'a session that must survive\n' > "$AGENT/sessions/one.jsonl"
+seed "$AGENT" sha256:current
+# Copying over a tree only adds, so a slice the image stops shipping would stay
+# in the dir and keep loading: `~/.pi` is this dir, and Pi reads
+# `agent/extensions/*`. The re-seed replaces the trees the image owns, and
+# nothing else in the dir is touched.
+check "an older digest loses a slice the image no longer ships" \
+    test ! -e "$AGENT/agent/extensions/retired-fixture"
+check "an older digest loses a tool the image no longer ships" \
+    test ! -e "$AGENT/agent/bin/retired-tool"
+check "an older digest is seeded with the baseline it now carries" \
+    test -f "$AGENT/agent/settings.json"
+check "an older digest keeps the dir's own state" \
+    grep -Fq 'a session that must survive' "$AGENT/sessions/one.jsonl"
+
 AGENT=$WORK/agents/current
-mkdir -p "$AGENT/agent"
+mkdir -p "$AGENT/agent/extensions/kept-fixture"
 printf 'sha256:current\n' > "$AGENT/.sbx-seed"
 printf 'kept settings\n' > "$AGENT/agent/settings.json"
+printf 'an extension the dir grew itself\n' > "$AGENT/agent/extensions/kept-fixture/index.ts"
 seed "$AGENT" sha256:current
 check "the current digest is not re-seeded" \
     test "$(cat "$AGENT/agent/settings.json")" = "kept settings"
 check "the current digest seeds no baseline file it lacks" \
     test ! -e "$AGENT/agent/prompts"
+check "the current digest keeps an extension the dir grew itself" \
+    test -f "$AGENT/agent/extensions/kept-fixture/index.ts"
 
 printf '# %s passed, %s failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]
