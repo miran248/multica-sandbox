@@ -1,8 +1,10 @@
 # 0005 — Sandboxes install the toolchains a repository declares, cached on the host
 
-Status: proposed; the approval is the merge of this specification's pull request
-on `MIR-409`. Epic: `MIR-409`. `integration: MIR-409` — the specification's pull
-request targets that branch.
+Status: approved by the merge of this specification's pull request as
+`64d3a86` on `MIR-409`, and released to `main` by
+[MIR-414](https://multica.ai/miran248/issues/MIR-414). Epic: `MIR-409`.
+`integration: MIR-409` — this specification's pull request targeted that branch,
+and the three delivery slices landed there before the release.
 Decision: [ADR 0003](../adr/0003-docker-sandboxes-harness.md), amended.
 
 ## Problem Statement

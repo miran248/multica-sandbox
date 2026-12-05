@@ -9,10 +9,10 @@ stays outside. The host keeps Docker, `sbx`, the launcher and the image — no
 
 The contract is [spec 0003](docs/specs/0003-docker-sandboxes-harness.md); the
 decision and the rejected alternatives are
-[ADR 0003](docs/adr/0003-docker-sandboxes-harness.md). [Spec
-0004](docs/specs/0004-project-memory.md) adds project memory — see
-[Project memory](#project-memory) — and [ADR
-0004](docs/adr/0004-project-memory.md) records that decision.
+[ADR 0003](docs/adr/0003-docker-sandboxes-harness.md). [ADR
+0005](docs/adr/0005-repository-docs-as-memory.md) records what the repository
+keeps in its own documents, and that nothing is injected into a run from
+outside it.
 
 ## Status
 
@@ -27,60 +27,14 @@ children, then the release to `main` and the host cutover. The previous slice
 (MIR-332) delivered the launcher, the image, the host bootstrap and the
 cutover; the `msbx` engine is gone.
 
-Both slices of [spec 0004](docs/specs/0004-project-memory.md) are released to
-`main`. Slice A, [MIR-368](https://multica.ai/miran248/issues/MIR-368), is the
-store: an extension in the image injects the repository's curated facts and
-lessons into every seat's prompt at run start, and the write discipline, the
-size readback, the revision stamp and its audit keep it honest; it went out with
-[MIR-376](https://multica.ai/miran248/issues/MIR-376). Slice B,
-[MIR-383](https://multica.ai/miran248/issues/MIR-383), is the root graph: a run
-records its evidence under its root — a chat session, a ticket or an epic —
-as the evidence lands, and a sweep classifies a run torn down mid-step as
-orphaned rather than failed; it went out with
-[MIR-385](https://multica.ai/miran248/issues/MIR-385).
-[ADR 0004](docs/adr/0004-project-memory.md) records the decision and supersedes
-two clauses of ADR 0003 without editing it. The graph reads and writes no
-memory content, so a consumer that needs only the store is served by slice A
-alone.
-
-## Project memory
-
-Each repository has a curated memory, one facts document and one lessons
-document in Multica docs, keyed by the repository's normalized `origin` slug.
-The extension in the image resolves the checkout under the run's working
-directory — or, before that checkout exists, the repository the project its
-ticket is filed against names — reads both documents and adds one
-`project-memory` section stating the revisions it read; a missing repository, a
-missing document or any read failure means no section and one line in the run
-log, never a failed run.
-
-- **Entry** — one attributed unit: a fact carries a claim, the command that
-  verified it and its source ticket; a lesson carries trigger → rule →
-  predicted → observed and its source ticket. Both carry a verification status
-  and a date, and an entry without a source ticket is not an entry.
-- **Write discipline** — an implementer appends a fact only after a command
-  proved it; a reviewer appends a lesson only when it writes a blocking
-  finding; the other seats append nothing. `bin/memory` is the only writer and
-  `bin/memory check` enforces the shape.
-- **No byte cap** — facts and lessons are read whole rather than retrieved, and
-  every readback prints how many bytes and entries each holds, so growth is
-  visible. An append is never refused for size and injection never clips one;
-  two entries fold into one before anything is evicted, and an entry evicted
-  twice is tombstoned and never re-added.
-- **Revision** — the pair of document revisions and a short hash of the
-  injected text, stamped on the ticket as `memory-revision`. `bin/memory audit`
-  joins the stamp to the timeline's send-backs and the ticket's usage, so
-  keep-or-drop is a readback rather than an experiment per cycle.
-- **Root and artifact** — a run's root is the ticket, the chat session or the
-  epic it belongs to, and the root's document lists one row per run and the
-  artifacts that run produced. Evidence is appended to a per-run file at fetch
-  time, so a crash keeps everything up to the moment it happened.
-- **Orphan** — a run whose parent ends mid-step is torn down, so no run writes
-  its own final status. A run-status sweep classifies it from the transcripts
-  and marks it orphaned rather than failed; it is not the sandbox orphan sweep
-  (`multica-pi-sbx gc`), which removes a stale sandbox.
-- **Kill switch** — `MULTICA_MEMORY_DISABLE=1` suppresses injection and changes
-  nothing else, which is what makes a memory-off arm comparable.
+The memory slice that spec 0004 carried is retired: it shipped in two parts —
+the store and its injection
+([MIR-368](https://multica.ai/miran248/issues/MIR-368), released by
+[MIR-376](https://multica.ai/miran248/issues/MIR-376)) and the run records
+([MIR-383](https://multica.ai/miran248/issues/MIR-383), released by
+[MIR-385](https://multica.ai/miran248/issues/MIR-385)) — and
+[ADR 0005](docs/adr/0005-repository-docs-as-memory.md) records why the
+repository's own documents replace them.
 
 ## A run
 
@@ -183,9 +137,12 @@ launcher never does.
 
 One locally built image for every repository: Pi, the in-image `multica` CLI,
 git/gh, terraform, wrangler, hcloud, scw, kubectl, Docker CLI and Compose,
-`sudo`, jq, ripgrep and the language toolchains. `multica-pi-sbx image build`
-builds it, saves it, loads it with `sbx template load`, resolves the digest and
-records `pi --version`, `pi --list-models` and Pi's model catalog in
+`sudo`, jq, ripgrep and, beyond the base template's own tools, the toolchain
+manager `asdf` and `just`. It owns no toolchain version: Node, Go and Python
+arrive with the template, and a run installs the toolchain its repository
+declares through the manager. `multica-pi-sbx image build` builds it, saves it,
+loads it with `sbx template load`, resolves the digest and records `pi --version`,
+`pi --list-models` and Pi's model catalog in
 `$XDG_STATE_HOME/sbx/image.json`. Every run names the digest with
 `pullPolicy: never`; a moved tag is refused. A rebuild allocates a new tag and a
 new digest, so on a host whose pin already names a digest a rebuild needs

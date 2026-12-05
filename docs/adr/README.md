@@ -3,21 +3,31 @@
 One decision per file, dated, immutable once accepted. Supersede rather than
 edit.
 
-- [0004 — Project memory: one curated store per repository, injected at run
-  start](0004-project-memory.md)
+- [0005 — Repository docs are the only memory: AGENTS.md, ADRs and
+  specs](0005-repository-docs-as-memory.md)
+  ([MIR-415](https://multica.ai/miran248/issues/MIR-415),
+  [MIR-416](https://multica.ai/miran248/issues/MIR-416)) — accepted;
+  supersedes 0004, which stays in this directory as the decision it was.
+  `AGENTS.md` carries the executable facts, `docs/adr/` the decisions,
+  `docs/specs/` the contracts; nothing is injected into a run's prompt from
+  outside its repository.
+- 0004 — one curated store per repository, injected at run start
   ([MIR-368](https://multica.ai/miran248/issues/MIR-368)) — accepted; released
   to `main` by [MIR-376](https://multica.ai/miran248/issues/MIR-376) and
-  [MIR-385](https://multica.ai/miran248/issues/MIR-385), the store and the root
-  graph. Supersedes two clauses of ADR 0003 without editing it; the contract is
-  [spec 0004](../specs/0004-project-memory.md).
+  [MIR-385](https://multica.ai/miran248/issues/MIR-385). Superseded by
+  [0005](0005-repository-docs-as-memory.md), which records the reversal; its
+  file stays here, and 0005 links it.
 - [0003 — One Docker Sandbox per run, Pi inside, and the `msbx` box
   retired](0003-docker-sandboxes-harness.md)
   ([MIR-332](https://multica.ai/miran248/issues/MIR-332)) — accepted; released
   to `main` as `95c9fc9` and amended by
-  [MIR-340](https://multica.ai/miran248/issues/MIR-340) and
-  [MIR-357](https://multica.ai/miran248/issues/MIR-357). Supersedes ADR 0001
+  [MIR-340](https://multica.ai/miran248/issues/MIR-340),
+  [MIR-357](https://multica.ai/miran248/issues/MIR-357) and
+  [MIR-409](https://multica.ai/miran248/issues/MIR-409). Supersedes ADR 0001
   and ADR 0002; the contract is
-  [spec 0003](../specs/0003-docker-sandboxes-harness.md).
+  [spec 0003](../specs/0003-docker-sandboxes-harness.md), and the third
+  amendment's contract is
+  [spec 0005](../specs/0005-declared-toolchains.md).
 - [0001 — One sandbox namespace per epic on Docker
   Compose](0001-per-epic-sandbox.md)
   ([MIR-178](https://multica.ai/miran248/issues/MIR-178)) — accepted; superseded
