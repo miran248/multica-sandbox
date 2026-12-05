@@ -2,12 +2,14 @@
 # multica-pi-sbx — the Multica runtime profile's command.
 #
 # One Docker Sandbox per run. The launcher resolves the project, the ticket and
-# the run; writes the run overlay last in the global -> per-repository -> run
-# merge; creates the sandbox from the image pin; installs and asserts every
-# toolchain the workdir's .tool-versions declares into the host cache; runs the
-# optional .multica/preflight; execs Pi with the run's argv; streams stdin,
-# stdout and stderr; propagates the exit status; and removes the sandbox on
-# exit, on a failure and on a signal.
+# the run; makes the workdir's checkout task-local over the shared cache it
+# borrows, adding that cache to the mount set read-only; writes the run overlay
+# last in the global -> per-repository -> run merge; creates the sandbox from
+# the image pin; installs and asserts every toolchain the workdir's
+# .tool-versions declares into the host cache; runs the optional
+# .multica/preflight; execs Pi with the run's argv; streams stdin, stdout and
+# stderr; propagates the exit status; and removes the sandbox on exit, on a
+# failure and on a signal.
 #
 # `--version`, `--probe` and `--list-models` answer from the image pin with no
 # project, no checkout and no sandbox. The platform's model-catalog probe
@@ -444,6 +446,273 @@ validate_workdir() {
     esac
 }
 
+# ------------------------------------------------------- the run's checkout ----
+#
+# The daemon hands a run a linked worktree: <workdir>/.git is a one-line pointer
+# at a directory inside the shared bare cache, which is outside the run's mount
+# set. The run can therefore neither write its Git metadata nor, unmounted,
+# reach it at all. The launcher makes the checkout task-local on the host, before
+# the sandbox exists: the pointer becomes a Git directory inside the workdir whose
+# object database borrows the cache's objects through one read-only mount (spec
+# 0003's fourth amendment; ADR 0007).
+#
+# WORKDIR_CACHE is the cache this workdir's checkout borrows, empty when it
+# borrows none. The run overlay gains one read-only row for it and nothing else.
+
+WORKDIR_CACHE=
+# The directory shape is chosen over a second pointer file, because a Git
+# directory inside the workdir is what keeps the daemon's worktree record
+# coherent: on the pinned Git the cache still lists the worktree at its tip and
+# `git worktree prune` finds nothing to prune (ADR 0007).
+CHECKOUT_STAGE=.git.sbx-new
+
+# refuse_checkout is the gate of the amendment. It names the boundary once -- the
+# workdir, the path the pointer names, the cache root it resolved -- and the two
+# presentations a lane meets when an unprepared checkout is handed over, and
+# exits before the sandbox exists. The worktree is left as it was found.
+refuse_checkout() {
+    rc_reason=$1
+    rc_target=$2
+    rc_cache=$3
+    die "the checkout $workdir cannot be made task-local: $rc_reason; its .git points at $rc_target and its cache root is $rc_cache. A run handed that checkout meets 'Operation not permitted' on its first write and 'fatal: not a git repository: $rc_target' on its first read, so the launch stops here: no sandbox is created and Pi does not start"
+}
+
+# host_git_version prints the host Git's major.minor.patch, or nothing when
+# there is none. 2.20 is the floor: `extensions.worktreeConfig` and
+# `git config --worktree` arrive there, and only the major and minor decide it.
+# A distributor's suffix (`git version 2.39.3 (Apple Git-145)`) is dropped, and
+# what is kept is what the refusal names.
+host_git_version() {
+    hgv_out=$(git --version 2>/dev/null) || hgv_out=
+    printf '%s' "$hgv_out" | sed -n 's/.*git version \([0-9][0-9]*\.[0-9][0-9]*\(\.[0-9][0-9]*\)*\).*/\1/p'
+}
+
+host_git_ok() {
+    hgv_ver=$(host_git_version)
+    [ -n "$hgv_ver" ] || return 1
+    hgv_major=${hgv_ver%%.*}
+    hgv_rest=${hgv_ver#*.}
+    hgv_minor=${hgv_rest%%.*}
+    case "$hgv_major" in
+        ''|*[!0-9]*) return 1 ;;
+    esac
+    case "$hgv_minor" in
+        ''|*[!0-9]*) hgv_minor=0 ;;
+    esac
+    if [ "$hgv_major" -gt 2 ]; then
+        return 0
+    fi
+    [ "$hgv_major" -eq 2 ] && [ "$hgv_minor" -ge 20 ]
+}
+
+# alternates_cache prints the cache a Git directory borrows, read from the first
+# entry of its objects/info/alternates. That entry is the only record of the
+# borrow, so the launcher never guesses a cache path and hard-codes no
+# workspaces layout. It fails when the entry names no cache.
+alternates_cache() {
+    ac_file=$1/objects/info/alternates
+    [ -f "$ac_file" ] || return 1
+    ac_entry=$(head -n 1 "$ac_file" 2>/dev/null) || ac_entry=
+    ac_entry=$(printf '%s' "$ac_entry" | sed -e 's/[[:space:]]*$//')
+    [ -n "$ac_entry" ] || return 1
+    case "$ac_entry" in
+        /*) ;;
+        *)
+            # Git resolves a relative entry against the object database it
+            # augments, not against the Git directory.
+            ac_entry=$(cd "$1/objects" && cd "$ac_entry" 2>/dev/null && pwd -P) || return 1
+            ;;
+    esac
+    ac_entry=${ac_entry%/}
+    ac_entry=${ac_entry%/objects}
+    [ -d "$ac_entry/objects" ] || return 1
+    printf '%s' "$ac_entry"
+}
+
+# build_task_local_git fills a staging Git directory beside the pointer, in the
+# order the amendment fixes: the object store before any ref, because Git refuses
+# to write a ref whose object it cannot resolve. It writes no worktree file.
+build_task_local_git() {
+    bt_stage=$1
+    bt_admin=$2
+    bt_cache=$3
+    bt_ref=$4
+    bt_branch=$5
+    bt_tip=$6
+    mkdir -p "$bt_stage/objects/info" "$bt_stage/refs/heads" "$bt_stage/refs/remotes/origin" || return 1
+    printf '%s\n' "$bt_cache/objects" > "$bt_stage/objects/info/alternates" || return 1
+    cp "$bt_admin/HEAD" "$bt_stage/HEAD" || return 1
+    if [ -n "$bt_ref" ]; then
+        git --git-dir="$bt_stage" update-ref "$bt_ref" "$bt_tip" || return 1
+    fi
+    # The branch's upstream is carried so `push` and `pull` address the same
+    # remote without an argument, and the first status reads the tracking form.
+    if [ -n "$bt_branch" ]; then
+        git --git-dir="$bt_stage" update-ref "refs/remotes/origin/$bt_branch" "$bt_tip" || return 1
+    fi
+    bt_url=$(git --git-dir="$bt_cache" config --get remote.origin.url 2>/dev/null) || bt_url=
+    bt_fetch=$(git --git-dir="$bt_cache" config --get remote.origin.fetch 2>/dev/null) || bt_fetch=
+    bt_filemode=$(git --git-dir="$bt_cache" config --get core.filemode 2>/dev/null) || bt_filemode=
+    [ -n "$bt_filemode" ] || bt_filemode=true
+    # config is written fresh, never copied: the cache is bare and the checkout
+    # is not, so the cache's core.* does not describe this repository.
+    git --git-dir="$bt_stage" config --local core.repositoryformatversion 1 || return 1
+    git --git-dir="$bt_stage" config --local core.bare false || return 1
+    git --git-dir="$bt_stage" config --local core.filemode "$bt_filemode" || return 1
+    # This is what makes `git config --worktree` writable under the workdir
+    # instead of into the cache's config (Git 2.20).
+    git --git-dir="$bt_stage" config --local extensions.worktreeConfig true || return 1
+    if [ -n "$bt_url" ]; then
+        git --git-dir="$bt_stage" config --local remote.origin.url "$bt_url" || return 1
+    fi
+    if [ -n "$bt_fetch" ]; then
+        git --git-dir="$bt_stage" config --local remote.origin.fetch "$bt_fetch" || return 1
+    fi
+    if [ -n "$bt_branch" ] && [ -n "$bt_url" ]; then
+        git --git-dir="$bt_stage" config --local "branch.$bt_branch.remote" origin || return 1
+        git --git-dir="$bt_stage" config --local "branch.$bt_branch.merge" "$bt_ref" || return 1
+    fi
+    # An identity the checkout path told an earlier lane to set is carried over;
+    # otherwise the file exists empty so the run can write it.
+    if [ -f "$bt_admin/config.worktree" ]; then
+        cp "$bt_admin/config.worktree" "$bt_stage/config.worktree" || return 1
+    else
+        : > "$bt_stage/config.worktree" || return 1
+    fi
+    # The index is rebuilt from the tip's tree with plumbing, which writes the
+    # index and no worktree file: the daemon's checkout already holds the
+    # content, so the first status reports nothing changed.
+    git --git-dir="$bt_stage" --work-tree="$workdir" read-tree "$bt_tip" || return 1
+}
+
+# prepare_checkout leaves the workdir's checkout task-local and sets
+# WORKDIR_CACHE. A checkout that is already task-local, or that is no checkout at
+# all, is left alone; one this launcher cannot convert refuses the launch before
+# the overlay and the sandbox exist.
+prepare_checkout() {
+    WORKDIR_CACHE=
+    pc_pointer=$workdir/.git
+    if [ -d "$pc_pointer" ]; then
+        # Already task-local: the workdir's own Git directory records whether it
+        # borrows a cache, so a second launch converts nothing and re-prepares
+        # nothing. Only the mount row is derived again, and a staging directory a
+        # crashed launch left beside it is this launcher's own.
+        rm -rf "${workdir:?}/$CHECKOUT_STAGE"
+        if [ -f "$pc_pointer/objects/info/alternates" ]; then
+            pc_cache=$(alternates_cache "$pc_pointer") \
+                || refuse_checkout "its Git directory borrows an object store this host cannot resolve" "$pc_pointer/objects/info/alternates" "unresolved"
+            WORKDIR_CACHE=$pc_cache
+        fi
+        return 0
+    fi
+    if [ ! -f "$pc_pointer" ]; then
+        # No checkout: nothing to prepare and no row to add. A staging directory
+        # left by an interrupted preparation is this launcher's own and is
+        # discarded here, before any new one is built.
+        rm -rf "${workdir:?}/$CHECKOUT_STAGE"
+        return 0
+    fi
+
+    # The pointer names the worktree's admin directory in the cache. A pointer
+    # whose target is absent on this host is the reproduced boundary: the
+    # checkout came from another host, or the cache was removed.
+    pc_target=$(sed -n '1s/^gitdir:[[:space:]]*//p' "$pc_pointer" 2>/dev/null) || pc_target=
+    [ -n "$pc_target" ] \
+        || refuse_checkout "its .git is a file that names no gitdir" "$pc_pointer" "unresolved"
+    case "$pc_target" in
+        /*) ;;
+        *) pc_target=$workdir/$pc_target ;;
+    esac
+    if [ -d "$pc_target" ]; then
+        pc_target=$(cd "$pc_target" && pwd -P)
+    else
+        refuse_checkout "its .git is a pointer whose target does not exist on this host" "$pc_target" "unresolved"
+    fi
+    # A pointer that resolves inside the workdir is already task-local.
+    case "$pc_target" in
+        "$workdir"|"$workdir"/*)
+            if pc_cache=$(alternates_cache "$pc_target"); then
+                WORKDIR_CACHE=$pc_cache
+            fi
+            return 0
+            ;;
+    esac
+
+    # The cache is the directory holding objects/ and refs/: the admin
+    # directory's commondir target, or the admin directory itself when there is
+    # no commondir record.
+    pc_cache=
+    if [ -f "$pc_target/commondir" ]; then
+        pc_common=$(head -n 1 "$pc_target/commondir" 2>/dev/null) || pc_common=
+        pc_common=$(printf '%s' "$pc_common" | sed -e 's/[[:space:]]*$//')
+        case "$pc_common" in
+            '') ;;
+            /*) pc_cache=$pc_common ;;
+            *) pc_cache=$pc_target/$pc_common ;;
+        esac
+        if [ -n "$pc_cache" ] && [ -d "$pc_cache" ]; then
+            pc_cache=$(cd "$pc_cache" && pwd -P)
+        else
+            pc_cache=
+        fi
+    else
+        pc_cache=$pc_target
+    fi
+    pc_cache_ok=0
+    if [ -n "$pc_cache" ] && [ -d "$pc_cache/objects" ]; then
+        pc_cache_ok=1
+    fi
+    if [ "$pc_cache_ok" != "1" ]; then
+        refuse_checkout "the cache its worktree record names is not readable as a Git object store" "$pc_target" "${pc_cache:-unresolved}"
+    fi
+
+    pc_gitver=$(host_git_version)
+    if ! host_git_ok; then
+        refuse_checkout "the host Git is ${pc_gitver:-missing} and 2.20 is the floor for a task-local checkout" "$pc_target" "$pc_cache"
+    fi
+
+    # The branch comes from the admin directory's HEAD, carried verbatim; its tip
+    # is read from the cache, and an unreadable tip is the host-side proxy for a
+    # cache that cannot be mounted read-only.
+    pc_head=$(head -n 1 "$pc_target/HEAD" 2>/dev/null) || pc_head=
+    pc_ref=
+    pc_branch=
+    pc_tip=
+    case "$pc_head" in
+        'ref: '*)
+            pc_ref=${pc_head#ref: }
+            case "$pc_ref" in
+                refs/heads/*) pc_branch=${pc_ref#refs/heads/} ;;
+            esac
+            pc_tip=$(git --git-dir="$pc_cache" rev-parse --verify --quiet "$pc_ref^{commit}" 2>/dev/null) || pc_tip=
+            ;;
+        *)
+            pc_sha=$(printf '%s' "$pc_head" | sed -e 's/[[:space:]]*$//')
+            if [ -n "$pc_sha" ] && git --git-dir="$pc_cache" cat-file -e "$pc_sha^{commit}" 2>/dev/null; then
+                pc_tip=$pc_sha
+            fi
+            ;;
+    esac
+    [ -n "$pc_tip" ] \
+        || refuse_checkout "the branch tip its HEAD names cannot be read from the cache" "$pc_target" "$pc_cache"
+
+    # Build beside the pointer, complete, and only then replace the pointer, so
+    # the conversion either happened or did not.
+    pc_stage=$workdir/$CHECKOUT_STAGE
+    rm -rf "$pc_stage"
+    if ! build_task_local_git "$pc_stage" "$pc_target" "$pc_cache" "$pc_ref" "$pc_branch" "$pc_tip"; then
+        rm -rf "$pc_stage"
+        refuse_checkout "its Git directory could not be written under the workdir" "$pc_target" "$pc_cache"
+    fi
+    pc_pointer_text=$(cat "$pc_pointer")
+    if ! rm -f "$pc_pointer" || ! mv "$pc_stage" "$pc_pointer"; then
+        rm -rf "$pc_stage"
+        printf '%s\n' "$pc_pointer_text" > "$pc_pointer"
+        refuse_checkout "the pointer could not be replaced by its Git directory" "$pc_target" "$pc_cache"
+    fi
+    WORKDIR_CACHE=$pc_cache
+}
+
 # origin_slug normalizes a git origin to <owner>/<repo> (or <repo>). The
 # per-repository credential file is keyed by it.
 origin_slug() {
@@ -666,7 +935,17 @@ validate_layer() {
                 esac
                 ;;
             *)
-                die "the credential layer $file mounts $ws_abs outside the closed set; only the task paths and the credential directories are allowed"
+                # The checkout's cache is the one path the mount set gained, and
+                # it is read-only in every form: a writable cache would let one
+                # task rewrite another's refs and objects (ADR 0007).
+                if [ -n "$WORKDIR_CACHE" ] && [ "$ws_abs" = "$WORKDIR_CACHE" ]; then
+                    case "$ws_ro" in
+                        true|True) ;;
+                        *) die "the checkout's cache $ws_abs must be mounted readOnly: true in $file" ;;
+                    esac
+                else
+                    die "the credential layer $file mounts $ws_abs outside the closed set; only the task paths, the checkout's cache and the credential directories are allowed"
+                fi
                 ;;
         esac
     done < "$WS_CHECK"
@@ -839,6 +1118,11 @@ write_overlay() {
             fi
         done
     fi
+    # The cache the checkout borrows, at its host path and read-only: the run
+    # reads history from it in place and writes nothing into it (ADR 0007).
+    if [ -n "$WORKDIR_CACHE" ]; then
+        emit_workspace "$WORKDIR_CACHE" true
+    fi
 
     # Every run mounts the cache, including one that declares no toolchain: a
     # shim an earlier run left behind then delegates to the image's own tool
@@ -1007,6 +1291,11 @@ cmd_run() {
     workdir=$(pwd -P)
     validate_workdir
     extract_session "$@"
+    # The checkout a run is handed is made task-local here, on the host and before
+    # anything else reads that workdir: the ticket and origin reads below, the run
+    # overlay and the sandbox all see a prepared checkout, and one this launcher
+    # cannot prepare refuses the launch while nothing exists yet.
+    prepare_checkout
 
     # The run key is the tail of MULTICA_TASK_ID, never its head: the id is a
     # UUIDv7, so its first eight hex are the millisecond it was minted and every

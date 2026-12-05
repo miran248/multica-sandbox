@@ -12,14 +12,20 @@ settles keychain sign-in, the image configuration and the cutover runbook — se
 The third amendment ([MIR-409](https://multica.ai/miran248/issues/MIR-409)) moves
 the toolchains out of the image into a per-run install from a host cache — see
 [Amendment](#amendment--a-run-installs-the-toolchains-its-repository-declares).
+The fourth amendment ([MIR-470](https://multica.ai/miran248/issues/MIR-470)) makes
+the checkout a run is handed task-local, over the shared cache mounted read-only
+— see
+[Amendment](#amendment--the-checkout-a-run-is-handed-is-task-local-over-a-read-only-cache).
 Epic: [MIR-332](https://multica.ai/miran248/issues/MIR-332); the first
 amendment's epic is [MIR-340](https://multica.ai/miran248/issues/MIR-340); the
 second amendment's epic is [MIR-357](https://multica.ai/miran248/issues/MIR-357);
 the third amendment's epic is
-[MIR-409](https://multica.ai/miran248/issues/MIR-409).
+[MIR-409](https://multica.ai/miran248/issues/MIR-409); the fourth amendment's
+epic is [MIR-470](https://multica.ai/miran248/issues/MIR-470).
 integration: MIR-332. Integration branch: MIR-332. First amendment integration:
 MIR-340; branch MIR-340. Second amendment integration: MIR-357; branch MIR-357.
-Third amendment integration: MIR-409; branch MIR-409.
+Third amendment integration: MIR-409; branch MIR-409. Fourth amendment
+integration: MIR-470; branch MIR-470.
 Supersedes [ADR 0001](../adr/0001-per-epic-sandbox.md), ADR 0002 (recorded on
 the never-released MIR-270 integration branch) and
 [spec 0001](0001-per-epic-sandbox.md).
@@ -51,11 +57,13 @@ the box are not.
 ## Solution
 
 For every task the daemon launches `multica-pi-sbx`, the runtime profile's
-command. It resolves the project, the ticket and the run; merges a global, a
+command. It prepares the workdir's checkout so the run's Git directory is inside
+the workdir; resolves the project, the ticket and the run; merges a global, a
 per-repository and a generated run overlay; creates one Docker Sandbox from
 the digest-pinned image; mounts the task workdir, the task config root, the
-session dir and the agent dir at their identical absolute paths, and the
-toolchain cache at its fixed guest path; installs and asserts the toolchains the
+session dir, the agent dir and the checkout's cache, the cache read-only, at
+their identical absolute paths — and the toolchain cache at its fixed guest
+path; installs and asserts the toolchains the
 workdir's `.tool-versions` declares; runs the repository's optional
 `.multica/preflight`; execs Pi with the run's argv;
 streams stdin, stdout and stderr; propagates the exit status; and removes the
@@ -220,12 +228,15 @@ third amendment gives below.
 | the agent dir | `additionalWorkspaces` | rw |
 | the toolchain cache, `${XDG_CACHE_HOME:-$HOME/.cache}/sbx/asdf` → `/var/lib/sbx/asdf` | `additionalWorkspaces` | rw |
 | the credential group's `kube/`, `aws/`, `gcloud/` | `additionalWorkspaces` | ro |
+| the checkout's cache, as the workdir's Git directory borrows it (the fourth amendment) | `additionalWorkspaces` | ro |
 
 The workdir, the config root, the session dir and the agent dir exist only when
-their source exists, and the credential rows only when the group does. The cache
-is the exception: the launcher creates it before it creates the sandbox, so
-every run mounts one. A probe run creates no sandbox and therefore mounts none
-of the rows above.
+their source exists, and the credential rows only when the group does. The
+toolchain cache is the exception: the launcher creates it before it creates the
+sandbox, so every run mounts one. The checkout's cache row exists only when the
+workdir's Git directory borrows a cache — a workdir with no checkout, or one
+that already carries its own objects, adds no row. A probe run creates no
+sandbox and therefore mounts none of the rows above.
 The agent dir is `$XDG_STATE_HOME/sbx/agents/<agent-name>` (default
 `~/.local/state/sbx/agents/...`), keyed by `MULTICA_AGENT_NAME` sanitized. It is
 mounted at its host path and the image entrypoint points Pi's home (`~/.pi`) at
@@ -233,10 +244,13 @@ it; the baseline is seeded once from the image, then per-role overlays are
 applied. It is never the host's real `~/.pi`.
 
 There is no `$HOME`, `~/.ssh`, `~/.config`, Docker socket or ambient checkout in
-the sandbox. The sandbox's own Docker daemon is at `/var/run/docker.sock`; the
-host daemon is not reachable.
+the sandbox. The one checkout a run has is the workdir's own, with its Git
+directory inside that workdir; when it borrows the daemon's shared cache, the
+cache is mounted at its host path read-only and is an object store the run reads
+— never a second checkout and never writable. The sandbox's own Docker daemon is
+at `/var/run/docker.sock`; the host daemon is not reachable.
 
-**The cache is the one mount outside path identity.** It is mounted at
+**The toolchain cache is the one mount outside path identity.** It is mounted at
 `/var/lib/sbx/asdf`, not at its host path, and shared read-write by every run on
 the host: a toolchain records absolute paths inside its own tree — rustup's
 settings, the symlinks under a cargo home — so a mirrored path would be valid
@@ -285,7 +299,7 @@ schemaVersion: "1"
 name: sbx-<project>-<ticket>-<run8>
 agent: shell
 workspace: <absolute task workdir>
-additionalWorkspaces: [<config root>, <session dir>, <agent dir>, <credential dirs readOnly>]
+additionalWorkspaces: [<config root>, <session dir>, <agent dir>, <checkout cache readOnly>, <credential dirs readOnly>]
 sandboxOptions:
   template: <pinned digest>
   pullPolicy: never
@@ -308,8 +322,8 @@ layer may add proxy services and environment names; the launcher materializes
 the credential directories into the run layer's mount set. The global layer is
 the shared host defaults. A layer that tries to add a
 repository-controlled host command, write a credential directory, or mount a
-path other than the run's four task paths and the credential dirs is refused
-before `sbx env create` runs.
+path other than the run's four task paths, the checkout's cache read-only and
+the credential dirs is refused before `sbx env create` runs.
 
 `${{ env.projectDir }}` is defined by `sbx` from the command's project directory,
 which is the directory of the first environment path (or the working directory),
@@ -535,6 +549,7 @@ orphan before it creates, so a repeated run cannot accumulate sandboxes.
 | `sbx login` missing or expired | renew once from the keychain token; absent item or refused login: exit 1 naming both recoveries |
 | image pin or template missing | exit 1, name `multica-pi-sbx image build\|load\|pin` |
 | workdir outside `$HOME` or under `~/projects` | exit 1 before create |
+| checkout cannot be made task-local (pointer target absent, cache unreadable, host Git below the floor) | exit 1 before create, name the boundary and the two presentations, leave the worktree untouched |
 | ticket unresolved | exit 1, name the marker, the branch and the fix |
 | run id absent, short or invalid | exit 1 before `read_pin` and `sbx ls`, print the observed `MULTICA_AGENT_NAME` and `MULTICA_TASK_CONFIG_ROOT`, name `SBX_RUN` |
 | name already live | exit 1 before create |
@@ -1037,6 +1052,286 @@ introduced, and none of these is a suite this repository did not already run.
 | 3 | [MIR-412](https://multica.ai/miran248/issues/MIR-412) | — | The launcher side: the cache created and mounted, each declared pair installed and asserted under the lock, and a failure that removes the sandbox and names the pair. |
 | 4 | [MIR-413](https://multica.ai/miran248/issues/MIR-413) | — | This record: the ADR, this amendment, the image README's inventory, and this repository's own `.tool-versions` (`shellcheck 0.10.0`). |
 | 5 | [MIR-414](https://multica.ai/miran248/issues/MIR-414) | — | The release: the three slices to `main`, the image rebuilt and pinned from the result. |
+
+The stage barrier is the platform's and no child carries a manual blocker. The
+merge of this amendment's pull request approves this set.
+
+## Amendment — the checkout a run is handed is task-local over a read-only cache
+
+integration: MIR-470; integration branch MIR-470. Approved when this amendment's
+pull request merges into MIR-470. Epic:
+[MIR-470](https://multica.ai/miran248/issues/MIR-470). Decision:
+[ADR 0007](../adr/0007-the-task-local-checkout.md).
+
+This amendment changes what a run is handed: the checkout's Git directory moves
+inside the task workdir and borrows the daemon's shared cache through one
+read-only mount, so a lane can stage, commit, fetch and set its worktree identity
+without the cache becoming writable. It keeps the approved direction — one
+sandbox per run, the overlay merge and its order, a closed mount set judged by
+`validate_layer`, the preflight and its place in the run, the probes, the digest
+pin, the credential delivery, the egress rule and the orphan sweep are unchanged,
+and no argument changes meaning. It is a real change after the freeze the MIR-409
+slice latched, so a new epic owns it. The sentence it replaces — "There is no
+`$HOME`, `~/.ssh`, `~/.config`, Docker socket or ambient checkout in the
+sandbox" — is edited above together with the mount-set table, so neither reads
+against the other, and the table gains exactly one row.
+
+### What a run is handed
+
+The daemon creates the workdir as a linked worktree: `<workdir>/.git` is a file
+whose one line points into the shared cache
+(`<workspaces-root>/.repos/<workspace>/<repo>-<hash>.git/worktrees/<name>`), and
+the run's mount set is closed around the workdir. The cache is therefore outside
+the workdir, outside the mount set, and — because nothing mounts it — invisible
+to the run. Reads fail as `fatal: not a git repository: <path>`; where a cache
+were mounted writable, writes would fail as `Operation not permitted`. Both are
+the same boundary: the run's Git metadata does not resolve inside its own
+workdir.
+
+After this amendment the launcher hands over a checkout whose Git directory
+resolves inside the task workdir:
+
+- `<workdir>/.git` is a **directory**, not a pointer. Nothing else about the
+  checkout changes: the same files, at the same paths, with the same modes, at
+  the daemon's branch tip.
+- `HEAD` is the daemon's: a symbolic `refs/heads/<branch>` at the cache's tip, or
+  the sha it was detached at.
+- The index reads clean, so `git status --short --branch` prints
+  `## <branch>...origin/<branch>` with no ahead or behind segment, and the
+  daemon's tip is what both ends of that line name. The tracking segment is the
+  one difference from the line the daemon's own linked worktree printed
+  (`## <branch>`): the branch's upstream is carried, so `push` and `pull`
+  address the same remote without an argument, and the line stays the clean
+  tracking form until the run commits.
+- The branch's `origin` is the cache's own: `remote.origin.url` and
+  `remote.origin.fetch` are carried from the cache's `config`, and nothing else
+  from it.
+- The object database is the run's own directory plus the cache's objects, read
+  through the alternates mechanism.
+
+What the run may **write**, all of it under the workdir: its index, the objects
+it makes, its refs, `FETCH_HEAD`, `.git/config`, and `config.worktree` — the file
+`git config --worktree` writes. What it may only **read**: the cache's objects,
+its refs and its `config`. No lock is taken in the cache, no ref in it is
+rewritten, no object is added to it, and a run cannot see another run's objects,
+stash or refs beyond the cache the daemon itself maintains.
+
+So `add`, `commit`, `fetch` and `config --worktree` behave as they do in any
+repository, and the harness's warning about the shared stash list becomes
+unreachable rather than dangerous: the stash lives in the cache, and the cache is
+read-only.
+
+### The host-side preparation
+
+The launcher prepares the checkout, not the daemon, and it does so on the host
+before the sandbox exists — it already resolves the workdir's branch and `origin`
+on the host, and it already owns the mount set. The preparation runs immediately
+after the workdir is validated and before any other read of that workdir, before
+the run overlay is written, and long before `sbx env create` and the preflight.
+
+1. **Read the pointer.** If `<workdir>/.git` is a directory, the checkout is
+   already task-local and step 3 decides the row; steps 2 and 4 are skipped and
+   nothing is converted. If it is a file, its `gitdir: <path>` must resolve to a
+   directory that exists on this host — otherwise the launch fails (§The failure
+   that must not reach a run). A pointer that resolves inside the workdir is
+   already task-local and is left alone.
+2. **Resolve the cache.** The pointer names the worktree's admin directory; that
+   directory's `commondir` file names the cache root — the bare repository the
+   daemon maintains — or, in a shape with no `commondir`, the named directory is
+   the cache itself. The cache is the directory that holds `objects/` and
+   `refs/`. Its path is what the mount row carries, so the launcher derives it
+   from the checkout it was handed and hard-codes no workspaces layout.
+3. **Decide the mount row.** When there is no pointer to convert — a plain
+   checkout, or one already prepared by an earlier launch —
+   `<workdir>/.git/objects/info/alternates` is read instead: its first entry is
+   the cache, and its absence means the run borrows no cache and the mount set
+   gains no row. The launcher never guesses a cache path, and the workdir's own
+   Git directory is what records that it borrows one.
+4. **Build the task-local Git directory beside the pointer**, complete, before
+   the pointer is replaced, in this order — the object store is wired before any
+   ref is written, because Git refuses to write a ref whose object it cannot
+   resolve (`trying to write ref '<ref>' with nonexistent object <sha>`):
+   - `objects/info/alternates` holding the cache's `objects/` directory as one
+     absolute host path — absolute because the workdir and the cache are mounted
+     at their host paths inside the sandbox, so the same line resolves on both
+     sides;
+   - `HEAD` carried verbatim from the admin directory's `HEAD`;
+   - `refs/heads/<branch>` at the cache's tip for that branch, written with
+     `git update-ref`, and `refs/remotes/origin/<branch>` at the same sha, so
+     the first status reads `## <branch>...origin/<branch>` and a later one
+     reads `[ahead N]` after the run's first commit;
+   - `config` written fresh, not copied: `core.repositoryformatversion = 1`,
+     `core.bare = false`, `core.filemode` from the cache's own value,
+     `extensions.worktreeConfig = true`, `remote.origin.url` and
+     `remote.origin.fetch` copied from the cache's `config`, and
+     `branch.<branch>.remote = origin` with
+     `branch.<branch>.merge = refs/heads/<branch>`. The cache's `core.*` is not
+     inherited, because the cache is bare and the checkout is not;
+   - `config.worktree`, created empty unless the admin directory already carries
+     one — an identity the checkout path told the lane to set — in which case its
+     contents are carried over. `extensions.worktreeConfig` is what makes
+     `git config --worktree` writable into that file and nothing else the run
+     writes;
+   - the index, rebuilt from the tip's tree with a plumbing command that writes
+     the index and no worktree file (`git read-tree`): the daemon's checkout
+     already holds the content, so the first status refreshes stat information
+     and reports nothing changed.
+5. **Replace the pointer with the directory**, only once every piece is in place,
+   and leave the rest of the worktree untouched. The admin directory in the cache
+   is not edited, moved, pruned or removed: the cache is read-only in this
+   contract, and the daemon's `worktrees/<name>` record stays exactly as the
+   daemon wrote it.
+
+**Git features and the version floor.** The preparation relies on
+`objects/info/alternates`, `git read-tree`, `git update-ref`, the `commondir`
+record of a linked worktree, and `extensions.worktreeConfig` with
+`git config --worktree`. The last of those is the newest feature used and it
+arrives in Git 2.20, so **2.20 is this contract's floor for the host Git that
+runs the launcher**. The pinned image carries Git 2.53.0
+(`image/manifest.json`, asserted by the build), which satisfies it inside the
+run, and this host's Git 2.53.0 satisfies it on the launcher side. The
+preparation therefore needs no tool the image or the host lacks, and this
+amendment asks for no image change. A host Git below the floor, or none at all,
+fails the launch with the boundary message naming the version it found: an
+unprepared checkout must never be handed over.
+
+### Continuity
+
+The preparation is idempotent and self-describing. A second launch on the same
+workdir finds `<workdir>/.git` a directory, so it converts nothing, rewrites
+nothing and re-prepares nothing: the branch, the index and the commits the
+earlier run made are exactly what the earlier run left. Only the mount row is
+derived again, from the alternates entry — the workdir's Git directory is what
+records that it borrows a cache, so the launcher needs no marker file and no
+record outside the checkout.
+
+A half-built directory left by an interrupted preparation is discarded by the
+next launch, before it builds its own, so a crash cannot leave two candidates
+beside one another; the pointer is unreplaced until the new directory is
+complete, so the conversion either happened or did not.
+
+What the daemon sees, and what the confirming read must show:
+
+- The daemon's `repo checkout` bookkeeping is untouched — the task context marker,
+  the recorded branch and the cache's `worktrees/<name>` record are as the daemon
+  wrote them. Because `<workdir>/.git` is now a Git directory where the record
+  says its worktree is, Git still agrees with the daemon: on the pinned Git
+  2.53.0, listing worktrees in the cache still shows the path at its tip and
+  `git worktree prune` finds nothing to prune. The launcher neither prunes nor
+  rewrites that record.
+- A second `multica repo checkout` on the same path must report the checkout
+  **kept**, not restarted, and the run's own commit must still be reachable
+  through `git log` in the workdir afterwards. That is the confirming read, and
+  the delivery and the release record its output. A restart instead of "kept" is
+  a daemon-side behaviour this slice cannot change: it is recorded as a finding
+  against the contract at the release readback, never patched from here.
+
+### The failure that must not reach a run
+
+The launcher refuses a checkout it cannot make task-local, before Pi starts, and
+the refusal is the point of the amendment rather than an edge case. It fires when
+
+- the pointer names a directory that does not exist on this host (the reproduced
+  boundary: the checkout came from another host, the cache was removed, or a
+  copied workdir carries a foreign path);
+- the pointer resolves but is not a workable Git directory — no `objects/`, no
+  `commondir` target, unreadable;
+- the cache is unreadable, or the branch's tip cannot be read from it with a
+  `git cat-file`-level read — the host-side proxy for "cannot be mounted
+  read-only";
+- the host Git is missing or below the floor; or
+- writing the new Git directory under the workdir fails.
+
+The message names the boundary once — the workdir, the path the pointer names,
+the cache root it resolved — and names the two presentations a run would
+otherwise meet: `Operation not permitted` on the first write and
+`fatal: not a git repository: <path>` on the first read. It exits 1 before
+`sbx env create`, so no sandbox is created and no run overlay is left behind, and
+it neither deletes nor converts the worktree it could not convert: the worktree
+is left exactly as found, minus a half-built directory the launcher itself made.
+
+This gate sits immediately after the workdir validation, before the ticket and
+`origin` reads of that workdir, before the overlay is written, and before the
+sandbox exists. The preflight runs inside the sandbox and never sees an
+unprepared checkout. `--probe` and `--list-models` create no sandbox and prepare
+nothing.
+
+### What stays closed
+
+- The cache is never writable: no `readOnly: false` row for it anywhere, no
+  per-repository exception, no `validate_layer` allowance for a writable cache.
+  `validate_layer` accepts exactly the resolved cache read-only and refuses that
+  path mounted read-write, and it refuses every path outside the set as it does
+  today.
+- The mount set gains this one path and nothing else; the toolchain cache, the
+  four task paths and the credential directories are what they were.
+- No daemon change is made or assumed: `repo checkout`'s worktree preparation and
+  its bookkeeping stay as upstream `multica-ai/multica` has them, and the
+  daemon-side variant of this contract — task-local metadata prepared inside
+  `repo checkout` itself — is the upstream change this slice removes the need to
+  wait for.
+- No image change: Git 2.53.0 is already pinned and carries every feature used,
+  so no manifest key and no digest moves.
+- No repository or GitHub setting is touched.
+- The preparation rewrites no tracked file and changes no mode in the worktree,
+  so a run's working tree is still the daemon's checkout, and `git status`
+  cannot report a change the launcher introduced.
+
+### Testing this amendment
+
+The seams are the ones the repository already has and no new one is introduced:
+the launcher's process boundary (the fake `sbx` and fake `multica` on `PATH`),
+the filesystem layout of the overlays and run records, and a repository fixture.
+The fixture becomes the shape the daemon produces: a bare cache repository with a
+branch, plus a linked worktree created with `git worktree add`, handed to the
+launcher as a workdir. Git runs for real against it, so the assertions are about
+Git's own answers, not about a stub.
+
+The repository's own check — `shellcheck` over the file list in
+`.github/workflows/ci.yml`, `tests/run.sh` and `tests/image.sh` — covers the
+launcher and needs no Docker, `sbx` or sandbox. `tests/run.sh` asserts:
+
+- after a launch, `<workdir>/.git` is a directory and `git -C <workdir>
+  rev-parse --git-dir` answers `.git`; `git status --short --branch` prints
+  `## <branch>...origin/<branch>` with no ahead or behind segment and a clean
+  tree, and `HEAD` is the cache's tip; after a commit in the fixture the same
+  command prints `## <branch>...origin/<branch> [ahead 1]`;
+- `objects/info/alternates` names the cache's `objects`, `remote.origin.url` is
+  the cache's, and `git config --worktree user.name <name>` succeeds and is read
+  back from `config.worktree`;
+- `git add -A` and `git commit` succeed in the fixture workdir, and the fixture
+  cache's `git show-ref` and `git count-objects -v` are identical before and
+  after while the new objects are under the workdir;
+- the run overlay carries exactly one added row — the cache at its host path with
+  `readOnly: true` — beside the credential rows, and no `readOnly: false` row for
+  it appears anywhere;
+- `validate_layer` refuses a credential layer that mounts the cache read-write
+  and any layer that mounts a path outside the set, before `sbx env create`;
+- a second launch writes nothing under the workdir (a `find .git -newer` marker
+  finds nothing), the commit made between the two launches is still `HEAD`, and
+  the fixture cache's `worktrees/<name>` record is byte-identical;
+- a pointer naming an absent path exits 1 with a message naming the boundary and
+  both presentations, and the fake `sbx` log holds no `env create`;
+- a workdir with no `.git`, or with a plain `.git` directory and no alternates,
+  gains no cache row and has its Git directory left untouched.
+
+What only a host can confirm is the epic's `host: general` step, reported on the
+delivery ticket and re-read at the release: the four commands inside a real
+sandbox (`git add`, `git commit`, `git fetch origin <ref>`,
+`git config --worktree user.name`) with their output; the cache's `refs` and
+`git count-objects -v` unchanged on the host before and after that run; a second
+`multica repo checkout` on the same path reporting the checkout kept; and the
+cache's `worktrees/<name>` record still listed. A sandboxed lane can create no
+nested sandbox, so none of that is a lane's acceptance and none of it is claimed
+from the fixture.
+
+### Proposed breakdown (MIR-470)
+
+| Stage | Ticket | Blocked by | Delivers |
+| --- | --- | --- | --- |
+| 1 | [MIR-471](https://multica.ai/miran248/issues/MIR-471) | — | This amendment, the mount-set edit it goes with, the failure-mode row, [ADR 0007](../adr/0007-the-task-local-checkout.md) and the `AGENTS.md` facts; approved by its pull request merging into MIR-470. |
+| 2 | [MIR-472](https://multica.ai/miran248/issues/MIR-472) | — | The launcher: the pointer read and the conversion, the read-only cache row, the closed set's one new path, the fail-fast gate, and the `tests/run.sh` cases over a cache-and-worktree fixture. |
+| 3 | [MIR-473](https://multica.ai/miran248/issues/MIR-473) | — | The release: the slice squashed to `main`, `MIR-470` deleted, and the confirming read — four commands in a real sandbox, the cache unchanged on the host, a second `repo checkout` kept — recorded from the released launcher. |
 
 The stage barrier is the platform's and no child carries a manual blocker. The
 merge of this amendment's pull request approves this set.
