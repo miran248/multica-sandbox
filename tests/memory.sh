@@ -1070,9 +1070,9 @@ done
 # cancelled before it ever reached review. The recorded baseline — "13 of 40
 # delivered tickets ... 22 send-backs, 0.55 per ticket" — counted that cancelled
 # ticket in its denominator; the audit counts the delivered column, so the same
-# records read 39 and 0.56. The reconciliation is stated in `docs/README.md`,
-# and the checks below pin the three copies of the reading (the help, the docs
-# and this fixture) so they cannot drift apart again.
+# records read 39 and 0.56. The reconciliation is stated in `--help`, and the
+# checks below pin the two copies of the reading (the help and this fixture) so
+# they cannot drift apart again.
 # ---------------------------------------------------------------------------
 
 AUDIT=$WORK/audit
@@ -1128,8 +1128,6 @@ check "audit counts the delivered column, so the cancelled ticket is not a row" 
     test -z "$(grep -F 'MIR-102' "$WORK/out")"
 check "audit reproduces the documented reading of the recorded records" \
     grep -Fq 'summary: 39 delivered tickets, 13 with at least one send-back, 22 send-backs, 0.56 per ticket, 39 unstamped' "$WORK/out"
-check "the reading the audit prints is the one the docs state" \
-    grep -Fq '39 delivered tickets, 13 with at least one send-back, 22 send-backs, 0.56 per ticket' "$REPO/docs/README.md"
 help_of "$WORK/help.txt"
 check "the reading the audit prints is the one the help states" \
     grep -Fq '39 delivered tickets, 13 with at least one send-back, 22 send-backs, 0.56 per ticket' \

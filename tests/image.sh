@@ -187,12 +187,9 @@ while IFS= read -r verb; do
 done < "$WORK/extension-verbs.txt"
 check "the memory writer is a shell script" \
     contains '#!/bin/sh' "$REPO/image/agent/baseline/agent/bin/memory"
-check "the memory writer is documented" \
-    contains 'bin/memory' "$REPO/docs/README.md"
-check "the extension is documented" \
-    contains "project-memory" "$REPO/docs/README.md"
-check "the kill switch is documented" \
-    contains 'MULTICA_MEMORY_DISABLE=1' "$REPO/docs/README.md"
+# The writer, the extension and the kill switch have no documentation here any
+# more: the documents that described them were retired with ADR 0005, and the
+# check that asserts their absence belongs to the ticket that removes them.
 
 # ---------------------------------------------------------------------------
 # The injection: what the section carries, and what a failure looks like.
