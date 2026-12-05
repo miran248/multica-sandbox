@@ -14,11 +14,14 @@ third. Both mismatches are silent: nothing in the run compares a declaration wit
 the tool that executes. `just` is missing although two repositories have a
 `justfile`, and `pnpm` is carried although no repository uses it.
 
-The image's contract caused this. "Nothing is installed at run time; a missing or
-moved tool is an image change for every project" makes the image the owner of
-every toolchain version, so it must hold a second copy of a version another
-repository owns — a copy that can only drift, and that changes for every project
-at once when one project's pin moves.
+The image's contract caused this. The contract spec says "No runtime install.
+The sandbox installs nothing for the harness: every package, extension and
+toolchain version is in the image manifest. A missing runtime is an image
+change, not a project change", and the image README repeats it as "a missing
+runtime is an image change for every project, never a run-time install." That
+makes the image the owner of every toolchain version, so it must hold a second
+copy of a version another repository owns — a copy that can only drift, and that
+changes for every project at once when one project's pin moves.
 
 ## Solution
 
@@ -79,14 +82,17 @@ same repository starts without downloading anything.
 `linux-{amd64,arm64}` release artifact, its sha256 in the manifest and a build
 assertion on `asdf --version`. No plugin code is vendored: the launcher adds a
 plugin from the asdf plugin index on first use and the mounted cache keeps it.
-`node_version`, `rust_version` and `pnpm_version` leave the manifest;
-`asdf_version` and `just_version` join it.
+`rust_version` and `pnpm_version` leave the manifest, and `asdf_version` and
+`just_version` join it. `node_version` stays: Node is the base template's, the
+image installs none and asserts and labels the version it carries (D7).
 
 **D2 — the cache is one host directory at a fixed guest path.** Host
 `${XDG_CACHE_HOME:-$HOME/.cache}/sbx/asdf`, created by the launcher, mounted
 read-write at `/var/lib/sbx/asdf`. Fixed rather than mirrored because a toolchain
 records absolute paths inside its own tree — rustup's settings and the symlinks
-under a cargo home — so a mirrored path would differ on every host.
+under a cargo home — so a mirrored path would differ on every host. The ADR's
+closed mount set gains this one entry, read-write and shared by every run on the
+host.
 
 **D3 — the shims lead PATH.** The image's PATH starts with the cache's `shims`
 directory, and the image sets `ASDF_DATA_DIR` to the same constant path, so the
@@ -97,7 +103,8 @@ image behaves as today until a run installs something.
 writes `/home/agent/.tool-versions` naming each tool it carries as `system`
 (`nodejs`, `golang`, `python`). A repository's own file wins; for a repository
 that declares nothing, a shim left behind by an earlier run delegates to the
-image's binary. No version number is written anywhere in the image.
+image's binary. No version number goes into that file; the versions the image
+does assert and label are the base template's own (D7).
 
 **D5 — rust comes from the index's `rust` plugin, run as it ships.** Its install
 is rustup-init with `--default-toolchain $ASDF_INSTALL_VERSION --profile
@@ -118,8 +125,8 @@ silent "declared but no plugin ⇒ exit 0" is unreachable. `--probe` and
 `--list-models` create no sandbox and take no part in it.
 
 **D7 — what leaves the image.** The Rust stage and its copies,
-`rustup component add`, pnpm in every form, the node/rust/pnpm version tracking
-in manifest, args, assertions and labels, the README rows, the contract spec's
+`rustup component add`, pnpm in every form, the rust and pnpm version tracking in
+manifest, args, assertions and labels, the README rows, the contract spec's
 toolchain sentence and the ADR's contents list. The Node, Go and Python versions
 stay asserted and labelled as what the base template carries.
 
@@ -157,8 +164,9 @@ declaration cannot be satisfied, and what the build refuses to ship.
   repository's `just` recipes; a run in a repository with no `.tool-versions`
   prints the image's Node; a second run in the first repository installs nothing.
 
-The two seams are the ones this repository already tests at — the image probe and
-the launcher suite against the fake sandbox. No new seam is introduced.
+The two suites are the ones this repository already runs — `tests/image.sh` and
+the launcher suite against the fake sandbox. No new seam is introduced: the real
+sandbox run is checked against the pin the release records, not in a suite.
 
 ## Out of Scope
 
