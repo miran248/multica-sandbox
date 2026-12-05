@@ -9,11 +9,17 @@ released to `main` as `f1cb3d6`
 The second amendment ([MIR-357](https://multica.ai/miran248/issues/MIR-357))
 settles keychain sign-in, the image configuration and the cutover runbook — see
 [Amendment](#amendment--keychain-sign-in-image-configuration-and-the-cutover).
+The third amendment ([MIR-409](https://multica.ai/miran248/issues/MIR-409)) moves
+the toolchains out of the image into a per-run install from a host cache — see
+[Amendment](#amendment--a-run-installs-the-toolchains-its-repository-declares).
 Epic: [MIR-332](https://multica.ai/miran248/issues/MIR-332); the first
 amendment's epic is [MIR-340](https://multica.ai/miran248/issues/MIR-340); the
-second amendment's epic is [MIR-357](https://multica.ai/miran248/issues/MIR-357).
+second amendment's epic is [MIR-357](https://multica.ai/miran248/issues/MIR-357);
+the third amendment's epic is
+[MIR-409](https://multica.ai/miran248/issues/MIR-409).
 integration: MIR-332. Integration branch: MIR-332. First amendment integration:
 MIR-340; branch MIR-340. Second amendment integration: MIR-357; branch MIR-357.
+Third amendment integration: MIR-409; branch MIR-409.
 Supersedes [ADR 0001](../adr/0001-per-epic-sandbox.md), ADR 0002 (recorded on
 the never-released MIR-270 integration branch) and
 [spec 0001](0001-per-epic-sandbox.md).
@@ -48,8 +54,10 @@ For every task the daemon launches `multica-pi-sbx`, the runtime profile's
 command. It resolves the project, the ticket and the run; merges a global, a
 per-repository and a generated run overlay; creates one Docker Sandbox from
 the digest-pinned image; mounts the task workdir, the task config root, the
-session dir and the agent dir at their identical absolute paths; runs the
-repository's optional `.multica/preflight`; execs Pi with the run's argv;
+session dir and the agent dir at their identical absolute paths, and the
+toolchain cache at its fixed guest path; installs and asserts the toolchains the
+workdir's `.tool-versions` declares; runs the repository's optional
+`.multica/preflight`; execs Pi with the run's argv;
 streams stdin, stdout and stderr; propagates the exit status; and removes the
 sandbox.
 
@@ -187,8 +195,10 @@ profile's `command_name`; the daemon discovers its version with `--version`.
 
 ### The mount set and path identity
 
-The sandbox mounts exactly these host paths, each at its identical absolute
-path inside the sandbox (no `target:` override):
+The sandbox mounts exactly these host paths. All but one are mounted at their
+identical absolute path inside the sandbox, with no `target:` override; the
+toolchain cache is mounted at its fixed guest path instead, for the reason the
+third amendment gives below.
 
 | Path | Layer | Mode |
 | --- | --- | --- |
@@ -196,9 +206,14 @@ path inside the sandbox (no `target:` override):
 | `MULTICA_TASK_CONFIG_ROOT` | `additionalWorkspaces` | rw |
 | the session dir (`dirname(--session)`) | `additionalWorkspaces` | rw |
 | the agent dir | `additionalWorkspaces` | rw |
+| the toolchain cache, `${XDG_CACHE_HOME:-$HOME/.cache}/sbx/asdf` → `/var/lib/sbx/asdf` | `additionalWorkspaces` | rw |
 | the credential group's `kube/`, `aws/`, `gcloud/` | `additionalWorkspaces` | ro |
 
-The first four exist only when their source exists; a probe run mounts none.
+The workdir, the config root, the session dir and the agent dir exist only when
+their source exists, and the credential rows only when the group does. The cache
+is the exception: the launcher creates it before it creates the sandbox, so
+every run mounts one. A probe run creates no sandbox and therefore mounts none
+of the rows above.
 The agent dir is `$XDG_STATE_HOME/sbx/agents/<agent-name>` (default
 `~/.local/state/sbx/agents/...`), keyed by `MULTICA_AGENT_NAME` sanitized. It is
 mounted at its host path and the image entrypoint points Pi's home (`~/.pi`) at
@@ -208,6 +223,15 @@ applied. It is never the host's real `~/.pi`.
 There is no `$HOME`, `~/.ssh`, `~/.config`, Docker socket or ambient checkout in
 the sandbox. The sandbox's own Docker daemon is at `/var/run/docker.sock`; the
 host daemon is not reachable.
+
+**The cache is the one mount outside path identity.** It is mounted at
+`/var/lib/sbx/asdf`, not at its host path, and shared read-write by every run on
+the host: a toolchain records absolute paths inside its own tree — rustup's
+settings, the symlinks under a cargo home — so a mirrored path would be valid
+only on the host that installed it and the cache would not be reusable. The
+image, not the launcher, owns the two constants that reach it: `PATH` begins
+with `/var/lib/sbx/asdf/shims` and `ASDF_DATA_DIR` is that path, so neither the
+launcher nor a preflight exports them and an empty cache contributes nothing.
 
 **Daemon reach.** The in-image Multica CLI addresses the daemon at
 `127.0.0.1:$MULTICA_DAEMON_PORT`, which inside the sandbox is the sandbox
@@ -338,10 +362,15 @@ It runs from the task workdir, as the sandbox's agent user, with the sandbox's
 environment and its own Docker daemon. It may start Compose services, seed a
 database, start a `kubectl port-forward`, or run any image tool
 (`docker`, `docker compose`, `sudo`, `kubectl`, `terraform`, `wrangler`,
-`hcloud`, `scw`, `git`, `gh`, `jq`, `rg`, the language toolchains). Its stdout
-and stderr stream to the run's log. A non-zero exit fails the run before Pi
-starts; the sandbox is removed and the launch exits non-zero. When it is
-absent, the launcher starts Pi directly and the agent takes over.
+`hcloud`, `scw`, `git`, `gh`, `jq`, `rg`, `just`, asdf and the toolchains it
+manages). Its stdout and stderr stream to the run's log. A non-zero exit fails
+the run before Pi starts; the sandbox is removed and the launch exits non-zero.
+When it is absent, the launcher starts Pi directly and the agent takes over.
+
+Installing a toolchain is not the preflight's step. The launcher installs and
+asserts every pair the workdir's `.tool-versions` declares before the preflight
+starts, so a preflight that needs a declared toolchain finds it on `PATH` and a
+repository gains no second install path through its preflight.
 
 The preflight runs no host command. It cannot reach the host filesystem beyond
 the mount set, the host Docker daemon or a credential directory. It gets the
@@ -391,9 +420,12 @@ One locally built image for every repository, pinned by digest.
   pinned packages (`pi-subagents` and `pi-web-access`); the in-image `multica`
   CLI at the workspace version; git, gh, jq, ripgrep, socat, ca-certificates;
   terraform, wrangler, hcloud, scw, kubectl; Docker CLI and Compose; `sudo`;
-  the workspace's language toolchains (Node with pnpm, Rust with rustfmt and
-  clippy, Go matching the product module, Python 3); the entrypoint; the
-  baseline agent dir and role overlays.
+  asdf pinned, `just` pinned, and `/home/agent/.tool-versions` naming `nodejs`,
+  `golang` and `python` as `system` with no version; the entrypoint; the
+  baseline agent dir and role overlays. It carries no toolchain of its own: Go,
+  Node and Python are the base template's, asserted and labelled as the
+  template's, and a repository that declares a version gets that one through
+  asdf instead.
 - **Baseline settings.** `image/agent/baseline/agent/settings.json` carries the
   compaction override for the 1M-window DeepSeek models: `reserveTokens`
   200000 and `keepRecentTokens` 100000 for `deepseek/deepseek-flash` and
@@ -418,9 +450,14 @@ One locally built image for every repository, pinned by digest.
   unless `--force`, and it records the replaced digest as rollback material. A
   missing pin or an image that `sbx` cannot resolve fails the launch with the
   build/load instruction.
-- **No runtime install.** The sandbox installs nothing for the harness: every
-  package, extension and toolchain version is in the image manifest. A missing
-  runtime is an image change, not a project change.
+- **The build pins the mechanism; the run installs the declarations.** Every
+  version the build owns is in the image manifest — Pi, its packages, the CLIs,
+  asdf and `just` — and nothing else installs for the harness. A toolchain is not
+  the image's to own: a run installs and asserts exactly the `tool version` pairs
+  its workdir's `.tool-versions` names, into the host cache, before the preflight
+  and before Pi. A declaration it cannot satisfy fails the run naming the tool
+  and the version; a repository that declares nothing keeps the base template's
+  own tools. A moved pin is one repository's change and needs no image rebuild.
 
 ### Probes
 
@@ -824,7 +861,7 @@ scriptable second half.
 The image carries `pi-web-access` in its pinned package set beside
 `pi-subagents`. Both are installed at build time from a pinned URL and sha256,
 recorded in the image manifest, and loaded by the baseline settings by path;
-nothing installs a package at run time. The build asserts the installed
+no Pi package is installed at run time. The build asserts the installed
 versions and the image's package label names both.
 
 The baseline settings tune compaction for the 1M-window models. For
@@ -891,3 +928,97 @@ published `backlog` before that pull request leaves `spec_progress`; the release
 child is last and final-stage. The two stage-2 children are independent — image
 versus launcher — and the release waits for both. The stage barrier is the
 platform's; there is no cross-slice blocker in this slice.
+
+## Amendment — a run installs the toolchains its repository declares
+
+integration: MIR-409; integration branch MIR-409. Approved when this
+amendment's pull request merges into MIR-409. Epic:
+[MIR-409](https://multica.ai/miran248/issues/MIR-409); the contract it records is
+[spec 0005](0005-declared-toolchains.md).
+
+This amendment changes the mount set, the image's contents and the one invariant
+about installing at run time. It keeps the approved direction: one sandbox per
+run, the overlay merge and its order, the preflight and its place in the run, the
+probes, the digest pin, the credential delivery, the egress rule and the orphan
+sweep are unchanged, and no argument changes meaning. It is a real change after
+the freeze the MIR-332 slice latched, so a new epic owns it; the two sentences it
+replaces — "No runtime install" and "a project's toolchain comes from the image" —
+are superseded and quoted in spec 0005's problem statement.
+
+### The cache
+
+The mount set gains one read-write path, and it is the only entry that is not at
+its host path: the toolchain cache, host
+`${XDG_CACHE_HOME:-$HOME/.cache}/sbx/asdf`, mounted at `/var/lib/sbx/asdf`, shared
+by every run on that host.
+
+Fixed rather than mirrored because a toolchain records absolute paths inside its
+own tree — rustup's settings and the symlinks under a cargo home — so an install
+made under a mirrored path would be valid only on the host that made it. Shared
+because the point is a second run starting without a download: a declared Rust
+version is about 1.5 GB, a declared Node version about 230 MB, and the cache is
+one directory that `rm -rf` reclaims. The cost is stated, not hidden: a run can
+write a toolchain another run later executes, and the version assertion catches a
+wrong version, not a tampered binary.
+
+The image, not the launcher, carries the two constants that reach the cache:
+`PATH` begins with `/var/lib/sbx/asdf/shims` and `ASDF_DATA_DIR` is that path.
+Neither the launcher nor a preflight exports them, and an empty cache contributes
+nothing, so the image behaves as it did before until a run installs something.
+
+### The image's contents
+
+The image carries the manager and `just`, and no toolchain it owns:
+
+- asdf, pinned, its sha256 in the manifest and a build assertion on
+  `asdf --version`. No plugin code is vendored: the launcher adds a plugin from
+  the asdf plugin index on first use, into the cache.
+- `just`, pinned the same way. It is a tool, not a toolchain: no repository pins
+  it, and one that later does gets the plugin path.
+- `/home/agent/.tool-versions`, naming `nodejs`, `golang` and `python` as
+  `system` and carrying no version digit — the fallback that makes a shim left by
+  an earlier run delegate to the base template's binary.
+- No Rust stage, no `rustup component add`, no pnpm, and no Node, Rust or pnpm
+  toolchain version pinned in the manifest. The Node, Go and Python versions stay
+  asserted and labelled because they are what the base template carries.
+
+### The run's install
+
+After the sandbox exists and before the preflight and before Pi, the launcher
+reads `<workdir>/.tool-versions` on the host and, per `tool version` pair, adds
+the plugin (idempotent), installs under `flock` on a lock file inside the cache,
+and asserts with `asdf where`. A failure uninstalls the pair, removes the sandbox
+and exits naming the tool and the version, so asdf's silent "declared but no
+plugin ⇒ exit 0" is unreachable. A workdir with no `.tool-versions` costs one
+file test; `--probe` and `--list-models` create no sandbox and run none of it.
+
+The preflight keeps its place in the run and loses a responsibility: installing a
+toolchain is the launcher's step, never the preflight's, so a preflight that needs
+a declared toolchain finds it installed and a repository gains no second install
+path. There are still exactly two ways a toolchain arrives in a sandbox — with
+the base template the image extends, and with the run's install.
+
+### Testing this amendment
+
+The seams are the ones the repository already has, and spec 0005's Testing
+Decisions are the list: the build's assertions on `asdf --version`,
+`just --version` and the fallback file; `tests/image.sh` for the manifest, the
+shims entry of `PATH`, the absence of Rust, pnpm and the retired version keys, and
+the versionless fallback; the launcher suite against the fake sandbox for the
+plugin-add → install → assert order, the lock, the skip when the file is absent
+and the failure path that removes the sandbox; and one real sandbox from the
+pinned image, where a declared version is the one that runs. No new seam is
+introduced, and none of these is a suite this repository did not already run.
+
+### Proposed breakdown (MIR-409)
+
+| Stage | Ticket | Blocked by | Delivers |
+| --- | --- | --- | --- |
+| 1 | [MIR-410](https://multica.ai/miran248/issues/MIR-410) | — | [spec 0005](0005-declared-toolchains.md), the contract this amendment records; approved by its pull request merging into MIR-409. |
+| 2 | [MIR-411](https://multica.ai/miran248/issues/MIR-411) | — | The image side: asdf and `just` pinned, the shims entry and `ASDF_DATA_DIR`, the versionless fallback file, and Rust, pnpm and the retired versions gone. |
+| 3 | [MIR-412](https://multica.ai/miran248/issues/MIR-412) | — | The launcher side: the cache created and mounted, each declared pair installed and asserted under the lock, and a failure that removes the sandbox and names the pair. |
+| 4 | [MIR-413](https://multica.ai/miran248/issues/MIR-413) | — | This record: the ADR, this amendment, the image README's inventory, and this repository's own `.tool-versions` (`shellcheck 0.10.0`). |
+| 5 | [MIR-414](https://multica.ai/miran248/issues/MIR-414) | — | The release: the three slices to `main`, the image rebuilt and pinned from the result. |
+
+The stage barrier is the platform's and no child carries a manual blocker. The
+merge of this amendment's pull request approves this set.
