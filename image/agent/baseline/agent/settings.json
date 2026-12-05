@@ -19,5 +19,39 @@
   "packages": [
     "/opt/sbx/pi-packages/node_modules/pi-subagents",
     "/opt/sbx/pi-packages/node_modules/pi-web-access"
-  ]
+  ],
+  "subagents": {
+    "agentOverrides": {
+      "claude-code": {
+        "disabled": true
+      },
+      "claude-code-writer": {
+        "disabled": true
+      },
+      "codex-exec": {
+        "disabled": true
+      },
+      "codex-exec-writer": {
+        "disabled": true
+      },
+      "cursor-agent": {
+        "disabled": true
+      },
+      "cursor-agent-writer": {
+        "disabled": true
+      },
+      "reviewer": {
+        "advertise": true
+      },
+      "scout": {
+        "advertise": true
+      },
+      "delegate": {
+        "advertise": true
+      },
+      "worker": {
+        "advertise": true
+      }
+    }
+  }
 }
