@@ -226,7 +226,8 @@ for adapter in claude-code claude-code-writer codex-exec codex-exec-writer \
 done
 # Each enabled native is asserted by name and by value, so no native stays
 # unadvertised and none of them is both advertised and disabled.
-for native in reviewer scout delegate worker researcher evidence-auditor oracle; do
+for native in reviewer scout delegate worker researcher evidence-auditor \
+    oracle; do
     check "the baseline advertises $native to the parent prompt" \
         contains "\"$native\":{\"advertise\":true" "$FLAT"
     check "the baseline leaves $native enabled" \

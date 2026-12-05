@@ -51,6 +51,15 @@
       },
       "worker": {
         "advertise": true
+      },
+      "researcher": {
+        "advertise": true
+      },
+      "evidence-auditor": {
+        "advertise": true
+      },
+      "oracle": {
+        "advertise": true
       }
     }
   }
