@@ -41,8 +41,9 @@ CHILD_PID=
 # path's shims/ entry and sets ASDF_DATA_DIR to it, so the launcher exports
 # neither (D3).
 ASDF_MOUNT=/var/lib/sbx/asdf
-# The install lock, inside the cache: two runs on the same host install one
-# toolchain at a time instead of racing in the shared tree (D6).
+# The install lock, inside the cache: two runs on the same host mutate the
+# shared tree one pair at a time instead of racing a plugin clone or an install
+# against each other (D6).
 ASDF_LOCK=$ASDF_MOUNT/install.lock
 
 : "${HOME:?multica-pi-sbx: HOME is not set}"
@@ -933,14 +934,17 @@ run_preflight() {
 # D6). `asdf install` skips a declared tool with no plugin silently, so the
 # plugin is added first and `asdf where` is the assertion: a pair that cannot be
 # installed stops the run with the pair named, and leaves nothing behind in the
-# cache for the next run to trust.
+# cache for the next run to trust. The plugin clone and the install both take
+# the cache's lock: they are the two steps that write the shared tree.
 install_toolchains() {
     versions=$workdir/.tool-versions
     [ -f "$versions" ] || return 0
     # The file is read on fd 3, so the install's stdin stays the run's, and a
     # comment or a blank line declares nothing. asdf's format allows several
-    # versions on one line, so a line declares one pair per version.
-    while IFS= read -r line <&3; do
+    # versions on one line, so a line declares one pair per version. A last line
+    # with no trailing newline is still a declaration: asdf reads it, and its
+    # tools are the ones that run.
+    while IFS= read -r line <&3 || [ -n "$line" ]; do
         line=${line%%#*}
         # The split is the point: the first field is the tool and every other
         # field a version it must install. asdf's format allows several versions
@@ -952,7 +956,7 @@ install_toolchains() {
         shift
         for version in "$@"; do
             # The install step is not interactive: it never reads the run's input.
-            if ! run_in_sandbox asdf plugin add "$tool" </dev/null; then
+            if ! run_in_sandbox flock "$ASDF_LOCK" asdf plugin add "$tool" </dev/null; then
                 toolchain_failed "$tool" "$version" "asdf plugin add $tool"
             fi
             if ! run_in_sandbox flock "$ASDF_LOCK" asdf install "$tool" "$version" </dev/null; then
