@@ -6,8 +6,8 @@ five seats (`general`, `planner`, `implementer`, `reviewer`, `release`): Pi, the
 pinned Pi packages, the baseline agent dir and role overlays, the Linux Multica
 CLI, the infrastructure CLIs, the toolchain manager and `just`. It owns no
 toolchain version: a run installs the ones its repository declares. There is
-no registry, no per-repository image and no pull; the harness installs nothing
-at run time, and a toolchain is not the harness.
+no registry, no per-repository image and no pull; everything the image installs
+happens at build time, and a toolchain is not the harness.
 
 ```
 image/
@@ -93,7 +93,7 @@ What a run installs: exactly the `tool version` pairs its workdir's
 `shims` directory, so an installed tool wins over the base template's. The run
 adds each plugin from the asdf index and asserts each install before the agent
 starts; a declaration it cannot satisfy fails the run, naming the tool and the
-version. The manager itself is the only tool the build installs.
+version. The manager itself is the only toolchain the build installs.
 
 The image extends the pinned `docker/sandbox-templates:shell-docker` template
 (the engine-enabled variant). It carries the non-root `agent` user with

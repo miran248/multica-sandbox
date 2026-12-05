@@ -861,7 +861,7 @@ scriptable second half.
 The image carries `pi-web-access` in its pinned package set beside
 `pi-subagents`. Both are installed at build time from a pinned URL and sha256,
 recorded in the image manifest, and loaded by the baseline settings by path;
-nothing installs a package at run time. The build asserts the installed
+no Pi package is installed at run time. The build asserts the installed
 versions and the image's package label names both.
 
 The baseline settings tune compaction for the 1M-window models. For
@@ -995,8 +995,8 @@ file test; `--probe` and `--list-models` create no sandbox and run none of it.
 The preflight keeps its place in the run and loses a responsibility: installing a
 toolchain is the launcher's step, never the preflight's, so a preflight that needs
 a declared toolchain finds it installed and a repository gains no second install
-path. There are still exactly two ways a tool arrives in a sandbox — the image
-build and the run's install.
+path. There are still exactly two ways a toolchain arrives in a sandbox — with
+the base template the image extends, and with the run's install.
 
 ### Testing this amendment
 
