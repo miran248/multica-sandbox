@@ -22,6 +22,26 @@ before the agent starts, so there is no other install step.
 `bin/multica-pi-sbx --probe` and a real sandbox from the pinned image are the
 delivery and release steps, not the check.
 
+## Supported platform
+
+`linux/arm64` is the supported platform for now. The pin is an arm64 image,
+and an `image build` for `linux/amd64` on this host cannot finish: it fails
+inside the pinned base image's GNU tar under amd64 emulation (`Function not
+implemented`), while the same archive extracts there with Python's `tarfile`
+and with an older `tar` — so the wall is the host's emulation, not the manifest
+or the Dockerfile. Decision:
+[MIR-455](https://multica.ai/miran248/issues/MIR-455), 2026-12-05.
+
+- An image or ops ticket on this host needs one arm64 build and pin. It does
+  not need a two-platform build, and must not claim one.
+- A ticket that wants an amd64 build names the host or CI that can build it,
+  and does not assume this host can.
+- `image/manifest.json` keeps its amd64 pins and the Dockerfile its per-arch
+  args; `validate_manifest` and `tests/image.sh` keep asserting them. Those
+  entries are retained for a future x86_64 host or CI and are not
+  build-verified here — they are an option, not a promise. Removing them is its
+  own decision and ticket.
+
 ## Traps
 
 - Every version, image and checksum the build uses lives in
