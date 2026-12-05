@@ -1,6 +1,6 @@
 # multica-sandbox
 
-Routing only — agent behavior comes from the workspace agent contract.
+This file is the repository's memory of executable facts, traps and routes; agent behavior comes from the workspace agent contract.
 
 - Knowledge index: [docs/README.md](docs/README.md)
 - Vocabulary: [GLOSSARY.md](GLOSSARY.md); decisions: [docs/adr/](docs/adr/); approved specs: [docs/specs/](docs/specs/)
@@ -9,7 +9,42 @@ Routing only — agent behavior comes from the workspace agent contract.
   documents are the only memory: this file for executable facts, traps and
   routes; `docs/adr/` for decisions; `docs/specs/` for contracts. Nothing is
   injected into a run's prompt from outside its repository.
-- Verification: `shellcheck bin/multica-pi-sbx`, `tests/run.sh`,
-  `bin/multica-pi-sbx --probe`, and a real sandbox from the pinned image on
-  macOS 15 or Linux
 - This repository owns the launcher, the image and the spec. A project's stack is declared in its own repository and started by its `.multica/preflight` inside the sandbox.
+
+## How to check a change
+
+The check is `shellcheck` over the file list in `.github/workflows/ci.yml` plus
+`tests/run.sh` and `tests/image.sh`. None of the three needs Docker, `sbx` or a
+sandbox, so a change is verifiable wherever it is written. A new shell file is
+unlinted until that list names it. `bin/multica-pi-sbx --probe` and a real
+sandbox from the pinned image are the delivery and release steps, not the check.
+
+## Traps
+
+- Every version, image and checksum the build uses lives in
+  `image/manifest.json`. The Dockerfile takes them as build args and asserts
+  each one at the end of the build, so a missing or moved tool fails the build
+  rather than a run. Change a version there, never in the Dockerfile.
+- The run overlay passes `SBX_AGENT_DIR`. `image/entrypoint.sh` seeds that
+  directory from `/opt/sbx/agent/baseline` whenever the image digest changes,
+  clears the image's `agent/extensions` and `agent/bin` trees before copying,
+  applies `roles/<role>/` over it, and symlinks `~/.pi` at it. Those two trees
+  are the image's, not the seat's: a digest change replaces them whole, so an
+  extension a seat adds there is gone at the next image change — keep durable
+  state (sessions, credentials, project state) outside them. Pi's global
+  directory is therefore `$SBX_AGENT_DIR/agent`, so a global extension is
+  `$SBX_AGENT_DIR/agent/extensions/<name>/`.
+- Only `MULTICA_*` host variables reach the run overlay, plus `MULTICA_CLI_PATH`
+  pointing at the in-image CLI. A host variable named anything else is absent
+  inside the sandbox, so a value that has to cross is a launcher change.
+
+## Review classes
+
+- Never create a real workspace object to learn an output shape: agents have no
+  document or folder delete, so the object outlives the experiment. Carry the
+  shape as a fixture instead.
+- Gate a seed on the image digest, not on a marker's presence: a marker records
+  that a seed happened, never which image produced it, so a corrected file
+  never reaches the seats that have run longest.
+- Check extension code against the pinned package's own types, not a stub: a
+  stub accepts a field or a hook the API never sends, and the defect passes CI.
