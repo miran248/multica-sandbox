@@ -3,10 +3,11 @@
 #
 # One Docker Sandbox per run. The launcher resolves the project, the ticket and
 # the run; writes the run overlay last in the global -> per-repository -> run
-# merge; creates the sandbox from the image pin; runs the optional
-# .multica/preflight; execs Pi with the run's argv; streams stdin, stdout and
-# stderr; propagates the exit status; and removes the sandbox on exit, on a
-# failure and on a signal.
+# merge; creates the sandbox from the image pin; installs and asserts every
+# toolchain the workdir's .tool-versions declares into the host cache; runs the
+# optional .multica/preflight; execs Pi with the run's argv; streams stdin,
+# stdout and stderr; propagates the exit status; and removes the sandbox on
+# exit, on a failure and on a signal.
 #
 # `--version`, `--probe` and `--list-models` answer from the image pin with no
 # project, no checkout and no sandbox. The platform's model-catalog probe
@@ -33,6 +34,16 @@ PROBE_PREFIX=sbx-pi-probe-
 PI_RPC_DISCOVERY_REQUESTS='{"id":"multica-state","type":"get_state"}
 {"id":"multica-models","type":"get_available_models"}'
 CHILD_PID=
+# The toolchain cache's guest path. One host directory is mounted there
+# read-write, fixed rather than mirrored because a toolchain records absolute
+# paths inside its own tree, so a mirrored path would differ on every host
+# (docs/specs/0005-declared-toolchains.md, D2). The image leads PATH with this
+# path's shims/ entry and sets ASDF_DATA_DIR to it, so the launcher exports
+# neither (D3).
+ASDF_MOUNT=/var/lib/sbx/asdf
+# The install lock, inside the cache: two runs on the same host install one
+# toolchain at a time instead of racing in the shared tree (D6).
+ASDF_LOCK=$ASDF_MOUNT/install.lock
 
 : "${HOME:?multica-pi-sbx: HOME is not set}"
 
@@ -58,8 +69,10 @@ usage: multica-pi-sbx [harness args...]
        multica-pi-sbx bootstrap [--check] [--repo <owner>/<repo>]...
 
 A run resolves the project, the ticket and the run, creates one Docker Sandbox
-named sbx-<project>-<ticket>-<run8>, runs .multica/preflight when present,
-execs Pi, streams the run, propagates the exit status and removes the sandbox.
+named sbx-<project>-<ticket>-<run8>, installs the toolchains the workdir's
+.tool-versions declares into the host cache, runs .multica/preflight when
+present, execs Pi, streams the run, propagates the exit status and removes the
+sandbox.
 
 bootstrap installs sbx when it is missing, verifies the login, installs the one
 global ** TCP egress rule and creates the global and per-repository credential
@@ -74,6 +87,12 @@ state_root() {
 
 config_root() {
     printf '%s' "${XDG_CONFIG_HOME:-$HOME/.config}/sbx"
+}
+
+# asdf_cache is the host side of the toolchain cache: one directory, shared by
+# every run on the host, removable with rm -rf (spec 0005, D2).
+asdf_cache() {
+    printf '%s' "${XDG_CACHE_HOME:-$HOME/.cache}/sbx/asdf"
 }
 
 sanitize() {
@@ -632,6 +651,14 @@ emit_workspace() {
     printf '  - path: %s\n    readOnly: %s\n' "$(yaml_quote "$1")" "$2" >> "$WS_FILE"
 }
 
+# emit_workspace_at mounts a host path at a different guest path, the one
+# override the mount set needs: the toolchain cache is fixed in the guest so a
+# toolchain's recorded absolute paths hold on every host (spec 0005, D2).
+emit_workspace_at() {
+    printf '  - path: %s\n    target: %s\n    readOnly: %s\n' \
+        "$(yaml_quote "$1")" "$(yaml_quote "$2")" "$3" >> "$WS_FILE"
+}
+
 extract_block() {
     file=$1
     key=$2
@@ -721,6 +748,13 @@ write_overlay() {
     : > "$ENV_FILE"
     : > "$WS_FILE"
 
+    # The toolchain cache exists before the sandbox so the mount has a source.
+    # It outlives the run and is shared by every run on the host (spec 0005,
+    # D2), so it is created here and never removed with the sandbox.
+    ASDF_CACHE=$(asdf_cache)
+    mkdir -p "$ASDF_CACHE" || die "cannot create the toolchain cache $ASDF_CACHE"
+    chmod 700 "$ASDF_CACHE"
+
     env | LC_ALL=C sort | while IFS= read -r entry; do
         key=${entry%%=*}
         value=${entry#*=}
@@ -776,6 +810,11 @@ write_overlay() {
             fi
         done
     fi
+
+    # Every run mounts the cache, including one that declares no toolchain: a
+    # shim an earlier run left behind then delegates to the image's own tool
+    # through the image's versionless fallback file (spec 0005, D3/D4).
+    emit_workspace_at "$ASDF_CACHE" "$ASDF_MOUNT" false
 
     secrets_block=
     bindings_block=
@@ -871,16 +910,68 @@ exec_pi() {
     fi
 }
 
-run_preflight() {
+# run_in_sandbox runs a command inside the run's sandbox with the run's layers,
+# from the workdir. The preflight and the toolchain install both use it.
+run_in_sandbox() {
     if [ -f "$GLOBAL_LAYER" ] && [ -f "$REPO_LAYER" ]; then
-        sbx env exec --name "$SANDBOX" -w "$workdir" "$GLOBAL_LAYER" "$REPO_LAYER" "$RUN_OVERLAY" -- sh -e ./.multica/preflight
+        sbx env exec --name "$SANDBOX" -w "$workdir" "$GLOBAL_LAYER" "$REPO_LAYER" "$RUN_OVERLAY" -- "$@"
     elif [ -f "$GLOBAL_LAYER" ]; then
-        sbx env exec --name "$SANDBOX" -w "$workdir" "$GLOBAL_LAYER" "$RUN_OVERLAY" -- sh -e ./.multica/preflight
+        sbx env exec --name "$SANDBOX" -w "$workdir" "$GLOBAL_LAYER" "$RUN_OVERLAY" -- "$@"
     elif [ -f "$REPO_LAYER" ]; then
-        sbx env exec --name "$SANDBOX" -w "$workdir" "$REPO_LAYER" "$RUN_OVERLAY" -- sh -e ./.multica/preflight
+        sbx env exec --name "$SANDBOX" -w "$workdir" "$REPO_LAYER" "$RUN_OVERLAY" -- "$@"
     else
-        sbx env exec --name "$SANDBOX" -w "$workdir" "$RUN_OVERLAY" -- sh -e ./.multica/preflight
+        sbx env exec --name "$SANDBOX" -w "$workdir" "$RUN_OVERLAY" -- "$@"
     fi
+}
+
+run_preflight() {
+    run_in_sandbox sh -e ./.multica/preflight
+}
+
+# install_toolchains installs and asserts every toolchain the workdir declares,
+# after the sandbox exists and before the preflight and the agent (spec 0005,
+# D6). `asdf install` skips a declared tool with no plugin silently, so the
+# plugin is added first and `asdf where` is the assertion: a pair that cannot be
+# installed stops the run with the pair named, and leaves nothing behind in the
+# cache for the next run to trust.
+install_toolchains() {
+    versions=$workdir/.tool-versions
+    [ -f "$versions" ] || return 0
+    # The file is read on fd 3, so the install's stdin stays the run's, and a
+    # comment or a blank line declares nothing. asdf's format allows several
+    # versions on one line, so a line declares one pair per version.
+    while IFS= read -r line <&3; do
+        line=${line%%#*}
+        # The split is the point: the first field is the tool and every other
+        # field a version it must install. asdf's format allows several versions
+        # on one line.
+        # shellcheck disable=SC2086
+        set -- $line
+        [ "$#" -ge 2 ] || continue
+        tool=$1
+        shift
+        for version in "$@"; do
+            # The install step is not interactive: it never reads the run's input.
+            if ! run_in_sandbox asdf plugin add "$tool" </dev/null; then
+                toolchain_failed "$tool" "$version" "asdf plugin add $tool"
+            fi
+            if ! run_in_sandbox flock "$ASDF_LOCK" asdf install "$tool" "$version" </dev/null; then
+                toolchain_failed "$tool" "$version" "asdf install $tool $version"
+            fi
+            if ! run_in_sandbox asdf where "$tool" "$version" </dev/null; then
+                toolchain_failed "$tool" "$version" "asdf where $tool $version"
+            fi
+        done
+    done 3< "$versions"
+}
+
+toolchain_failed() {
+    # A failed install can leave a partial tree behind, and `asdf where` would
+    # then pass on the next run: remove the pair so the shared cache keeps no
+    # half-installed toolchain (spec 0005, D6).
+    run_in_sandbox asdf uninstall "$1" "$2" </dev/null >/dev/null 2>&1 || true
+    remove_sandbox
+    die "the declared toolchain $1 $2 could not be installed: $3 failed in the sandbox; the sandbox was removed and Pi did not start"
 }
 
 cmd_run() {
@@ -1014,6 +1105,8 @@ cmd_run() {
         remove_sandbox
         die "sbx env create failed; the partial sandbox was removed"
     fi
+
+    install_toolchains
 
     if [ -f "$workdir/.multica/preflight" ]; then
         if ! run_preflight; then
