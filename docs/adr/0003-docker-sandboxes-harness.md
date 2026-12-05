@@ -1,6 +1,11 @@
 # 0003 — One Docker Sandbox per run, Pi inside, and the `msbx` box retired
 
-Status: accepted. Revision 2 (2026-12-01) renamed the launcher's command to
+Status: accepted. Revision 3 (2026-12-05) moves the toolchains out of the image
+into a per-run install from a host cache: decision 2 gains that cache as the one
+added read-write mount and decision 8 stops claiming Rust and pnpm, as "Toolchain
+revision" records. It rides [MIR-409](https://multica.ai/miran248/issues/MIR-409)
+and the contract is [spec 0005](../specs/0005-declared-toolchains.md).
+Revision 2 (2026-12-01) renamed the launcher's command to
 `multica-pi-sbx` and moved the profile registration to the per-machine absolute
 path; revision 1's launcher decision is recorded under "Launcher revision".
 Epic: [MIR-332](https://multica.ai/miran248/issues/MIR-332); revision 2 rides
@@ -49,12 +54,19 @@ state.
    `sbx env create`, then `sbx env exec -- pi "$@"`, then `sbx rm`. Pi and the
    in-image Multica CLI run inside; nothing runs the harness on the host. A
    sandbox belongs to a run, not to a ticket, a chat or an epic.
-2. **The mount set is closed, at identical absolute paths.** The task workdir,
-   `MULTICA_TASK_CONFIG_ROOT`, the session dir and the agent dir are mounted
-   read-write at the same absolute path inside the sandbox; the credential
-   groups' `kube/`, `aws/` and `gcloud/` directories are mounted read-only.
-   There is no host `$HOME`, no `~/.ssh`, no `~/.config`, no host Docker socket
-   and no ambient checkout.
+2. **The mount set is closed: four paths at their own absolute path, one at a
+   fixed guest path.** The task workdir, `MULTICA_TASK_CONFIG_ROOT`, the session
+   dir and the agent dir are mounted read-write at the same absolute path inside
+   the sandbox; the credential groups' `kube/`, `aws/` and `gcloud/` directories
+   are mounted read-only. The toolchain cache is the one added read-write path
+   and the only entry whose guest path differs from its host path:
+   `${XDG_CACHE_HOME:-$HOME/.cache}/sbx/asdf` on the host, mounted at
+   `/var/lib/sbx/asdf`, shared by every run on that host. Fixed rather than
+   mirrored because a toolchain records absolute paths inside its own tree —
+   rustup's settings and the symlinks under a cargo home — so a mirrored path
+   would differ on every host and an install would be reusable only on the host
+   that made it. There is no host `$HOME`, no `~/.ssh`, no `~/.config`, no host
+   Docker socket and no ambient checkout.
 3. **The overlays merge global → per-repo → run.** Three `sbxenv.yaml` layers,
    passed in that order, with the later file overriding the earlier one
    (Compose `-f` semantics). The run layer is generated per run, outside every
@@ -87,9 +99,13 @@ state.
    `docker/sandbox-templates:shell-docker` template, because the non-root
    `agent` user with sudo and the in-sandbox Docker Engine exist only in the
    engine-enabled template variants; on top it carries Pi, the in-image
-   `multica` CLI, terraform, wrangler, hcloud, scw, kubectl, jq, ripgrep, Rust
-   and pnpm. The run names the digest with `pullPolicy: never`; a moved tag is
-   refused. There is no registry and no per-repository image.
+   `multica` CLI, terraform, wrangler, hcloud, scw, kubectl, jq, ripgrep, the
+   pinned asdf manager and `just`. It carries no toolchain it owns: a run
+   installs the `tool version` pairs its workdir's `.tool-versions` declares
+   through asdf into the cache, and a repository that declares nothing keeps the
+   base template's own Go, Node and Python. The run names the digest with
+   `pullPolicy: never`; a moved tag is refused. There is no registry and no
+   per-repository image.
 9. **The launcher is `multica-pi-sbx`, a POSIX shell script.** It resolves the
    project, the ticket and the run, writes the run overlay, creates the
    sandbox, runs the preflight, execs Pi, removes the sandbox, propagates the
@@ -168,7 +184,7 @@ state.
   a host harness.
 - A microVM per run costs more than a container: boot time, disk and a private
   Docker daemon for every task. That is the price of the isolation boundary.
-- Everything a sandbox installs or builds dies with it, except the four mounted
+- Everything a sandbox installs or builds dies with it, except the five mounted
   paths and the read-only credential directories. A stateful database must be
   outside; a throwaway one must be seedable from a fixture.
 - `**` egress is broad. The host proxy still applies credential injection and
@@ -177,8 +193,13 @@ state.
 - The in-image Multica CLI still hard-codes `127.0.0.1` for the daemon, so the
   image entrypoint keeps a loopback forwarder to `host.docker.internal`. The
   identical workdir path is what makes the daemon's reply path resolve.
-- A project's toolchain comes from the image, not the host. A missing runtime
-  is an image change for every project.
+- A project's toolchain comes from the repository's own `.tool-versions`, not
+  from the image and not from the host: a run installs the declared pairs into
+  the cache before the agent starts, and a declaration it cannot satisfy fails
+  the run naming the tool and the version. A moved pin is one repository's
+  change. A shared cache means a run can write a toolchain another run later
+  executes; the version assertion catches a wrong version, not a tampered
+  binary.
 - Mount ownership over virtiofs is a property to measure, not assume: the
   delivery records the host UID, the sandbox UID and the owner of a file
   written through the workdir on macOS and Linux before the release.
@@ -222,3 +243,50 @@ A bare `sbx-*` launcher name reads as part of Docker's `sbx` CLI, which is the
 tool the launcher drives, and collides with any other `sbx-*` tool on the host.
 Namespacing the command under `multica-pi-` says whose launcher it is and what
 it drives, at the cost of one reinstall and one profile call.
+
+## Toolchain revision
+
+Revision 3, from [MIR-409](https://multica.ai/miran248/issues/MIR-409), where
+[spec 0005](../specs/0005-declared-toolchains.md) carries the contract. It
+changes decision 2's mount set and decision 8's contents list, and nothing else:
+the overlay merge and its order, one sandbox per run, the preflight and its
+place in the run, the probes, the digest pin, the credential delivery, the egress
+rule and the orphan sweep are unchanged, and no argument changes meaning. It is a
+real change after the freeze this ADR's own consequences latch, so a new epic
+owns it.
+
+**The cache.** The mount set gains one read-write path, and it is the one entry
+not at its host path: `${XDG_CACHE_HOME:-$HOME/.cache}/sbx/asdf` on the host,
+mounted at `/var/lib/sbx/asdf`, shared by every run on that host. Fixed rather
+than mirrored because a toolchain records absolute paths inside its own tree —
+rustup's settings and the symlinks under a cargo home — so an install made under
+a mirrored path would be valid only on the host that made it. Shared because the
+point is a second run starting without a download: a declared Rust version is
+about 1.5 GB and a declared Node version about 230 MB, and one directory that
+`rm -rf` reclaims. What that costs is stated rather than hidden: a run can write a
+toolchain another run later executes.
+
+**The image.** It carries the mechanism and no toolchain it owns: asdf pinned
+with its sha256 in the manifest and a build assertion, `just` pinned the same
+way, `PATH` beginning with the cache's `shims` directory, `ASDF_DATA_DIR` set to
+the cache path, and a versionless `/home/agent/.tool-versions` naming `nodejs`,
+`golang` and `python` as `system`. Rust, `rustup component add` and pnpm leave it
+in every form, together with the Node, Rust and pnpm toolchain versions the
+manifest used to pin. The Node, Go and Python versions stay asserted and labelled
+because they are the base template's.
+
+**The run.** After the sandbox exists and before the preflight and Pi, the
+launcher reads `<workdir>/.tool-versions` on the host and, per `tool version`
+pair, adds the plugin, installs under `flock` on a lock file inside the cache, and
+asserts with `asdf where`. A failure uninstalls the pair, removes the sandbox and
+exits naming the tool and the version, so asdf's silent "declared but no plugin ⇒
+exit 0" is unreachable. A workdir with no `.tool-versions` costs one file test.
+Installing a toolchain is the launcher's step, never the preflight's: a preflight
+that needs a declared toolchain finds it already installed.
+
+### Rejected alternative — a per-repository image or a toolbox catalog
+
+Both multiply build, pin and rollback by repository to solve what one manager and
+one shared cache solve once. The repository already rejected per-repository
+images; a toolbox catalog would be the same multiplication with a registry in
+front of it.
