@@ -6,7 +6,7 @@ approved it at a commit.
 - [0006 — The repository records the operator state `main`
   owes](0006-operator-state.md)
   ([MIR-461](https://multica.ai/miran248/issues/MIR-461)) — approved by the merge
-  of its pull request as `ae1b031` on `MIR-459`, and promoted to `main` by
+  of its pull request as `ae1b031` on `MIR-459`, and released to `main` by
   [MIR-465](https://multica.ai/miran248/issues/MIR-465). The `Operator state`
   section of [AGENTS.md](../AGENTS.md) records the expected state, the step, the
   read and the last snapshot; nothing verifies it. Decision:

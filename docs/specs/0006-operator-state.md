@@ -4,9 +4,9 @@ Status: approved by the merge of this specification's pull request as
 `ae1b031` on `MIR-459` — [MIR-461](https://multica.ai/miran248/issues/MIR-461),
 whose pull request
 [#59](https://github.com/miran248/multica-sandbox/pull/59) was reviewed at
-`3303ddd`. The release child
-[MIR-465](https://multica.ai/miran248/issues/MIR-465) is the slice's only path to
-`main`; nothing here is on `main` yet.
+`3303ddd`. Released to `main` by
+[MIR-465](https://multica.ai/miran248/issues/MIR-465), the slice's only path from
+`MIR-459`.
 Epic: `MIR-459`. `integration: MIR-459` — forked from `main` at `e0ff7fe`.
 Decision: [ADR 0006](../adr/0006-the-operator-state-record-lives-in-the-repository.md), new.
 

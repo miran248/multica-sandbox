@@ -6,8 +6,10 @@ edit.
 - [0006 — The operator state record lives in the repository](0006-the-operator-state-record-lives-in-the-repository.md)
   ([MIR-461](https://multica.ai/miran248/issues/MIR-461)) — accepted; approved
   by the merge of its specification's pull request into `MIR-459`, which is the
-  epic that owns this read. `AGENTS.md` carries the expected state, the step,
-  the read and the last read's snapshot; nothing verifies it.
+  epic that owns this read, and released to `main` by
+  [MIR-465](https://multica.ai/miran248/issues/MIR-465). `AGENTS.md` carries the
+  expected state, the step, the read and the last read's snapshot; nothing
+  verifies it.
 - [0005 — Repository docs are the only memory: AGENTS.md, ADRs and
   specs](0005-repository-docs-as-memory.md)
   ([MIR-415](https://multica.ai/miran248/issues/MIR-415),
