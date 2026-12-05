@@ -1018,6 +1018,12 @@ memory read
 check "read exits 0" test "$STATUS" -eq 0
 check "read names both documents and their revisions" \
     grep -Fq 'memory — miran248/multica-sandbox (facts) — revision 1' "$WORK/out"
+check "read states how many bytes and entries the facts document holds" \
+    grep -Eq '\(facts\) — revision 1, [0-9]+ bytes, 2 entries' "$WORK/out"
+check "read states how many bytes and entries the lessons document holds" \
+    grep -Eq '\(lessons\) — revision 1, [0-9]+ bytes, 1 entries' "$WORK/out"
+check "read names no budget" \
+    test "$(printf '%s%s' "$OUT" "$ERR" | grep -ci 'budget')" -eq 0
 check "read carries the facts text" \
     grep -Fq 'The checks are shellcheck over every shell file' "$WORK/out"
 check "read carries the lessons text" \

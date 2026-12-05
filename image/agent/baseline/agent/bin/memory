@@ -333,6 +333,10 @@ file_bytes() {
     LC_ALL=C wc -c < "$1" | tr -cd '0-9'
 }
 
+file_entries() {
+    LC_ALL=C grep -c '^## ' "$1" | tr -cd '0-9'
+}
+
 # title_for prints the store document's title for a repository and a kind.
 title_for() {
     printf 'memory — %s (%s)' "$1" "$2"
@@ -417,10 +421,10 @@ cmd_check() {
 
     printf 'ok: %s — revision %s, %s bytes, %s entries\n' \
         "$facts_title" "$facts_revision" "$(file_bytes "$TMP/facts.md")" \
-        "$(LC_ALL=C grep -c '^## ' "$TMP/facts.md" | tr -cd '0-9')"
+        "$(file_entries "$TMP/facts.md")"
     printf 'ok: %s — revision %s, %s bytes, %s entries\n' \
         "$lessons_title" "$lessons_revision" "$(file_bytes "$TMP/lessons.md")" \
-        "$(LC_ALL=C grep -c '^## ' "$TMP/lessons.md" | tr -cd '0-9')"
+        "$(file_entries "$TMP/lessons.md")"
 }
 
 cmd_read() {
@@ -430,11 +434,13 @@ cmd_read() {
     facts_revision=$revision
     read_doc "$lessons_id" "$TMP/lessons.md" || die "cannot read $lessons_title"
     lessons_revision=$revision
-    printf '%s — revision %s, %s bytes\n\n' \
-        "$facts_title" "$facts_revision" "$(file_bytes "$TMP/facts.md")"
+    printf '%s — revision %s, %s bytes, %s entries\n\n' \
+        "$facts_title" "$facts_revision" "$(file_bytes "$TMP/facts.md")" \
+        "$(file_entries "$TMP/facts.md")"
     cat "$TMP/facts.md"
-    printf '%s — revision %s, %s bytes\n\n' \
-        "$lessons_title" "$lessons_revision" "$(file_bytes "$TMP/lessons.md")"
+    printf '%s — revision %s, %s bytes, %s entries\n\n' \
+        "$lessons_title" "$lessons_revision" "$(file_bytes "$TMP/lessons.md")" \
+        "$(file_entries "$TMP/lessons.md")"
     cat "$TMP/lessons.md"
 }
 
@@ -524,7 +530,7 @@ cmd_append() {
 
     printf '%s: appended %s — %s (%s bytes, %s entries now)\n' \
         "$doc_title" "$id" "$title_value" "$size" \
-        "$(LC_ALL=C grep -c '^## ' "$next" | tr -cd '0-9')"
+        "$(file_entries "$next")"
 }
 
 # one_line refuses a value that would break the field it belongs to.
