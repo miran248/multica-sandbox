@@ -48,6 +48,10 @@ contains() {
     grep -Fq -e "$1" "$2"
 }
 
+lacks() {
+    ! grep -Fq -e "$1" "$2"
+}
+
 # The manifest refuses an unpinned reference before the build starts.
 if "$LAUNCHER" image check > /dev/null 2>&1; then
     ok "image check accepts the manifest"
@@ -197,6 +201,42 @@ check "the baseline settings tune deepseek-flash compaction" contains 'deepseek/
 check "the baseline settings reserve 200k for the 1M models" contains '"reserveTokens": 200000' "$REPO/image/agent/baseline/agent/settings.json"
 check "the baseline settings tune deepseek-v4-pro compaction" contains 'deepseek/deepseek-v4-pro' "$REPO/image/agent/baseline/agent/settings.json"
 check "the baseline settings keep 100k of recent context" contains '"keepRecentTokens": 100000' "$REPO/image/agent/baseline/agent/settings.json"
+
+# The subagent menu is what the image can run, not what the model remembers
+# from elsewhere (MIR-454). The six external-CLI adapters are disabled because
+# the pinned base image installs none of their commands; the four native types
+# a seat fans out to are advertised, so the parent prompt carries their names
+# instead of a type it guessed. The settings are read without layout: a name
+# and its value sit in one string, so a renamed entry, a flipped value or a
+# revert fails here rather than in a run that cannot start a child.
+SETTINGS=$REPO/image/agent/baseline/agent/settings.json
+FLAT=$WORK/settings.json
+# The file carries no significant spaces, and one name per entry, so removing
+# the layout joins each entry's name to its value.
+if tr -d ' \n' < "$SETTINGS" > "$FLAT"; then
+    ok "the baseline settings flatten for the subagent menu checks"
+else
+    not_ok "the baseline settings cannot be read"
+fi
+for adapter in claude-code claude-code-writer codex-exec codex-exec-writer \
+    cursor-agent cursor-agent-writer; do
+    check "the baseline hides the $adapter external-CLI adapter" \
+        contains "\"$adapter\":{\"disabled\":true" "$FLAT"
+done
+for native in reviewer scout delegate worker; do
+    check "the baseline advertises $native to the parent prompt" \
+        contains "\"$native\":{\"advertise\":true" "$FLAT"
+done
+for native in evidence-auditor oracle researcher; do
+    check "the baseline leaves $native enabled" \
+        lacks "\"$native\":{\"disabled\":true" "$FLAT"
+    check "the baseline leaves $native unadvertised" \
+        lacks "\"$native\":{\"advertise\":true" "$FLAT"
+done
+# The adapters are hidden one by one: disabling every builtin would hide the
+# natives the catalog advertises along with them.
+check "the baseline disables no builtin wholesale" lacks '"disableBuiltins"' "$FLAT"
+
 for role in general planner implementer reviewer release; do
     check "the $role role overlay exists" test -f "$REPO/image/agent/roles/$role/agent/APPEND_SYSTEM.md"
 done
