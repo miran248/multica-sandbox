@@ -1,10 +1,11 @@
 #!/bin/sh
 # fake-multica — the test double for the multica CLI.
 #
-# The launcher uses it for one thing: resolving the issue identifier from the
-# daemon marker. FAKE_IDENTIFIER sets the answer. FAKE_LINKED_IDENTIFIER makes
-# the answer arrive the way the real CLI prints it for a ticket that has links:
-# blocked_by and blocking serialise before the ticket's own identifier.
+# The launcher uses it for one thing: resolving the issue identifier and, from
+# the same answer, the project the issue belongs to. FAKE_IDENTIFIER and
+# FAKE_PROJECT_ID set the answer. FAKE_LINKED_IDENTIFIER makes the answer arrive
+# the way the real CLI prints it for a ticket that has links: blocked_by and
+# blocking serialise before the ticket's own identifier.
 
 set -u
 
@@ -34,11 +35,13 @@ case "${1:-}:${2:-}" in
     }
   ],
   "identifier": "${FAKE_IDENTIFIER:-MIR-334}",
+  "project_id": "${FAKE_PROJECT_ID:-}",
   "title": "the issue this run serves"
 }
 EOF
         else
-            printf '{"identifier":"%s"}\n' "${FAKE_IDENTIFIER:-MIR-334}"
+            printf '{"identifier":"%s","project_id":"%s"}\n' \
+                "${FAKE_IDENTIFIER:-MIR-334}" "${FAKE_PROJECT_ID:-}"
         fi
         ;;
 esac
