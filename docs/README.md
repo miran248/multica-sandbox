@@ -37,11 +37,12 @@
   directories and the built-in `github` proxy source, and `workspaces/` and
   `projects/` beside them. Given a workspace id — from `--workspace` or
   `MULTICA_WORKSPACE_ID` — it also scaffolds that workspace's layer and its
-  `.secrets.yaml` sidecar at 0600; given a project id — from `--project` or
-  `MULTICA_PROJECT_ID` — the same for that project's layer, sidecar and three
-  directories, from commented skeletons, never overwriting one that exists.
-  The launcher renews an expired or absent session from the keychain token when the item exists, so
-  a run does not stop for a login. `--check` reports the same host state without
+  `.secrets.yaml` sidecar and three directories at 0600 and 0700 respectively;
+  given a project id — from `--project` or `MULTICA_PROJECT_ID` — the same for
+  that project's layer, sidecar and three directories, from commented
+  skeletons, never overwriting one that exists. The launcher renews an expired
+  or absent session from the keychain token when the item exists, so a run does
+  not stop for a login. `--check` reports the same host state without
   changing it, and reports every scope path it resolved for the ids it was
   given; with no id it reports the directory alone and names the input it
   lacks.

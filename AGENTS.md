@@ -89,12 +89,14 @@ Five scopes, merged `global → workspace → project → repo → run`, all out
 every checkout: `~/.config/sbx/global.yaml`, then
 `~/.config/sbx/workspaces/<MULTICA_WORKSPACE_ID>.yaml`, then
 `~/.config/sbx/projects/<MULTICA_PROJECT_ID>.yaml`, then the repository's file
-keyed by the normalized `origin`, then the run's generated overlay. Every scope
-carries the same surfaces — `env:`, a `.secrets.yaml` sidecar and `kube/`,
-`aws/`, `gcloud/` directories — and the scopes differ in specificity, not
-capability. The scoped layers declare `env:` only: no mount, port, lifecycle,
-image or workdir redirect, all of which `validate_layer` refuses before a
-sandbox exists. Contract:
+keyed by the normalized `origin`, then the run's generated overlay. The three
+scoped credential groups — workspace, project, repository — carry the same
+surfaces: `env:`, a `.secrets.yaml` sidecar and `kube/`, `aws/`, `gcloud/`
+directories, and they differ in specificity, not capability. The global layer
+is `sbx`'s own host layer with its built-in services and no custom service; the
+run overlay is generated. Every scoped layer declares `env:` only: no mount,
+port, lifecycle, image or workdir redirect, all of which `validate_layer`
+refuses before a sandbox exists. Contract:
 [spec 0003's seventh amendment](docs/specs/0003-docker-sandboxes-harness.md#amendment--the-config-surface-is-five-scopes-with-one-surface-set);
 decision: [ADR 0003](docs/adr/0003-docker-sandboxes-harness.md), revision 5.
 

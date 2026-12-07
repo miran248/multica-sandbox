@@ -43,7 +43,7 @@ daemon → multica-pi-sbx (host)
        → renew an expired sbx session from the keychain
        → resolve project + ticket + run + workspace
        → merge global → workspace → project → repo → run overlays
-       → sbx env create --name sbx-<project>-<ticket>-<run8> --force <global> <workspace> <project> <repo> <run>
+       → sbx env create --name sbx-<repo-key>-<ticket>-<run8> --force <global> <workspace> <project> <repo> <run>
        → [custom proxy secrets, registered on this sandbox and removed with it]
        → .multica/preflight, inside
        → sbx env exec -i --name <name> <global> <workspace> <project> <repo> <run> -- pi "$@"
@@ -84,11 +84,15 @@ Five `sbxenv.yaml` layers, merged in order (later overrides earlier):
 5. `$XDG_STATE_HOME/sbx/runs/<name>/sbxenv.yaml` — generated per run, keyed by
    the sandbox name.
 
-Every scope carries the same surfaces — `env:`, a `.secrets.yaml` sidecar and
-`kube/`, `aws/` and `gcloud/` directories — and the scopes differ in
-specificity, not capability. The run layer wins on the sandbox name, the
-workdir, the mount set and the image pin; a global, workspace, project or
-repository layer cannot redirect them. The run layer carries `agent: shell` (the image is `sandboxOptions.template`),
+Every scoped credential group — the workspace's, the project's and the
+repository's — carries the same surfaces: `env:`, a `.secrets.yaml` sidecar and
+`kube/`, `aws/` and `gcloud/` directories. They differ in specificity, not
+capability. The global layer is `sbx`'s own host layer (its `env:` and built-in
+`secrets:`/`bindings:`, no custom service); the run overlay is generated and
+mounts the directories the groups resolved. The run layer wins on the sandbox
+name, the workdir, the mount set and the image pin; a global, workspace, project
+or repository layer cannot redirect them. The run layer carries `agent: shell`
+(the image is `sandboxOptions.template`),
 `pullPolicy: never`, the `MULTICA_*` allowlist, the proxy services and bindings,
 and the read-only credential directories. It publishes no port and declares no
 host lifecycle command.
@@ -233,8 +237,9 @@ On a fresh host:
    Without `--repo` it lays out the checkout it runs from; pass `--repo
    <owner>/<repo>` (repeatable) for another repository. `workspaces/` and
    `projects/` are created either way; pass `--workspace <uuid>` (or set
-   `MULTICA_WORKSPACE_ID`) to scaffold that workspace's layer and sidecar, and
-   `--project <uuid>` (or set `MULTICA_PROJECT_ID`) to scaffold a project's.
+   `MULTICA_WORKSPACE_ID`) to scaffold that workspace's layer, sidecar and
+   three directories, and `--project <uuid>` (or set `MULTICA_PROJECT_ID`) to
+   scaffold a project's.
    `--check` reports every scope path it resolved — a typo'd id shows up here
    rather than in a run that silently merged nothing.
 4. `multica-pi-sbx image build` — build, load and pin the image.

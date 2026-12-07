@@ -18,14 +18,16 @@ per-run **sandbox**, and the `msbx` service box is retired.
   outside every checkout: the sandbox name, the mount set, the image pin and
   the run's environment. It is the last layer of the global → workspace →
   project → repo → run merge.
-- **Credential group** — the credentials for one scope: a global file, a
-  workspace file keyed by `MULTICA_WORKSPACE_ID`, a project file keyed by the
-  run's project, a per-repository file keyed by the normalized `origin`, and
-  `kube/`, `aws/` and `gcloud/` directories at each scope. Every scope carries
-  the same surfaces — the scopes differ in specificity, not capability. A custom
-  proxy service is declared in a mode-0600 sidecar beside the layer whose scope
-  it belongs to. A group delivers a credential by the sbx proxy, a read-only
-  directory mount or an environment variable.
+- **Credential group** — the credentials for one credential scope: a workspace
+  file keyed by `MULTICA_WORKSPACE_ID`, a project file keyed by the run's
+  project, a per-repository file keyed by the normalized `origin`, and `kube/`,
+  `aws/` and `gcloud/` directories at each of those three levels. The three
+  groups carry the same surfaces — they differ in specificity, not capability.
+  The global layer is `sbx`'s own host layer, with its built-in services and no
+  custom service; the run overlay is generated. A custom proxy service is
+  declared in a mode-0600 sidecar beside the layer whose scope it belongs to. A
+  group delivers a credential by the sbx proxy, a read-only directory mount or
+  an environment variable.
 - **Custom-secret sidecar** — the `<layer>.secrets.yaml` file beside a scoped
   credential layer, mode 0600, read only by the launcher and never handed to
   `sbx`: one entry per custom proxy service, with its host, environment name,
@@ -46,9 +48,11 @@ per-run **sandbox**, and the `msbx` service box is retired.
   identical host path so a resumed run resolves.
 - **Project** — the Multica project a run belongs to, and the credential scope
   between the workspace and the repository. It is keyed by
-  `MULTICA_PROJECT_ID`, else by the project of the ticket the run resolves;
-  with neither the run has no project scope and nothing is said about it. A
-  project holds many repositories. Not the same thing as **Repo key**.
+  `MULTICA_PROJECT_ID`, else by the project of the issue the daemon's task
+  marker names; a ticket resolved from the branch or `SBX_TICKET` names no
+  issue and therefore no project. With neither the run has no project scope and
+  nothing is said about it. A project holds many repositories. Not the same
+  thing as **Repo key**.
 - **Repo key** — the repository key the credentials and the sandbox name are
   grouped by. It comes from `SBX_PROJECT`, else the normalized `origin`, else
   the checkout basename.

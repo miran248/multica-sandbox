@@ -1,6 +1,11 @@
 # 0003 — One Docker Sandbox per run, Pi inside, and the `msbx` box retired
 
-Status: accepted. Revision 4 (2026-12-07) scopes credentials by workspace: a
+Status: accepted. Revision 5 (2026-12-07) makes the config surface five
+scopes with one surface set: the project layer joins the chain, the workspace
+and project scopes gain the credential directories the repository always had,
+and the order becomes one list, as "Scope revision" records. It rides
+[MIR-483](https://multica.ai/miran248/issues/MIR-483) and the contract is spec
+0003's seventh amendment. Revision 4 (2026-12-07) scopes credentials by workspace: a
 fourth overlay layer keyed by `MULTICA_WORKSPACE_ID`, a mode-0600 sidecar
 beside a scoped layer that declares its custom proxy services, and one
 registration per run removed with it, as "Credential revision" records. It
@@ -83,8 +88,9 @@ state.
    use the mechanism the protocol allows.** A global file, a workspace file
    keyed by `MULTICA_WORKSPACE_ID`, a project file keyed by the run's project, a
    per-repository file keyed by the normalized `origin`, and `kube/`, `aws/` and
-   `gcloud/` directories at each scope. Every scope offers the same surfaces;
-   the scopes differ in specificity, not capability.
+   `gcloud/` directories at each of those three scopes. Every scoped group
+   offers the same surfaces; the scoped levels differ in specificity, not
+   capability.
    A custom proxy service is declared in a mode-0600 sidecar beside its scoped
    layer, which `sbx` never reads, and registered on one sandbox for the life of
    one run. Proxy injection for bearer-header APIs (GitHub, Terraform Cloud,
@@ -271,7 +277,7 @@ Revision 2, from [MIR-340](https://multica.ai/miran248/issues/MIR-340):
   mechanism.
 - The `sbx` name stays with the substrate: the `sbx` CLI and its subcommands,
   the `SBX_*` values that configure it, the sandbox name
-  `sbx-<project>-<ticket>-<run8>`, and the state and config paths. `sbx login`
+  `sbx-<repo-key>-<ticket>-<run8>`, and the state and config paths. `sbx login`
   is unchanged and remains the one interactive host step. `SBX_PROJECT`,
   `SBX_TICKET` and `SBX_RUN` remain the launcher's contract inputs.
 - The rollback is one `--command-name` call back to the previous launcher's
@@ -384,18 +390,23 @@ the preflight, the probes, the egress rule and the orphan sweep are unchanged.
 
 **The missing axis.** The chain was global → workspace → repository, and the
 level the platform groups work by — the project — was absent. A workspace holds
-many projects and a project holds many repositories, but the workspace layer
-shipped with `env:` only, so a workspace's cluster config could not exist at
-all, and a run with no repository key had no `KUBECONFIG` at all. The project is
-a scope between the workspace and the repository, keyed by
-`MULTICA_PROJECT_ID` and otherwise by the run's ticket project.
+many projects and a project holds many repositories, but the workspace scope
+shipped with a layer and a sidecar and no directories, so a workspace's cluster
+config could not exist at all, and the credential directory was keyed by
+`origin` alone, so a run with no `origin` had no `KUBECONFIG` at all. The project is a scope between the
+workspace and the repository, keyed by `MULTICA_PROJECT_ID` and otherwise by the
+marker issue's project.
 
-**The parity rule.** Every scope carries the same surfaces: `env:`, a
-`.secrets.yaml` sidecar and `kube/`, `aws/`, `gcloud/`. The levels differ in
-specificity, not capability — so a level is a level, and moving a value between
-levels is moving a file, not relearning a layout. The project layer declares
-`env:` only, and `validate_layer`'s closed set grows by its three credential
-directories and by nothing else.
+**The parity rule.** The three scoped credential groups — workspace, project and
+repository — carry the same surfaces: a layer file that declares `env:` only, a
+`.secrets.yaml` sidecar and `kube/`, `aws/`, `gcloud/`. The scoped levels differ
+in specificity, not capability — so a level is a level, and moving a value
+between levels is moving a file, not relearning a layout. The workspace's and
+the project's directories join the repository's in `validate_layer`'s closed
+set, and `bootstrap` scaffolds both. The global layer and the generated run
+overlay are not groups: the global layer is `sbx`'s own host layer with its
+built-in `secrets:`/`bindings:` and no custom service, and the run overlay is
+generated.
 
 **One rule for precedence.** The most specific scope that declares a name wins
 it; the most specific scope that carries a directory mounts it, and no broader
@@ -419,7 +430,8 @@ scope is an entry.
 
 Naming the sandbox, or its Docker labels, by the platform project would put the
 project in the identifier space and change the name's grammar for a fact the
-record already carries. The name is `<project>-<ticket>-<run8>` where "project"
-there is the repository key — the collision the glossary rename removes — and
-the run record names the resolved platform project beside its workspace: one
-reader wants it, one place to read it.
+record already carries. The name is `<repo-key>-<ticket>-<run8>`, and the
+collision the glossary rename removes is exactly that placeholder: "project"
+there has always meant the repository key, never the platform project. The run
+record names the resolved platform project beside its workspace: one reader
+wants it, one place to read it.
