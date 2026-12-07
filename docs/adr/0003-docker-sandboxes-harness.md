@@ -1,9 +1,14 @@
 # 0003 — One Docker Sandbox per run, Pi inside, and the `msbx` box retired
 
-Status: accepted. Revision 3 (2026-12-05) moves the toolchains out of the image
-into a per-run install from a host cache: decision 2 gains that cache as the one
-added read-write mount and decision 8 stops claiming Rust and pnpm, as "Toolchain
-revision" records. It rides [MIR-409](https://multica.ai/miran248/issues/MIR-409)
+Status: accepted. Revision 4 (2026-12-07) scopes credentials by workspace: a
+fourth overlay layer keyed by `MULTICA_WORKSPACE_ID`, a mode-0600 sidecar
+beside a scoped layer that declares its custom proxy services, and one
+registration per run removed with it, as "Credential revision" records. It
+rides [MIR-477](https://multica.ai/miran248/issues/MIR-477) and the contract is
+spec 0003's sixth amendment. Revision 3 (2026-12-05) moves the toolchains out
+of the image into a per-run install from a host cache: decision 2 gains that
+cache as the one added read-write mount and decision 8 stops claiming Rust and
+pnpm, as "Toolchain revision" records. It rides [MIR-409](https://multica.ai/miran248/issues/MIR-409)
 and the contract is [spec 0005](../specs/0005-declared-toolchains.md).
 Revision 2 (2026-12-01) renamed the launcher's command to
 `multica-pi-sbx` and moved the profile registration to the per-machine absolute
@@ -67,16 +72,20 @@ state.
    would differ on every host and an install would be reusable only on the host
    that made it. There is no host `$HOME`, no `~/.ssh`, no `~/.config`, no host
    Docker socket and no ambient checkout.
-3. **The overlays merge global → per-repo → run.** Three `sbxenv.yaml` layers,
-   passed in that order, with the later file overriding the earlier one
-   (Compose `-f` semantics). The run layer is generated per run, outside every
-   checkout, and carries the sandbox name, the mount set, the image pin and the
-   run's environment.
-4. **Credentials are grouped per repository and use the mechanism the protocol
-   allows.** A global file, a per-repository file keyed by the normalized
+3. **The overlays merge global → workspace → per-repository → run.** Four
+   `sbxenv.yaml` layers, passed in that order, with the later file overriding
+   the earlier one (Compose `-f` semantics). The workspace layer is keyed by
+   `MULTICA_WORKSPACE_ID`, is optional, and may declare `env:` only. The run
+   layer is generated per run, outside every checkout, and carries the sandbox
+   name, the mount set, the image pin and the run's environment.
+4. **Credentials are grouped per workspace and per repository, and use the
+   mechanism the protocol allows.** A global file, a workspace file keyed by
+   `MULTICA_WORKSPACE_ID`, a per-repository file keyed by the normalized
    `origin`, and per-repository `kube/`, `aws/` and `gcloud/` directories.
-   Proxy injection for bearer-header APIs (GitHub, Terraform Cloud, Cloudflare,
-   wrangler); read-only directory mounts for tools that
+   A custom proxy service is declared in a mode-0600 sidecar beside its scoped
+   layer, which `sbx` never reads, and registered on one sandbox for the life of
+   one run. Proxy injection for bearer-header APIs (GitHub, Terraform Cloud,
+   Cloudflare, wrangler); read-only directory mounts for tools that
    sign requests or run exec plugins; environment variables for the rest. No
    value enters a checkout or the sandbox for a proxied credential.
 5. **Egress is one global allow of `**` over TCP.** UDP and ICMP stay off.
@@ -155,6 +164,23 @@ state.
 - **A Rust launcher and release pipeline.** A POSIX shell script is the whole
   launcher; cargo-dist and the Homebrew formula would ship a binary that has
   nothing left to do. The repository becomes a script, an image and a spec.
+- **A host-global custom proxy secret.** `sbx` scopes a secret to the whole
+  host or to one exact sandbox name, so an entry with no `--sandbox` is usable
+  by a sandbox launched for any workspace on that host. That is the state this
+  revision removes, not a scope to keep.
+- **A `customSecrets:` block in the layer file, stripped before every `sbx`
+  call.** `sbx` rejects an unknown key in an environment file, so the block
+  would need a strip step at each call site — a step a later call site forgets —
+  and it would put a host command where `sbx` reads configuration. The sidecar
+  keeps the declaration out of every file `sbx` opens.
+- **A workspace fact in each repository's layer.** Keying an account id by
+  `origin` repeats a workspace fact per repository and shadows the workspace
+  layer beneath it; specificity is not a substitute for scoping by the axis the
+  fact belongs to.
+- **A workspace-lifetime sandbox.** It would mount one workspace root into every
+  concurrent run, so one run reads another's checkout, session transcript and
+  task token, and six concurrent runs share one Docker daemon, one port space
+  and one git index. The lifetime unit stays the run.
 - **Per-repository images.** They multiply build, pin and rollback by
   repository and make the harness an image-per-repo concern. One image plus
   pinned toolchains is enough for v1; a toolbox catalog is deferred, not
@@ -206,6 +232,18 @@ state.
 - The freeze latches once this spec merges and any child is in a started
   status. A real change after that is a new epic; the affected acceptance is
   recorded as superseded and cited.
+- A run without `MULTICA_WORKSPACE_ID`, and a by-hand run without
+  `--workspace`, fails loudly. That is the cost of removing the host-global
+  fallback: a verb that used to answer with whatever the global layer held now
+  refuses.
+- A launcher killed with `SIGKILL` leaves a sandbox-scoped secret entry naming a
+  sandbox that will never exist again. It is inert — the name is used once and
+  nothing can address it — and the orphan sweep removes it with the record that
+  names it, within one sweep interval.
+- The host migration has an order: the workspace layer and its sidecar first,
+  the global entry last, and only after the released launcher has proved per-run
+  registration. Removing the global entry first breaks every run that still
+  relies on it.
 
 ## Launcher revision
 
@@ -290,3 +328,45 @@ Both multiply build, pin and rollback by repository to solve what one manager an
 one shared cache solve once. The repository already rejected per-repository
 images; a toolbox catalog would be the same multiplication with a registry in
 front of it.
+
+## Credential revision
+
+Revision 4, from [MIR-477](https://multica.ai/miran248/issues/MIR-477), where
+spec 0003's sixth amendment carries the contract. It changes decision 3's merge
+order and decision 4's layer list, and adds the sidecar and the registration
+handling; nothing else moves — one sandbox per run, the name and its single use,
+the mount set, the preflight, the probes, the egress rule and the orphan sweep's
+sandbox rules are unchanged.
+
+**The axis.** A credential root belongs to an OS user, and one host's daemon
+serves several workspaces. `sbx` scopes a secret to the host or to one exact
+sandbox name, so a workspace's custom proxy secret held host-globally is
+reachable from every sandbox on the machine. The layer a workspace fact belongs
+in is a fourth one, keyed by `MULTICA_WORKSPACE_ID` and merged between the
+global and the per-repository layers.
+
+**The declaration.** A custom proxy service is declared in a mode-0600
+`.secrets.yaml` sidecar beside its scoped layer: host, environment name,
+optional header and format, one source (`command:`, `ref:` or `value:`), and a
+placeholder mandatory whenever `env:` is set. The launcher alone reads it, and
+writes the placeholder into the run overlay's `env:` before create.
+
+**The registration.** One `set-custom --sandbox <name>` per declared entry,
+after create and before the preflight; `secret rm --force` in the removal paths
+the run already has — normal exit, a signal, and the sweep's orphan branch —
+derived from the services the run record names. The sweep removes only what it
+can attribute, never by pattern or by host.
+
+**Identity.** A run without `MULTICA_WORKSPACE_ID`, or a by-hand verb without
+`--workspace <uuid>`, is refused before the pin is read. The resolved layer path
+is recorded in the run record and reported by `bootstrap --check`, so a
+mistyped id is visible rather than silently merging nothing.
+
+### Rejected alternative — one scope, chosen at launch
+
+Keeping the host-global entry and narrowing it at launch was the obvious cheaper
+move, and it is not available: the two scopes `sbx` offers are the whole host or
+one sandbox name, and a launch-time narrowing would be a strip step at each call
+site plus a host command in a file `sbx` opens. The sidecar and the workspace
+layer put the scope where `sbx` already enforces it, at the cost of one more
+file per scope and one more refusal path.

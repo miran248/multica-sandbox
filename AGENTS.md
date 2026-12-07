@@ -83,6 +83,46 @@ decision: [ADR 0007](docs/adr/0007-the-task-local-checkout.md).
   Git satisfies both, so no image or manifest change is involved in the
   contract.
 
+## The credentials a run borrows
+
+Four layers, merged `global → workspace → per-repository → run`, all outside
+every checkout: `~/.config/sbx/global.yaml`, then
+`~/.config/sbx/workspaces/<MULTICA_WORKSPACE_ID>.yaml`, then the repository's
+file keyed by the normalized `origin`, then the run's generated overlay. The
+workspace layer is the scope for a fact that belongs to the workspace — an
+account id, an account-wide token — and it declares `env:` only: no mount,
+port, lifecycle, image or workdir redirect, all of which `validate_layer`
+refuses before a sandbox exists. Contract:
+[spec 0003's sixth amendment](docs/specs/0003-docker-sandboxes-harness.md#amendment--a-workspace-credential-layer-and-per-run-custom-secrets);
+decision: [ADR 0003](docs/adr/0003-docker-sandboxes-harness.md), revision 4.
+
+- **A run without `MULTICA_WORKSPACE_ID` fails**, naming the variable, before
+  the pin is read. A by-hand run passes `--workspace <uuid>`; no verb falls back
+  to the host-global layer. Do not add a fallback to make one run start.
+- **The resolved path is recorded, not inferred**: the run record names the
+  workspace id and the absolute layer path it resolved, present or absent, and
+  `bootstrap --check --workspace <uuid>` reports the same path. Read the record
+  instead of guessing at a mistyped id.
+- **A custom proxy service is declared in a sidecar**, `<layer>.secrets.yaml` at
+  mode 0600 beside the layer whose scope owns it, and registered on one sandbox
+  for the life of one run. It never goes into a layer file — `sbx` rejects an
+  unknown key — and `placeholder:` is mandatory whenever `env:` is set. The
+  launcher writes the placeholder into the overlay before create and removes the
+  entry with the sandbox.
+- **A host-wide `sbx secret set-custom` is the retired defect.** An entry with
+  no `--sandbox` is usable by any sandbox on the host, which is the leak this
+  layout removes. Report a missing workspace value; do not widen a repository or
+  global layer to make one run see it.
+- **A workspace fact in a repository layer shadows it.** Specificity decides —
+  repository over workspace over global — so a duplicated account id quietly
+  replaces the workspace's value. Delete the duplicate; never copy a missing
+  value down a layer.
+- **The credential-layer host steps belong to the human lane**: creating a layer
+  that names a credential source, and removing the global entry, are secrets
+  work (`host: human`), sequenced after the released launcher proves per-run
+  registration. The `general` seat takes the readback; no delivery lane writes a
+  credential layer.
+
 ## Operator state
 
 `main`'s GitHub state, and this repository's place in its Factory project, are
