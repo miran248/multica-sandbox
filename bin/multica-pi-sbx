@@ -4,17 +4,19 @@
 # One Docker Sandbox per run. The launcher resolves the workspace, the project,
 # the ticket and the run; makes the workdir's checkout task-local over the
 # shared cache it borrows, adding that cache to the mount set read-only; writes
-# the run overlay last in the global -> workspace -> per-repository -> run merge;
-# creates the sandbox from the image pin; registers the custom proxy services
-# the scoped sidecars declare on that one sandbox; installs and asserts every
-# toolchain the workdir's .tool-versions declares into the host cache; runs the
-# optional .multica/preflight; execs Pi with the run's argv; streams stdin,
-# stdout and stderr; propagates the exit status; and removes the registered
-# entries and the sandbox on exit, on a failure and on a signal.
+# the run overlay last in the global -> workspace -> project -> repo -> run
+# merge; creates the sandbox from the image pin; registers the custom proxy
+# services the scoped sidecars declare on that one sandbox; installs and asserts
+# every toolchain the workdir's .tool-versions declares into the host cache;
+# runs the optional .multica/preflight; execs Pi with the run's argv; streams
+# stdin, stdout and stderr; propagates the exit status; and removes the
+# registered entries and the sandbox on exit, on a failure and on a signal.
 #
 # The workspace layer is keyed by MULTICA_WORKSPACE_ID and a run never falls
 # back to the host-global credentials: a run without that identity is refused
-# before the pin is read (spec 0003's sixth amendment).
+# before the pin is read (spec 0003's sixth amendment). The project is optional
+# and silent: MULTICA_PROJECT_ID, else the marker issue's project, else nothing
+# (spec 0003's seventh amendment).
 #
 # `--version`, `--probe` and `--list-models` answer from the image pin with no
 # project, no checkout and no sandbox. The platform's model-catalog probe
@@ -72,7 +74,7 @@ die() {
 
 usage() {
     cat <<'EOF'
-usage: multica-pi-sbx [--workspace <uuid>] [harness args...]
+usage: multica-pi-sbx [--workspace <uuid>] [--project <uuid>] [harness args...]
        multica-pi-sbx --version | --probe | --list-models
        multica-pi-sbx --mode rpc --no-session ...   (model-catalog discovery)
        multica-pi-sbx gc [--dry-run]
@@ -80,7 +82,7 @@ usage: multica-pi-sbx [--workspace <uuid>] [harness args...]
        multica-pi-sbx image load TAR [--force]
               [--probe-api-key-env VAR --probe-api-key KEY --probe-provider NAME]
        multica-pi-sbx image check | verify | show | pin
-       multica-pi-sbx bootstrap [--check] [--workspace <uuid>]
+       multica-pi-sbx bootstrap [--check] [--workspace <uuid>] [--project <uuid>]
               [--repo <owner>/<repo>]...
 
 A run resolves the workspace, the project, the ticket and the run, creates one
@@ -92,12 +94,16 @@ the registered entries and the sandbox.
 
 A run needs MULTICA_WORKSPACE_ID; a run started by hand passes --workspace
 <uuid> instead and is refused without either. The id keys the workspace
-credential layer, and no verb falls back to the host-global layer alone.
+credential layer, and no verb falls back to the host-global layer alone. The
+project is optional: MULTICA_PROJECT_ID, else the marker issue's project, else
+--project <uuid> for a run started by hand; a run with none starts normally and
+carries no project layer.
 
 bootstrap installs sbx when it is missing, verifies the login, installs the one
-global ** TCP egress rule and creates the global, workspace and per-repository
-credential layout. --check reports the same host state without changing it. The
-only interactive step is `sbx login`; every other host step is scriptable.
+global ** TCP egress rule and creates the global, workspace, project and
+per-repository credential layout. --check reports the same host state without
+changing it. The only interactive step is `sbx login`; every other host step is
+scriptable.
 EOF
 }
 
@@ -793,8 +799,12 @@ extract_session() {
     done
 }
 
-# resolve_ticket prints the ticket key or fails. The order is the daemon marker,
-# the worktree branch, SBX_TICKET, then a chat run's session id.
+# resolve_ticket prints the ticket key, SEP-separated from the marker issue's
+# project id, and fails when it can name no ticket at all. The order is the
+# daemon marker, the worktree branch, SBX_TICKET, then a chat run's session id.
+# Only the marker reaches an issue: a ticket resolved from the branch or from
+# SBX_TICKET carries no project id, so only a marker-derived ticket supplies
+# one, through the `multica issue get` call made here anyway.
 resolve_ticket() {
     marker=$workdir/.multica/daemon_task_context.json
     if [ -f "$marker" ]; then
@@ -805,9 +815,12 @@ resolve_ticket() {
                 out=$(make_temp)
                 "$cli" issue get "$issue_id" --output json >"$out" 2>/dev/null || : >"$out"
                 ident=$(json_top_string "$out" identifier)
+                issue_project=$(json_top_string "$out" project_id)
                 rm -f "$out"
                 if [ -n "$ident" ]; then
-                    printf '%s' "$ident" | LC_ALL=C tr '[:upper:]' '[:lower:]'
+                    printf '%s%s%s' \
+                        "$(printf '%s' "$ident" | LC_ALL=C tr '[:upper:]' '[:lower:]')" \
+                        "$SEP" "$issue_project"
                     return 0
                 fi
             fi
@@ -819,13 +832,13 @@ resolve_ticket() {
             rest=${branch#agent/*/}
             cand=$(printf '%s\n' "$rest" | sed -n 's/^\([a-z][a-z0-9]*-[0-9][0-9]*\).*$/\1/p')
             if [ -n "$cand" ]; then
-                printf '%s' "$cand"
+                printf '%s%s' "$cand" "$SEP"
                 return 0
             fi
             ;;
     esac
     if [ -n "${SBX_TICKET:-}" ]; then
-        printf '%s' "$SBX_TICKET"
+        printf '%s%s' "$SBX_TICKET" "$SEP"
         return 0
     fi
     if [ -n "$SESSION_ARG" ]; then
@@ -833,7 +846,7 @@ resolve_ticket() {
         # extension is not part of the key (MIR-435).
         sid=$(basename "$SESSION_ARG")
         sid=$(tail8 "${sid%.*}")
-        printf 'chat-%s' "$sid"
+        printf 'chat-%s%s' "$sid" "$SEP"
         return 0
     fi
     return 1
@@ -860,17 +873,29 @@ derive_name() {
 
 # ------------------------------------------------------- the credential layers ----
 #
-# Four layers merge in one order: global -> workspace -> per-repository -> run
-# (spec 0003's sixth amendment). The run overlay is the last one and the
-# launcher writes it; the first three are the operator's. A custom proxy
-# service is never declared in a layer: `sbx` rejects an unknown key in an
-# environment file, so each scoped layer has a mode-0600 `.secrets.yaml` sidecar
-# beside it, read only by this launcher.
+# Five scopes merge in one order: global -> workspace -> project -> repo -> run
+# (spec 0003's seventh amendment). SCOPE_ORDER is that order: the layer merge,
+# the `sbx` argument build in both directions, the service and binding
+# collection and the environment pre-emission all walk it, so a further scope is
+# one entry rather than a fifth edit of the same lines.
+#
+# Three scopes carry a credential group -- workspace, project and repository --
+# and all three carry the same surfaces: a layer file that declares `env:` and
+# nothing else, a mode-0600 `.secrets.yaml` sidecar beside it, and kube/, aws/
+# and gcloud/ directories. The two ends are not groups: global is `sbx`'s own
+# host layer and the run overlay is generated per run.
+#
+# A custom proxy service is never declared in a layer: `sbx` rejects an unknown
+# key in an environment file, so each scoped layer has a mode-0600
+# `.secrets.yaml` sidecar beside it, read only by this launcher.
 
-# workspace_id_ok VALUE is true when VALUE is a UUID. The workspace layer is
-# keyed by the id, so anything else is refused rather than sanitized into a
-# path.
-workspace_id_ok() {
+# The scopes, least specific first. This list is the chain.
+SCOPE_ORDER='global workspace project repo run'
+
+# uuid_ok VALUE is true when VALUE is a UUID. The workspace and project layers
+# are keyed by their ids, so anything else is refused rather than sanitized into
+# a path.
+uuid_ok() {
     printf '%s' "$1" \
         | grep -Eq '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
 }
@@ -887,15 +912,45 @@ resolve_workspace() {
         die "cannot identify this run's workspace: MULTICA_WORKSPACE_ID is unset and no --workspace <uuid> was given. A run never falls back to the host-global credential layer; set MULTICA_WORKSPACE_ID, or pass --workspace <uuid> for a run started by hand"
     fi
     rw_id=$(printf '%s' "$rw_raw" | LC_ALL=C tr '[:upper:]' '[:lower:]')
-    workspace_id_ok "$rw_id" \
+    uuid_ok "$rw_id" \
         || die "the workspace identity '$rw_raw' is not a UUID; the workspace layer is keyed by it, so it is refused rather than sanitized into a path"
     WORKSPACE_ID=$rw_id
 }
 
+# resolve_project sets PROJECT_ID from --project or MULTICA_PROJECT_ID, and
+# otherwise from $1, the project the marker issue carries: the `multica issue
+# get` call resolve_ticket already makes answers with the issue's project, so
+# deriving it costs no second call. Only the marker reaches an issue, so a
+# ticket resolved from the worktree branch or from SBX_TICKET passes nothing and
+# derives no project.
+#
+# An absent id is the closed behaviour, and silent: no layer, no directory and
+# no message. The workspace is the axis the credential root is keyed by, so its
+# absence stops the run; a project is an optional layer beneath an identity that
+# is already mandatory (spec 0003's seventh amendment). A present id that is not
+# a UUID is refused on the workspace's terms rather than sanitized into a path.
+resolve_project() {
+    rp_raw=${PROJECT_ARG:-}
+    if [ -z "$rp_raw" ]; then
+        rp_raw=${MULTICA_PROJECT_ID:-}
+    fi
+    if [ -z "$rp_raw" ]; then
+        rp_raw=${1:-}
+    fi
+    PROJECT_ID=
+    if [ -z "$rp_raw" ]; then
+        return 0
+    fi
+    rp_id=$(printf '%s' "$rp_raw" | LC_ALL=C tr '[:upper:]' '[:lower:]')
+    uuid_ok "$rp_id" \
+        || die "the project identity '$rp_raw' is not a UUID; the project layer is keyed by it, so it is refused rather than sanitized into a path"
+    PROJECT_ID=$rp_id
+}
+
 # abs_path prints PATH as an absolute path, resolving the directory that holds
-# it when that directory exists. The run record and `bootstrap --check` report
-# the workspace layer through it, so a relative XDG_CONFIG_HOME still names
-# where the layer was looked for.
+# it when that directory exists. The run record reports the workspace and project
+# layers through it, so a relative XDG_CONFIG_HOME still names where the layer
+# was looked for.
 abs_path() {
     ap_dir=$(dirname "$1")
     if [ -d "$ap_dir" ]; then
@@ -905,24 +960,155 @@ abs_path() {
     fi
 }
 
-# layer_paths sets the four layer paths and the two sidecars, present or not.
-# Every verb that hands sbx a layer, validates one, or removes a registered
-# entry reads these, so the set and its merge order are spelled here once.
-# WORKSPACE_ID and slug are the launcher's inputs, not this function's.
-layer_paths() {
-    LAYER_GLOBAL=$(config_root)/global.yaml
-    LAYER_WORKSPACE=
-    LAYER_WORKSPACE_SIDECAR=
-    if [ -n "${WORKSPACE_ID:-}" ]; then
-        LAYER_WORKSPACE=$(config_root)/workspaces/$WORKSPACE_ID.yaml
-        LAYER_WORKSPACE_SIDECAR=$(config_root)/workspaces/$WORKSPACE_ID.secrets.yaml
+# scope_reverse prints the scopes most specific first. A caller that needs the
+# other direction reads SCOPE_ORDER backwards rather than spelling a second
+# list.
+scope_reverse() {
+    sr_out=
+    for sr_scope in $SCOPE_ORDER; do
+        sr_out="$sr_scope${sr_out:+ $sr_out}"
+    done
+    printf '%s' "$sr_out"
+}
+
+# scope_after SCOPE prints the scopes more specific than SCOPE, in order. It is
+# how the environment pre-emission asks whether a name is a narrower scope's to
+# write, without a per-level special case.
+scope_after() {
+    sa_seen=0
+    for sa_scope in $SCOPE_ORDER; do
+        if [ "$sa_seen" = 1 ]; then
+            printf '%s\n' "$sa_scope"
+        fi
+        if [ "$sa_scope" = "$1" ]; then
+            sa_seen=1
+        fi
+    done
+}
+
+# scope_layer SCOPE prints the layer file the scope resolves to, present or not,
+# or nothing when the scope has none: the global layer is always named, a scoped
+# group only when its key is resolved, and the run scope is the overlay this
+# launcher writes. WORKSPACE_ID, PROJECT_ID, slug and RUN_OVERLAY are the
+# launcher's own inputs, not this function's.
+scope_layer() {
+    case "$1" in
+        global)
+            printf '%s' "$(config_root)/global.yaml"
+            ;;
+        workspace)
+            if [ -n "${WORKSPACE_ID:-}" ]; then
+                printf '%s' "$(config_root)/workspaces/$WORKSPACE_ID.yaml"
+            fi
+            ;;
+        project)
+            if [ -n "${PROJECT_ID:-}" ]; then
+                printf '%s' "$(config_root)/projects/$PROJECT_ID.yaml"
+            fi
+            ;;
+        repo)
+            if [ -n "${slug:-}" ]; then
+                printf '%s' "$(config_root)/credentials/$slug.yaml"
+            fi
+            ;;
+        run)
+            if [ -n "${RUN_OVERLAY:-}" ]; then
+                printf '%s' "$RUN_OVERLAY"
+            fi
+            ;;
+    esac
+    return 0
+}
+
+# scope_sidecar SCOPE prints the custom-secret sidecar beside the scope's layer,
+# or nothing when the scope carries none. The two ends of the chain are not
+# groups, so they have no sidecar.
+scope_sidecar() {
+    case "$1" in
+        workspace)
+            if [ -n "${WORKSPACE_ID:-}" ]; then
+                printf '%s' "$(config_root)/workspaces/$WORKSPACE_ID.secrets.yaml"
+            fi
+            ;;
+        project)
+            if [ -n "${PROJECT_ID:-}" ]; then
+                printf '%s' "$(config_root)/projects/$PROJECT_ID.secrets.yaml"
+            fi
+            ;;
+        repo)
+            if [ -n "${slug:-}" ]; then
+                printf '%s' "$(config_root)/credentials/$slug.secrets.yaml"
+            fi
+            ;;
+    esac
+    return 0
+}
+
+# scope_dirs SCOPE prints the directory a scoped group's three credential roles
+# live under, resolved physically when it exists so a symlinked config root
+# names the same path a layer does and the mount shows. Nothing for either end
+# of the chain, which carries no directory.
+scope_dirs() {
+    sd_root=
+    case "$1" in
+        workspace)
+            if [ -n "${WORKSPACE_ID:-}" ]; then
+                sd_root=$(config_root)/workspaces/$WORKSPACE_ID
+            fi
+            ;;
+        project)
+            if [ -n "${PROJECT_ID:-}" ]; then
+                sd_root=$(config_root)/projects/$PROJECT_ID
+            fi
+            ;;
+        repo)
+            if [ -n "${slug:-}" ]; then
+                sd_root=$(config_root)/credentials/$slug
+            fi
+            ;;
+    esac
+    if [ -z "$sd_root" ]; then
+        return 0
     fi
-    LAYER_REPO=
-    LAYER_REPO_SIDECAR=
-    if [ -n "${slug:-}" ]; then
-        LAYER_REPO=$(config_root)/credentials/$slug.yaml
-        LAYER_REPO_SIDECAR=$(config_root)/credentials/$slug.secrets.yaml
+    if [ -d "$sd_root" ]; then
+        (cd "$sd_root" && pwd -P)
+    else
+        printf '%s' "$sd_root"
     fi
+}
+
+# credential_scope ROLE prints the most specific scope that carries ROLE's
+# directory, or nothing. The list is walked from its most specific end, so the
+# first scope with the directory wins the role for the whole run and no broader
+# scope's directory is mounted or named in the same run.
+credential_scope() {
+    for cs_scope in $(scope_reverse); do
+        cs_root=$(scope_dirs "$cs_scope")
+        [ -n "$cs_root" ] || continue
+        if [ -d "$cs_root/$1" ]; then
+            printf '%s' "$cs_scope"
+            return 0
+        fi
+    done
+    return 0
+}
+
+# credential_dir_role prints the role when PATH is one of the three credential
+# directories a resolved scope carries, and nothing otherwise. The roles come
+# from the scope list, so a scope that gains its directories is admitted there
+# without a second edit.
+credential_dir_role() {
+    for cdr_scope in $SCOPE_ORDER; do
+        cdr_root=$(scope_dirs "$cdr_scope")
+        [ -n "$cdr_root" ] || continue
+        for cdr_role in kube aws gcloud; do
+            if [ "$1" = "$cdr_root/$cdr_role" ]; then
+                printf '%s' "$cdr_role"
+                return 0
+            fi
+        done
+    done
+    return 0
 }
 
 # sidecar_entries prints one line per declared key, `<service><SEP><key><SEP>
@@ -980,18 +1166,19 @@ unquote() {
 
 # resolve_sidecars writes the custom services the run registers to
 # $CUSTOM_FILE, one line per entry: name, host, env, placeholder, header,
-# format, source kind and source. The sidecars are read in merge order -- the
-# per-repository one first, so it wins a service name the workspace sidecar
-# repeats, and each file's entries are accumulated and flushed on their own: a
-# service that is one file's last and the next file's first is two declarations,
-# not one. Every refusal a declaration can earn happens here, before the sandbox
-# exists.
+# format, source kind and source. The scope list is walked from its most
+# specific end, so a service name two sidecars declare resolves to the more
+# specific one and the broader declaration is ignored. Each file's entries are
+# accumulated and flushed on their own: a service that is one file's last and the
+# next file's first is two declarations, not one. Every refusal a declaration can
+# earn happens here, before the sandbox exists.
 resolve_sidecars() {
     cs_seen=$(make_temp) || die "cannot create a temporary file"
     cs_raw=$(make_temp) || die "cannot create a temporary file"
     : > "$CUSTOM_FILE"
     : > "$cs_seen"
-    for cs_sidecar in "$LAYER_REPO_SIDECAR" "$LAYER_WORKSPACE_SIDECAR"; do
+    for cs_scope in $(scope_reverse); do
+        cs_sidecar=$(scope_sidecar "$cs_scope")
         [ -n "$cs_sidecar" ] || continue
         sidecar_entries "$cs_sidecar" > "$cs_raw"
         cs_name=
@@ -1083,6 +1270,22 @@ layer_has_top() {
     grep -Eq "^$2[[:space:]]*:" "$1"
 }
 
+# scope_declares_env_after SCOPE NAME is true when a scope more specific than
+# SCOPE declares NAME in its layer. It is how the environment pre-emission leaves
+# a name to the layer that wins it, decided from the list rather than by a
+# per-level special case.
+scope_declares_env_after() {
+    for sdea_scope in $(scope_after "$1"); do
+        sdea_layer=$(scope_layer "$sdea_scope")
+        [ -n "$sdea_layer" ] || continue
+        [ -f "$sdea_layer" ] || continue
+        if layer_env_keys "$sdea_layer" | grep -Fqx "$2"; then
+            return 0
+        fi
+    done
+    return 1
+}
+
 # validate_layer refuses a credential layer that would widen the run: a
 # repository-controlled host command, a redirect of the workdir, or a mount
 # outside the run's closed set.
@@ -1171,17 +1374,19 @@ validate_layer() {
                     *) die "the task path $ws_abs must be mounted read-write in $file" ;;
                 esac
                 ;;
-            "$CRED_DIR/kube"|"$CRED_DIR/aws"|"$CRED_DIR/gcloud")
-                case "$ws_ro" in
-                    true|True) ;;
-                    *) die "the credential directory $ws_abs must be mounted readOnly: true in $file" ;;
-                esac
-                ;;
             *)
-                # The checkout's cache is the one path the mount set gained, and
-                # it is read-only in every form: a writable cache would let one
-                # task rewrite another's refs and objects (ADR 0007).
-                if [ -n "$WORKDIR_CACHE" ] && [ "$ws_abs" = "$WORKDIR_CACHE" ]; then
+                if [ -n "$(credential_dir_role "$ws_abs")" ]; then
+                    # The three credential roles are the only directories a
+                    # scoped group carries, at whatever scope carries them, and
+                    # a run never writes one.
+                    case "$ws_ro" in
+                        true|True) ;;
+                        *) die "the credential directory $ws_abs must be mounted readOnly: true in $file" ;;
+                    esac
+                elif [ -n "$WORKDIR_CACHE" ] && [ "$ws_abs" = "$WORKDIR_CACHE" ]; then
+                    # The checkout's cache is the one path the mount set gained,
+                    # and it is read-only in every form: a writable cache would
+                    # let one task rewrite another's refs and objects (ADR 0007).
                     case "$ws_ro" in
                         true|True) ;;
                         *) die "the checkout's cache $ws_abs must be mounted readOnly: true in $file" ;;
@@ -1261,18 +1466,34 @@ secret_has_source() {
     ' "$file"
 }
 
-# validate_credentials checks the built-in proxy services the scoped layers
-# declare: a service with a binding and no value, or a value and no binding, is
-# refused before the sandbox exists. A custom service is not checked here -- it
-# is registered on one sandbox from its sidecar, so it carries its own host --
-# and the workspace layer declares environment only, so it adds no service.
+# scope_declares_secret SERVICE is true when some layer the scope list resolves
+# declares a source for SERVICE. It answers the service check for every scope
+# without naming one.
+scope_declares_secret() {
+    for sds_scope in $SCOPE_ORDER; do
+        sds_layer=$(scope_layer "$sds_scope")
+        [ -n "$sds_layer" ] || continue
+        if secret_has_source "$sds_layer" "$1"; then
+            return 0
+        fi
+    done
+    return 1
+}
+
+# validate_credentials checks the built-in proxy services the layers declare: a
+# service with a binding and no value, or a value and no binding, is refused
+# before the sandbox exists. The scope list is walked, so a scope added to it is
+# checked without a second edit; a custom service is not checked here -- it is
+# registered on one sandbox from its sidecar, so it carries its own host.
 validate_credentials() {
     secrets_file=$(make_temp) || die "cannot create a temporary file"
     bindings_file=$(make_temp) || die "cannot create a temporary file"
-    collect_services "$LAYER_GLOBAL" secrets >> "$secrets_file"
-    collect_services "$LAYER_REPO" secrets >> "$secrets_file"
-    collect_services "$LAYER_GLOBAL" bindings >> "$bindings_file"
-    collect_services "$LAYER_REPO" bindings >> "$bindings_file"
+    for vc_scope in $SCOPE_ORDER; do
+        vc_layer=$(scope_layer "$vc_scope")
+        [ -n "$vc_layer" ] || continue
+        collect_services "$vc_layer" secrets >> "$secrets_file"
+        collect_services "$vc_layer" bindings >> "$bindings_file"
+    done
     sort -u -o "$secrets_file" "$secrets_file"
     sort -u -o "$bindings_file" "$bindings_file"
 
@@ -1280,8 +1501,7 @@ validate_credentials() {
         [ -n "$service" ] || continue
         grep -Fxq "$service" "$bindings_file" \
             || die "the proxy service $service has no binding; add it under bindings: in the credential layer"
-        if ! secret_has_source "$LAYER_GLOBAL" "$service" \
-            && ! secret_has_source "$LAYER_REPO" "$service"; then
+        if ! scope_declares_secret "$service"; then
             die "the secret $service declares no value; set command:, ref: or value:"
         fi
     done < "$secrets_file"
@@ -1316,12 +1536,12 @@ write_overlay() {
         value=${entry#*=}
         case "$key" in
             MULTICA_*)
-                # Four names are the launcher's to write, never to inherit:
+                # Five names are the launcher's to write, never to inherit:
                 # the CLI path it maps, the ticket this run serves (a nested run
                 # must not copy it), the checkout mode this harness selects for
-                # every run, and the workspace this run resolved.
+                # every run, and the workspace and project this run resolved.
                 case "$key" in
-                    MULTICA_CLI_PATH|MULTICA_TICKET|MULTICA_REPO_CHECKOUT_MODE|MULTICA_WORKSPACE_ID) continue ;;
+                    MULTICA_CLI_PATH|MULTICA_TICKET|MULTICA_REPO_CHECKOUT_MODE|MULTICA_WORKSPACE_ID|MULTICA_PROJECT_ID) continue ;;
                 esac
                 emit_env "$key" "$value"
                 ;;
@@ -1332,6 +1552,13 @@ write_overlay() {
     # credential layer was keyed by rather than whatever the host shell carried
     # (spec 0003's sixth amendment).
     emit_env MULTICA_WORKSPACE_ID "$WORKSPACE_ID"
+    # The project this run resolved, present or absent, on the same terms: a
+    # `--project` that differs from the host variable must leave the sandbox
+    # naming the id the run merged rather than the host shell's copy. Absence
+    # emits nothing, so a project-less run carries no empty row.
+    if [ -n "$PROJECT_ID" ]; then
+        emit_env MULTICA_PROJECT_ID "$PROJECT_ID"
+    fi
     # The run's own `multica repo checkout` happens after this launcher exits, so
     # the host-side conversion above cannot see it. Selecting the daemon's
     # isolated mode makes that call create a standalone clone with .git inside the
@@ -1351,18 +1578,28 @@ write_overlay() {
     emit_env SBX_AGENT_DIR "$AGENT_DIR"
     emit_env SBX_IMAGE_DIGEST "$PIN_DIGEST"
 
-    if [ -n "$CRED_DIR" ]; then
-        if [ -d "$CRED_DIR/kube" ]; then
-            emit_env KUBECONFIG "$CRED_DIR/kube/config"
-        fi
-        if [ -d "$CRED_DIR/aws" ]; then
-            emit_env AWS_CONFIG_FILE "$CRED_DIR/aws/config"
-            emit_env AWS_SHARED_CREDENTIALS_FILE "$CRED_DIR/aws/credentials"
-        fi
-        if [ -d "$CRED_DIR/gcloud" ]; then
-            emit_env CLOUDSDK_CONFIG "$CRED_DIR/gcloud"
-        fi
-    fi
+    # Exactly one directory per credential role is named and mounted: the role is
+    # resolved from the most specific end of the scope list, so a repository
+    # kube/ beneath a project kube/ is neither mounted nor named -- a path
+    # KUBECONFIG does not name cannot be a second context set (spec 0003's
+    # seventh amendment).
+    for cenv_role in kube aws gcloud; do
+        cenv_scope=$(credential_scope "$cenv_role")
+        [ -n "$cenv_scope" ] || continue
+        cenv_root=$(scope_dirs "$cenv_scope")
+        case "$cenv_role" in
+            kube)
+                emit_env KUBECONFIG "$cenv_root/kube/config"
+                ;;
+            aws)
+                emit_env AWS_CONFIG_FILE "$cenv_root/aws/config"
+                emit_env AWS_SHARED_CREDENTIALS_FILE "$cenv_root/aws/credentials"
+                ;;
+            gcloud)
+                emit_env CLOUDSDK_CONFIG "$cenv_root/gcloud"
+                ;;
+        esac
+    done
 
     # The placeholder each custom proxy service declares is written into the
     # overlay's env: before create, so the sandbox is created with the
@@ -1377,19 +1614,22 @@ write_overlay() {
         emit_env "$cs_env" "$cs_placeholder"
     done < "$CUSTOM_FILE"
 
-    # The environment the workspace layer declares is written into the run
-    # overlay, so the run's own environment carries the facts of its workspace
-    # (spec 0003's sixth amendment). A name that is already a row keeps its row:
-    # the launcher's own names (MULTICA_WORKSPACE_ID, MULTICA_CLI_PATH,
-    # MULTICA_TICKET, MULTICA_REPO_CHECKOUT_MODE, SBX_* and the credential
-    # directories) are the run layer's to write, and the placeholder a sidecar
-    # declares is what the sandbox must see. A name the per-repository layer
-    # declares is left to that layer, because it is more specific than the
-    # workspace one. The mapping therefore holds each name once, and the copy
-    # never inverts the merge order.
-    if [ -n "$LAYER_WORKSPACE" ] && [ -f "$LAYER_WORKSPACE" ]; then
-        WS_ENV_FILE=$RUN_DIR/workspace-env.yaml
-        extract_block "$LAYER_WORKSPACE" env > "$WS_ENV_FILE"
+    # The environment the scoped layers declare is written into the run overlay,
+    # so the run's own environment carries the facts of its scopes (spec 0003's
+    # sixth and seventh amendments). The scope list is walked least specific
+    # first and each name is copied once: a name the overlay already carries
+    # keeps its row -- the launcher's own names (MULTICA_WORKSPACE_ID,
+    # MULTICA_CLI_PATH, MULTICA_TICKET, MULTICA_REPO_CHECKOUT_MODE, SBX_* and the
+    # credential directories), and the placeholder a sidecar declares -- and a
+    # name a more specific scope declares is left to that layer. The mapping
+    # therefore holds each name once, and the copy never inverts the merge order.
+    for wenv_scope in $SCOPE_ORDER; do
+        [ "$wenv_scope" = run ] && continue
+        wenv_layer=$(scope_layer "$wenv_scope")
+        [ -n "$wenv_layer" ] || continue
+        [ -f "$wenv_layer" ] || continue
+        WS_ENV_FILE=$RUN_DIR/env-$wenv_scope.yaml
+        extract_block "$wenv_layer" env > "$WS_ENV_FILE"
         while IFS= read -r wenv_row; do
             wenv_key=$(printf '%s' "$wenv_row" \
                 | sed -n 's/^  \([A-Za-z_][A-Za-z0-9_]*\):.*/\1/p')
@@ -1397,8 +1637,7 @@ write_overlay() {
             if grep -Fq "  $wenv_key: " "$ENV_FILE"; then
                 continue
             fi
-            if [ -n "$LAYER_REPO" ] && [ -f "$LAYER_REPO" ] \
-                && layer_env_keys "$LAYER_REPO" | grep -Fqx "$wenv_key"; then
+            if scope_declares_env_after "$wenv_scope" "$wenv_key"; then
                 continue
             fi
             wenv_value=$(printf '%s' "$wenv_row" \
@@ -1406,7 +1645,7 @@ write_overlay() {
             emit_env "$wenv_key" "$(unquote "$wenv_value")"
         done < "$WS_ENV_FILE"
         rm -f "$WS_ENV_FILE"
-    fi
+    done
 
     emit_workspace "$workdir" false
     if [ -n "$CONFIG_MOUNT" ]; then
@@ -1416,13 +1655,11 @@ write_overlay() {
         emit_workspace "$SESSION_DIR" false
     fi
     emit_workspace "$AGENT_DIR" false
-    if [ -n "$CRED_DIR" ]; then
-        for role in kube aws gcloud; do
-            if [ -d "$CRED_DIR/$role" ]; then
-                emit_workspace "$CRED_DIR/$role" true
-            fi
-        done
-    fi
+    for cm_role in kube aws gcloud; do
+        cm_scope=$(credential_scope "$cm_role")
+        [ -n "$cm_scope" ] || continue
+        emit_workspace "$(scope_dirs "$cm_scope")/$cm_role" true
+    done
     # The cache a converted checkout borrows, at its host path and read-only:
     # the run reads history from it in place and writes nothing into it
     # (ADR 0007). A checkout the daemon creates on demand in isolated mode is
@@ -1438,9 +1675,10 @@ write_overlay() {
 
     secrets_block=
     bindings_block=
-    if [ -n "$LAYER_REPO" ]; then
-        secrets_block=$(extract_block "$LAYER_REPO" secrets)
-        bindings_block=$(extract_block "$LAYER_REPO" bindings)
+    sb_layer=$(scope_layer repo)
+    if [ -n "$sb_layer" ]; then
+        secrets_block=$(extract_block "$sb_layer" secrets)
+        bindings_block=$(extract_block "$sb_layer" bindings)
     fi
 
     # A run names the digest alone, never a tag: a moved tag cannot change, or
@@ -1497,16 +1735,24 @@ write_record() {
         fi
         services="$services\"$(json_escape "$wr_name")\""
     done < "$RUN_DIR/secrets"
-    # The record carries the three fields removal and attribution read: the
-    # workspace the layer was keyed by, the absolute path of the layer it
-    # resolved -- present or absent, so a typo'd id is visible -- and the custom
-    # services it registered (spec 0003's sixth amendment).
+    # The record carries the fields removal reads and the ones the operator
+    # reads: the workspace the layer was keyed by, the project the run resolved,
+    # the absolute path of each layer -- present or absent, so a typo'd id is
+    # visible -- and the custom services it registered (spec 0003's sixth and
+    # seventh amendments). An absent project records an empty id and an empty
+    # path: no layer was resolved, so none is claimed.
+    wr_project_layer=
+    if [ -n "$PROJECT_ID" ]; then
+        wr_project_layer=$(abs_path "$(scope_layer project)")
+    fi
     old_umask=$(umask)
     umask 077
-    printf '{"name":"%s","task_id":"%s","pid":%s,"started_at":%s,"overlay":"%s","workspace_id":"%s","workspace_layer":"%s","custom_services":[%s]}\n' \
+    printf '{"name":"%s","task_id":"%s","pid":%s,"started_at":%s,"overlay":"%s","workspace_id":"%s","workspace_layer":"%s","project_id":"%s","project_layer":"%s","custom_services":[%s]}\n' \
         "$(json_escape "$SANDBOX")" "$(json_escape "$TASK_ID")" "$$" "$(date +%s)" \
         "$(json_escape "$RUN_OVERLAY")" "$(json_escape "$WORKSPACE_ID")" \
-        "$(json_escape "$(abs_path "$LAYER_WORKSPACE")")" "$services" > "$RECORD"
+        "$(json_escape "$(abs_path "$(scope_layer workspace)")")" \
+        "$(json_escape "$PROJECT_ID")" "$(json_escape "$wr_project_layer")" \
+        "$services" > "$RECORD"
     chmod 600 "$RECORD"
     umask "$old_umask"
 }
@@ -1575,10 +1821,16 @@ on_signal() {
 
 create_sandbox() {
     set -- env create --name "$SANDBOX" --force
-    if [ -f "$LAYER_GLOBAL" ]; then set -- "$@" "$LAYER_GLOBAL"; fi
-    if [ -f "$LAYER_WORKSPACE" ]; then set -- "$@" "$LAYER_WORKSPACE"; fi
-    if [ -f "$LAYER_REPO" ]; then set -- "$@" "$LAYER_REPO"; fi
-    sbx "$@" "$RUN_OVERLAY"
+    # The scope list is the merge order: every present layer is appended and the
+    # run overlay comes last, so `sbx` receives global -> workspace -> project ->
+    # repo -> run whatever scopes exist.
+    for csa_scope in $SCOPE_ORDER; do
+        csa_layer=$(scope_layer "$csa_scope")
+        [ -n "$csa_layer" ] || continue
+        [ -f "$csa_layer" ] || continue
+        set -- "$@" "$csa_layer"
+    done
+    sbx "$@"
 }
 
 # register_custom_secrets registers one sandbox-scoped entry per custom service
@@ -1605,13 +1857,17 @@ register_custom_secrets() {
 
 exec_pi() {
     # `env exec` takes the layers after its own options and before the command,
-    # so the overlay and the command are placed first and each present layer is
-    # prepended in front of them: the last prepended is the global layer, and
-    # the overlay stays last so it wins every name.
-    set -- "$RUN_OVERLAY" -- pi "$@"
-    if [ -f "$LAYER_REPO" ]; then set -- "$LAYER_REPO" "$@"; fi
-    if [ -f "$LAYER_WORKSPACE" ]; then set -- "$LAYER_WORKSPACE" "$@"; fi
-    if [ -f "$LAYER_GLOBAL" ]; then set -- "$LAYER_GLOBAL" "$@"; fi
+    # so the command is placed first and every present layer is prepended from the
+    # most specific end of the list: the last prepended is the global layer, the
+    # command line reads in merge order and the run overlay stays last, where it
+    # wins every name.
+    set -- -- pi "$@"
+    for ep_scope in $(scope_reverse); do
+        ep_layer=$(scope_layer "$ep_scope")
+        [ -n "$ep_layer" ] || continue
+        [ -f "$ep_layer" ] || continue
+        set -- "$ep_layer" "$@"
+    done
     set -- env exec -i --name "$SANDBOX" "$@"
     exec sbx "$@"
 }
@@ -1619,10 +1875,13 @@ exec_pi() {
 # run_in_sandbox runs a command inside the run's sandbox with the run's layers,
 # from the workdir. The preflight and the toolchain install both use it.
 run_in_sandbox() {
-    set -- "$RUN_OVERLAY" -- "$@"
-    if [ -f "$LAYER_REPO" ]; then set -- "$LAYER_REPO" "$@"; fi
-    if [ -f "$LAYER_WORKSPACE" ]; then set -- "$LAYER_WORKSPACE" "$@"; fi
-    if [ -f "$LAYER_GLOBAL" ]; then set -- "$LAYER_GLOBAL" "$@"; fi
+    set -- -- "$@"
+    for ris_scope in $(scope_reverse); do
+        ris_layer=$(scope_layer "$ris_scope")
+        [ -n "$ris_layer" ] || continue
+        [ -f "$ris_layer" ] || continue
+        set -- "$ris_layer" "$@"
+    done
     set -- env exec --name "$SANDBOX" -w "$workdir" "$@"
     sbx "$@"
 }
@@ -1742,7 +2001,12 @@ cmd_run() {
         printf '%s' "$SBX_TICKET" | grep -Eq '^[a-z0-9][a-z0-9-]*$' \
             || die "SBX_TICKET=$SBX_TICKET is not a lowercase key; use e.g. mir-334"
     fi
-    ticket=$(resolve_ticket) || die "cannot resolve the ticket from .multica/daemon_task_context.json, the worktree branch or SBX_TICKET; set SBX_TICKET=mir-<n> and retry"
+    # The ticket and, from the marker's issue, this run's project arrive
+    # together: only the marker reaches an issue, so only it supplies a project
+    # and the derivation costs no second `multica issue get`.
+    resolved=$(resolve_ticket) || die "cannot resolve the ticket from .multica/daemon_task_context.json, the worktree branch or SBX_TICKET; set SBX_TICKET=mir-<n> and retry"
+    ticket=${resolved%%"$SEP"*}
+    ticket_project=${resolved#*"$SEP"}
     printf '%s' "$ticket" | grep -Eq '^[a-z0-9][a-z0-9-]*$' \
         || die "the resolved ticket '$ticket' is not a lowercase key"
     # Only a ticket key is exported into the run; a chat run resolves to
@@ -1751,6 +2015,10 @@ cmd_run() {
     if printf '%s' "$ticket" | grep -Eq '^[a-z][a-z0-9]*-[0-9]+$'; then
         TICKET=$ticket
     fi
+    # The project is optional and its absence says nothing: no id, no layer, no
+    # directory. Only a mistyped one is a refusal (spec 0003's seventh
+    # amendment).
+    resolve_project "$ticket_project"
 
     agent_name=$(sanitize "${MULTICA_AGENT_NAME:-general}")
     [ -n "$agent_name" ] || agent_name=general
@@ -1775,33 +2043,21 @@ cmd_run() {
         SESSION_DIR=$(cd "$SESSION_DIR" && pwd -P)
     fi
 
-    CRED_DIR=
-    if [ -n "$slug" ]; then
-        CRED_DIR=$(config_root)/credentials/$slug
-        if [ -d "$CRED_DIR" ]; then
-            CRED_DIR=$(cd "$CRED_DIR" && pwd -P)
-        fi
-    fi
-
     read_pin
-
-    # The four layers and the two sidecars are resolved in one place. The
-    # workspace layer is optional: an absent file is the closed behaviour, while
-    # absent identity was refused above.
-    layer_paths
 
     SANDBOX=$(derive_name "$project" "$ticket" "$run8")
     [ ${#SANDBOX} -le "$MAX_NAME" ] || die "the sandbox name $SANDBOX is longer than $MAX_NAME characters"
     printf '%s' "$SANDBOX" | grep -Eq '^[a-z0-9][a-z0-9-]*[a-z0-9]$' || die "the sandbox name '$SANDBOX' is invalid"
 
+    # Every layer the scope list resolves is validated before the sandbox exists,
+    # so a scope added to the list is validated without a second edit. An absent
+    # layer is skipped: absent is the closed behaviour, not an error.
     WS_CHECK=$(make_temp) || die "cannot create a temporary file"
-    validate_layer "$LAYER_GLOBAL"
-    if [ -n "$LAYER_WORKSPACE" ]; then
-        validate_layer "$LAYER_WORKSPACE"
-    fi
-    if [ -n "$LAYER_REPO" ]; then
-        validate_layer "$LAYER_REPO"
-    fi
+    for vl_scope in $SCOPE_ORDER; do
+        vl_layer=$(scope_layer "$vl_scope")
+        [ -n "$vl_layer" ] || continue
+        validate_layer "$vl_layer"
+    done
     validate_credentials
     rm -f "$WS_CHECK"
 
@@ -2098,10 +2354,12 @@ ensure_dir() {
 
 # ensure_file creates a file at PATH with mode 0600 by calling WRITER, or
 # reports its state under --check. An existing file is never overwritten: the
-# credential layer is the operator's, not the bootstrap's.
+# credential layer is the operator's, not the bootstrap's. A writer that needs to
+# know which scope it is writing is passed the label after the path.
 ensure_file() {
     path=$1
     writer=$2
+    shift 2
     if [ -f "$path" ]; then
         mode=$(portable_mode "$path" 2>/dev/null) || mode=
         if [ "$mode" = "600" ]; then
@@ -2117,7 +2375,7 @@ ensure_file() {
         report missing "$path"
         BOOTSTRAP_FAIL=1
     else
-        "$writer" "$path"
+        "$writer" "$path" "$@"
         chmod 600 "$path" || die "cannot set mode 0600 on $path"
         report created "$path 0600"
     fi
@@ -2152,7 +2410,8 @@ write_global_skeleton() {
 # without --sandbox reaches every sandbox on the host, which is the defect this
 # layout replaces.
 #
-# Read-only directories: the per-repository kube/, aws/ and gcloud/.
+# Read-only directories: the kube/, aws/ and gcloud/ of the most specific
+# scope that carries one — workspace, project or repository.
 #
 # Model provider keys are custom secrets, not env values, and they belong in the
 # same sidecar: `env:` names the variable, `placeholder:` the value the sandbox
@@ -2163,24 +2422,33 @@ EOF
     umask "$old_umask"
 }
 
-# write_workspace_skeleton creates one workspace's layer, which declares
-# environment only: no mount, port, lifecycle, image or workdir redirect.
-write_workspace_skeleton() {
+# write_scope_skeleton TARGET LABEL creates one scoped group's layer, which
+# declares environment only: no mount, port, lifecycle, image or workdir
+# redirect. The workspace and the project are the same file at the same mode --
+# they differ in their path and their specificity, not their layout -- so one
+# writer covers both and a further scoped group is a name rather than a second
+# skeleton.
+write_scope_skeleton() {
     target=$1
+    label=$2
     old_umask=$(umask)
     umask 077
-    cat > "$target" <<'EOF'
-# sbx workspace credential layer -- one workspace's facts, outside every
-# checkout, mode 0600. It merges over global.yaml and under the per-repository
-# layer and the generated run overlay.
+    sed "s|@@LABEL@@|$label|g" > "$target" <<'EOF'
+# sbx @@LABEL@@ credential layer -- one @@LABEL@@'s facts, outside every checkout,
+# mode 0600. It merges over the broader layers and under the more specific ones,
+# and the generated run overlay merges last.
 #
 # Environment only. A mount, a published port, a lifecycle command, an image or
 # a workdir redirect widens the run, and the launcher refuses it before the
-# sandbox exists: a fact that belongs to the workspace (an account id, a region)
+# sandbox exists: a fact that belongs to the @@LABEL@@ (an account id, a region)
 # is a value, not a way around the isolation boundary.
 #
 # A credential value never belongs in this file. A credential that needs the
 # proxy belongs in the sidecar beside it, <id>.secrets.yaml.
+#
+# kube/, aws/ and gcloud/ beside this file are mounted read-only when this scope
+# is the most specific one that carries that role's directory. The broader
+# scopes' directories are then not mounted at all.
 #
 #   env:
 #     CLOUDFLARE_ACCOUNT_ID: "00000000000000000000000000000000"
@@ -2190,15 +2458,17 @@ EOF
     umask "$old_umask"
 }
 
-# write_workspace_secrets_skeleton creates the mode-0600 sidecar a workspace's
-# custom proxy services are declared in. `sbx` rejects an unknown key in an
-# environment file, so this declaration lives beside the layer and never in it.
-write_workspace_secrets_skeleton() {
+# write_scope_secrets_skeleton TARGET LABEL creates the mode-0600 sidecar a
+# scoped group's custom proxy services are declared in. `sbx` rejects an unknown
+# key in an environment file, so this declaration lives beside the layer and
+# never in it.
+write_scope_secrets_skeleton() {
     target=$1
+    label=$2
     old_umask=$(umask)
     umask 077
-    cat > "$target" <<'EOF'
-# sbx custom-secret sidecar -- one workspace's custom proxy services, mode 0600
+    sed "s|@@LABEL@@|$label|g" > "$target" <<'EOF'
+# sbx custom-secret sidecar -- one @@LABEL@@'s custom proxy services, mode 0600
 # and beside its layer. Only `multica-pi-sbx` reads this file, and it is never
 # handed to `sbx`; the launcher writes each placeholder into the run's env: and
 # registers one `secret set-custom --sandbox <name>` entry per service for the
@@ -2297,6 +2567,19 @@ normalize_repo_arg() {
     printf '%s/%s' "$owner" "$repo"
 }
 
+# bootstrap_scope ROOT LABEL scaffolds one scoped credential group: the layer and
+# its sidecar at 0600, the group's directory and its three credential roles at
+# 0700. Nothing that exists is overwritten, the same rule the repository layout
+# follows.
+bootstrap_scope() {
+    ensure_file "$1.yaml" write_scope_skeleton "$2"
+    ensure_file "$1.secrets.yaml" write_scope_secrets_skeleton "$2"
+    ensure_dir "$1" 700
+    for bs_role in kube aws gcloud; do
+        ensure_dir "$1/$bs_role" 700
+    done
+}
+
 bootstrap_layout() {
     ensure_dir "$BOOT_CONFIG" 700
     if [ "$CHECK" = 1 ] && [ ! -d "$BOOT_CONFIG" ]; then
@@ -2308,16 +2591,21 @@ bootstrap_layout() {
         ensure_file "$BOOT_CONFIG/global.yaml" write_global_skeleton
     fi
     ensure_dir "$BOOT_CONFIG/credentials" 700
-    # The workspace layer is optional and keyed by an id: without one, the
-    # directory is the whole report and no path is claimed. A workspace's layer
-    # and its sidecar are scaffolded together, because a custom proxy service
-    # belongs beside the layer whose scope it has.
+    # The workspace and the project are the same group at different keys:
+    # without an id, the directory is the whole report and the input it needs is
+    # named. A group's layer and its sidecar are scaffolded together, because a
+    # custom proxy service belongs beside the layer whose scope it has.
     ensure_dir "$BOOT_CONFIG/workspaces" 700
     if [ -n "$BOOT_WORKSPACE" ]; then
-        ensure_file "$BOOT_CONFIG/workspaces/$BOOT_WORKSPACE.yaml" write_workspace_skeleton
-        ensure_file "$BOOT_CONFIG/workspaces/$BOOT_WORKSPACE.secrets.yaml" write_workspace_secrets_skeleton
+        bootstrap_scope "$BOOT_CONFIG/workspaces/$BOOT_WORKSPACE" workspace
     else
         report next "workspace layer: pass --workspace <uuid> (or set MULTICA_WORKSPACE_ID) to resolve its path"
+    fi
+    ensure_dir "$BOOT_CONFIG/projects" 700
+    if [ -n "$BOOT_PROJECT" ]; then
+        bootstrap_scope "$BOOT_CONFIG/projects/$BOOT_PROJECT" project
+    else
+        report next "project layer: pass --project <uuid> (or set MULTICA_PROJECT_ID) to resolve its path"
     fi
     if [ ! -f "$BOOT_REPOS" ]; then return 0; fi
     while IFS= read -r slug; do
@@ -2369,10 +2657,12 @@ cmd_bootstrap() {
     CHECK=0
     BOOTSTRAP_FAIL=0
     repo_args=
-    # --workspace names the workspace whose layer this host scaffolds. The
-    # launcher's own leading flag and MULTICA_WORKSPACE_ID are the fallbacks, so
-    # `--workspace <uuid> bootstrap` and `bootstrap --workspace <uuid>` agree.
+    # --workspace and --project name the scopes whose layers this host
+    # scaffolds. The launcher's own leading flags and the variables are the
+    # fallbacks, so `--workspace <uuid> bootstrap` and `bootstrap --workspace
+    # <uuid>` agree.
     BOOT_WORKSPACE=${LAUNCHER_WORKSPACE:-${MULTICA_WORKSPACE_ID:-}}
+    BOOT_PROJECT=${LAUNCHER_PROJECT:-${MULTICA_PROJECT_ID:-}}
     while [ "$#" -gt 0 ]; do
         case "$1" in
             --check) CHECK=1 ;;
@@ -2382,6 +2672,12 @@ cmd_bootstrap() {
                 shift
                 ;;
             --workspace=*) BOOT_WORKSPACE=${1#--workspace=} ;;
+            --project)
+                [ "$#" -ge 2 ] || { usage >&2; exit 2; }
+                BOOT_PROJECT=$2
+                shift
+                ;;
+            --project=*) BOOT_PROJECT=${1#--project=} ;;
             --repo)
                 [ "$#" -ge 2 ] || { usage >&2; exit 2; }
                 slug=$(normalize_repo_arg "$2")
@@ -2403,8 +2699,13 @@ cmd_bootstrap() {
 
     if [ -n "$BOOT_WORKSPACE" ]; then
         BOOT_WORKSPACE=$(printf '%s' "$BOOT_WORKSPACE" | LC_ALL=C tr '[:upper:]' '[:lower:]')
-        workspace_id_ok "$BOOT_WORKSPACE" \
+        uuid_ok "$BOOT_WORKSPACE" \
             || die "--workspace $BOOT_WORKSPACE is not a UUID; the workspace layer is keyed by it, so it is refused rather than sanitized into a path"
+    fi
+    if [ -n "$BOOT_PROJECT" ]; then
+        BOOT_PROJECT=$(printf '%s' "$BOOT_PROJECT" | LC_ALL=C tr '[:upper:]' '[:lower:]')
+        uuid_ok "$BOOT_PROJECT" \
+            || die "--project $BOOT_PROJECT is not a UUID; the project layer is keyed by it, so it is refused rather than sanitized into a path"
     fi
 
     sbx_state
@@ -3206,8 +3507,10 @@ cmd_discovery() {
 }
 
 # The launcher's own options come before the run's: --workspace names the
-# workspace a run started by hand belongs to, and it is never handed to Pi.
+# workspace a run started by hand belongs to and --project its project, and
+# neither is ever handed to Pi.
 LAUNCHER_WORKSPACE=
+LAUNCHER_PROJECT=
 while [ "$#" -gt 0 ]; do
     case "$1" in
         --workspace)
@@ -3217,6 +3520,15 @@ while [ "$#" -gt 0 ]; do
             ;;
         --workspace=*)
             LAUNCHER_WORKSPACE=${1#--workspace=}
+            shift
+            ;;
+        --project)
+            [ "$#" -ge 2 ] || { usage >&2; exit 2; }
+            LAUNCHER_PROJECT=$2
+            shift 2
+            ;;
+        --project=*)
+            LAUNCHER_PROJECT=${1#--project=}
             shift
             ;;
         *) break ;;
@@ -3250,6 +3562,7 @@ case "${1:-}" in
         ;;
     *)
         WORKSPACE_ARG=$LAUNCHER_WORKSPACE
+        PROJECT_ARG=$LAUNCHER_PROJECT
         if is_discovery_invocation "$@"; then
             cmd_discovery "$@"
         else

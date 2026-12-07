@@ -23,8 +23,11 @@ CASE=
 RUN_PID=
 RUN_STDIN=/dev/null
 # The workspace every fixture run belongs to unless a case says otherwise, so the
-# suite is hermetic: the real MULTICA_WORKSPACE_ID never reaches a run.
+# suite is hermetic: the real MULTICA_WORKSPACE_ID never reaches a run. The
+# project is the one the fake CLI says the fixture's issue belongs to, so the
+# marker derivation is exercised by every run that does not override it.
 FIXTURE_WORKSPACE=11111111-2222-4333-8444-555555555555
+FIXTURE_PROJECT=22222222-3333-4444-8555-666666666666
 
 # The model catalog a pin carries: the two Pi RPC answers the platform's
 # discovery probe asks for, escaped as the pin stores them.
@@ -72,10 +75,10 @@ new_case() {
     unset XDG_STATE_HOME XDG_CONFIG_HOME XDG_CACHE_HOME SBX_PROJECT SBX_TICKET MULTICA_TASK_ID
     unset SBX_RUN
     unset MULTICA_TASK_CONFIG_ROOT MULTICA_AGENT_NAME MULTICA_PI_SBX_KEEP
-    unset MULTICA_TICKET MULTICA_WORKSPACE_ID
+    unset MULTICA_TICKET MULTICA_WORKSPACE_ID MULTICA_PROJECT_ID
     unset SBX_LS_ERROR SBX_CREATE_FAIL SBX_SECRET_FAIL SBX_PREFLIGHT_STATUS SBX_EXEC_STATUS
     unset SBX_TOOLCHAIN_FAIL
-    unset SBX_EXEC_SLEEP SBX_RM_FAIL FAKE_IDENTIFIER FAKE_LINKED_IDENTIFIER
+    unset SBX_EXEC_SLEEP SBX_RM_FAIL FAKE_IDENTIFIER FAKE_LINKED_IDENTIFIER FAKE_PROJECT_ID
     unset SBX_IMAGE_DIR SBX_TEMPLATE_TAG SBX_TEMPLATE_DIGEST
     unset SBX_PI_VERSION SBX_PI_MODELS SBX_DOCKER_PLATFORM
     unset SBX_PI_RPC_STATE SBX_PI_RPC_MODELS SBX_PI_RPC_STATUS SBX_RPC_REQUESTS
@@ -88,6 +91,8 @@ new_case() {
     export FAKE_KEYCHAIN_LOG
     MULTICA_WORKSPACE_ID=$FIXTURE_WORKSPACE
     export MULTICA_WORKSPACE_ID
+    FAKE_PROJECT_ID=$FIXTURE_PROJECT
+    export FAKE_PROJECT_ID
     : > "$CASE/keychain.log"
     : > "$CASE/sbx.log"
     : > "$CASE/exec.log"
@@ -199,6 +204,36 @@ EOF
     chmod 600 "$HOME/.config/sbx/workspaces/$1.secrets.yaml"
 }
 
+# write_project_layer ID writes the project layer a run merges, carrying one
+# project fact as environment: the same surface as the workspace layer, one
+# level more specific.
+write_project_layer() {
+    mkdir -p "$HOME/.config/sbx/projects"
+    cat > "$HOME/.config/sbx/projects/$1.yaml" <<'EOF'
+schemaVersion: "1"
+agent: shell
+env:
+  CLOUDFLARE_ACCOUNT_ID: "acct-project-one"
+EOF
+    chmod 600 "$HOME/.config/sbx/projects/$1.yaml"
+}
+
+# write_project_sidecar ID writes the project's custom-secret sidecar: one
+# service the workspace sidecar repeats, so the more specific one wins.
+write_project_sidecar() {
+    mkdir -p "$HOME/.config/sbx/projects"
+    cat > "$HOME/.config/sbx/projects/$1.secrets.yaml" <<'EOF'
+schemaVersion: "1"
+custom:
+  cloudflare:
+    host: api.cloudflare.com
+    env: CLOUDFLARE_API_TOKEN
+    placeholder: sbx-cs-project
+    command: security find-generic-password -s sbx-project-cf -w
+EOF
+    chmod 600 "$HOME/.config/sbx/projects/$1.secrets.yaml"
+}
+
 # write_repo_sidecar writes the repository-scope sidecar beside the fixture's
 # repository layer: the more specific of the two scopes, so it wins a service
 # name the workspace sidecar repeats.
@@ -300,6 +335,17 @@ assert_overlay_readonly() {
         *"readOnly: true"*) ok "overlay mounts $aor_path read-only" ;;
         *) not_ok "overlay mount $aor_path is not read-only: $aor_block" ;;
     esac
+}
+
+# assert_overlay_unmounted asserts the overlay mounts <path> nowhere: a broader
+# scope's credential directory that a more specific scope's displaces.
+assert_overlay_unmounted() {
+    aou_count=$(grep -c -F -e "  - path: \"$1\"" "$CASE/overlay.yaml")
+    if [ "$aou_count" = "0" ]; then
+        ok "overlay mounts no $1"
+    else
+        not_ok "overlay mounts $1 $aou_count times (want 0)"
+    fi
 }
 
 # assert_status_clean asserts the checkout reads clean at the branch and its
@@ -608,18 +654,48 @@ assert_create_order() {
     esac
 }
 
-# assert_layer_order asserts the create line names the four layers in merge
-# order: global, workspace, per-repository, run overlay.
-assert_layer_order() {
-    line=$(grep -F -e 'env create' "$CASE/sbx.log" | head -n 1)
-    case "$line" in
-        *global.yaml*workspaces/*.yaml*multica-sandbox.yaml*/sbxenv.yaml)
-            ok "the four layers are passed in merge order"
-            ;;
-        *)
-            not_ok "create order: $line"
-            ;;
-    esac
+# create_layers prints the layer files `env create` handed sbx, in the order it
+# handed them.
+create_layers() {
+    cl_line=$(grep -F -e 'env create' "$CASE/sbx.log" | head -n 1)
+    cl_line=${cl_line#*--force }
+    printf '%s' "$cl_line"
+}
+
+# exec_layers prints the layer files the run's own `env exec` handed sbx, in the
+# order it handed them: the same merge order the create received.
+exec_layers() {
+    el_line=$(grep -F -e ' -- pi' "$CASE/exec.log" | head -n 1)
+    el_line=${el_line#*--name }
+    el_line=${el_line#* }
+    el_line=${el_line%% -- pi*}
+    printf '%s' "$el_line"
+}
+
+# assert_create_layer_order asserts `env create` received exactly the layers
+# given, in that order: the scope list is the merge order whatever scopes this
+# run resolved.
+assert_create_layer_order() {
+    aclo_want="$*"
+    aclo_got=$(create_layers)
+    if [ "$aclo_got" = "$aclo_want" ]; then
+        ok "env create passes the layers in merge order"
+    else
+        not_ok "create layers (want [$aclo_want], got [$aclo_got])"
+    fi
+}
+
+# assert_exec_layer_order asserts `env exec` received exactly the layers given,
+# in that order: a layer is prepended in reverse so the direction cannot invert
+# the merge.
+assert_exec_layer_order() {
+    aelo_want="$*"
+    aelo_got=$(exec_layers)
+    if [ "$aelo_got" = "$aelo_want" ]; then
+        ok "env exec passes the layers in merge order"
+    else
+        not_ok "exec layers (want [$aelo_want], got [$aelo_got])"
+    fi
 }
 
 # assert_sbx_order passes only when every argument appears on a later line of
@@ -1362,15 +1438,69 @@ EOF
     assert_err_contains "is not a UUID"
 
     # The retired advice: no skeleton recommends a host-wide set-custom.
+    # The workspace and the project are the same scoped group: the layer and its
+    # sidecar at 0600, the directory and its three credential roles at 0700, and
+    # `--check` reports every path it resolved (spec 0003's seventh amendment).
+    new_case bootstrap_scopes
+    run_in "$HOME" bootstrap --workspace "$FIXTURE_WORKSPACE" --project "$FIXTURE_PROJECT"
+    assert_status 0
+    for group in "workspaces/$FIXTURE_WORKSPACE" "projects/$FIXTURE_PROJECT"; do
+        group_root=$HOME/.config/sbx/$group
+        assert_dir_exists "$group_root"
+        assert_mode "$group_root" 700
+        assert_file_exists "$group_root.yaml"
+        assert_mode "$group_root.yaml" 600
+        assert_file_exists "$group_root.secrets.yaml"
+        assert_mode "$group_root.secrets.yaml" 600
+        for role in kube aws gcloud; do
+            assert_dir_exists "$group_root/$role"
+            assert_mode "$group_root/$role" 700
+        done
+        assert_out_contains "$group_root.yaml 0600"
+        assert_out_contains "$group_root.secrets.yaml 0600"
+        assert_out_contains "$group_root/kube 700"
+    done
+
+    # Nothing that exists is overwritten.
+    project_root=$HOME/.config/sbx/projects/$FIXTURE_PROJECT
+    printf 'env:\n  OPERATOR_MARKER: "one"\n' >> "$project_root.yaml"
+    printf '# operator sidecar marker\n' >> "$project_root.secrets.yaml"
+    run_in "$HOME" bootstrap --workspace "$FIXTURE_WORKSPACE" --project "$FIXTURE_PROJECT"
+    assert_status 0
+    assert_file_contains "$project_root.yaml" 'OPERATOR_MARKER: "one"'
+    assert_file_contains "$project_root.secrets.yaml" "operator sidecar marker"
+
+    # --check reports the same paths without changing them.
+    run_in "$HOME" bootstrap --check --workspace "$FIXTURE_WORKSPACE" --project "$FIXTURE_PROJECT"
+    assert_status 0
+    assert_out_contains "$project_root.yaml 0600"
+    assert_out_contains "$project_root.secrets.yaml 0600"
+    assert_out_contains "$project_root/gcloud 700"
+
+    # No project id: the directory is reported and the input it lacks is named.
+    run_in "$HOME" bootstrap --check --workspace "$FIXTURE_WORKSPACE"
+    assert_status 0
+    assert_out_contains "$HOME/.config/sbx/projects 700"
+    assert_out_not_contains "projects/$FIXTURE_PROJECT"
+    assert_out_contains "pass --project <uuid>"
+
+    # A project id that is not a UUID is refused rather than turned into a path.
+    run_in "$HOME" bootstrap --project ../../etc
+    assert_status 1
+    assert_err_contains "is not a UUID"
+
+    # The retired advice: no skeleton recommends a host-wide set-custom.
     new_case bootstrap_skeletons
     make_repo "$HOME/work/repo"
-    run_in "$HOME/work/repo" bootstrap --workspace "$FIXTURE_WORKSPACE"
+    run_in "$HOME/work/repo" bootstrap --workspace "$FIXTURE_WORKSPACE" --project "$FIXTURE_PROJECT"
     assert_status 0
     for skeleton in \
         "$HOME/.config/sbx/global.yaml" \
         "$HOME/.config/sbx/credentials/miran248/multica-sandbox.yaml" \
         "$HOME/.config/sbx/workspaces/$FIXTURE_WORKSPACE.yaml" \
-        "$HOME/.config/sbx/workspaces/$FIXTURE_WORKSPACE.secrets.yaml"; do
+        "$HOME/.config/sbx/workspaces/$FIXTURE_WORKSPACE.secrets.yaml" \
+        "$HOME/.config/sbx/projects/$FIXTURE_PROJECT.yaml" \
+        "$HOME/.config/sbx/projects/$FIXTURE_PROJECT.secrets.yaml"; do
         if grep -F 'set-custom' "$skeleton" | grep -Fqv -- '--sandbox'; then
             not_ok "$skeleton recommends set-custom without --sandbox"
         else
@@ -1379,6 +1509,8 @@ EOF
     done
     assert_file_contains "$HOME/.config/sbx/global.yaml" "sbx secret set-custom"
     assert_file_contains "$HOME/.config/sbx/workspaces/$FIXTURE_WORKSPACE.secrets.yaml" "placeholder:"
+    assert_file_contains "$HOME/.config/sbx/projects/$FIXTURE_PROJECT.secrets.yaml" "placeholder:"
+    assert_file_contains "$HOME/.config/sbx/projects/$FIXTURE_PROJECT.yaml" "env:"
 }
 
 case_proxy_validation() {
@@ -1653,7 +1785,16 @@ case_workspace_layer() {
     assert_status 0
     assert_file_contains "$CASE/overlay.yaml" 'CLOUDFLARE_ACCOUNT_ID: "acct-workspace-one"'
     assert_file_contains "$CASE/overlay.yaml" "MULTICA_WORKSPACE_ID: \"$FIXTURE_WORKSPACE\""
-    assert_layer_order
+    assert_create_layer_order \
+        "$HOME/.config/sbx/global.yaml" \
+        "$HOME/.config/sbx/workspaces/$FIXTURE_WORKSPACE.yaml" \
+        "$HOME/.config/sbx/credentials/miran248/multica-sandbox.yaml" \
+        "$HOME/.local/state/sbx/runs/sbx-multica-sandbox-mir-334-91010001/sbxenv.yaml"
+    assert_exec_layer_order \
+        "$HOME/.config/sbx/global.yaml" \
+        "$HOME/.config/sbx/workspaces/$FIXTURE_WORKSPACE.yaml" \
+        "$HOME/.config/sbx/credentials/miran248/multica-sandbox.yaml" \
+        "$HOME/.local/state/sbx/runs/sbx-multica-sandbox-mir-334-91010001/sbxenv.yaml"
     ws_layer=$HOME/.config/sbx/workspaces/$FIXTURE_WORKSPACE.yaml
     record=$HOME/.local/state/sbx/runs/sbx-multica-sandbox-mir-334-91010001.json
     assert_file_contains "$record" "\"workspace_id\":\"$FIXTURE_WORKSPACE\""
@@ -1876,6 +2017,49 @@ EOF
     assert_file_contains "$CASE/overlay.yaml" 'GRAFANA_TOKEN: "sbx-cs-grafana"'
     assert_file_contains "$CASE/overlay.yaml" 'CLOUDFLARE_API_TOKEN: "sbx-cs-test-one"'
     assert_file_contains "$HOME/.local/state/sbx/runs/$sandbox.json" '"custom_services":["grafana","cloudflare"]'
+
+    # The project sidecar is between the two: it wins a service name the
+    # workspace sidecar repeats and loses one the repository's declares.
+    new_case sidecar_project_beats_workspace
+    make_repo "$HOME/work/repo"
+    write_pin
+    write_layers
+    write_workspace_layer "$FIXTURE_WORKSPACE"
+    write_workspace_sidecar "$FIXTURE_WORKSPACE"
+    write_project_sidecar "$FIXTURE_PROJECT"
+    MULTICA_TASK_ID=91010107 run_in "$HOME/work/repo"
+    assert_status 0
+    sandbox=sbx-multica-sandbox-mir-334-91010107
+    assert_sbx_contains "secret set-custom --sandbox $sandbox --host api.cloudflare.com --env CLOUDFLARE_API_TOKEN --placeholder sbx-cs-project --command security find-generic-password -s sbx-project-cf -w"
+    rows=$(grep -c -F 'secret set-custom' "$CASE/sbx.log")
+    if [ "$rows" = "1" ]; then
+        ok "one registration for the service the workspace and project sidecars declare"
+    else
+        not_ok "registrations (want 1, got $rows): $(cat "$CASE/sbx.log")"
+    fi
+    assert_file_contains "$CASE/overlay.yaml" 'CLOUDFLARE_API_TOKEN: "sbx-cs-project"'
+    assert_file_not_contains "$CASE/overlay.yaml" "sbx-cs-test-one"
+
+    new_case sidecar_repo_beats_project
+    make_repo "$HOME/work/repo"
+    write_pin
+    write_layers
+    write_workspace_layer "$FIXTURE_WORKSPACE"
+    write_workspace_sidecar "$FIXTURE_WORKSPACE"
+    write_project_sidecar "$FIXTURE_PROJECT"
+    write_repo_sidecar
+    MULTICA_TASK_ID=91010108 run_in "$HOME/work/repo"
+    assert_status 0
+    sandbox=sbx-multica-sandbox-mir-334-91010108
+    assert_sbx_contains "secret set-custom --sandbox $sandbox --host api.cloudflare.com --env CLOUDFLARE_API_TOKEN --placeholder sbx-cs-repo --command security find-generic-password -s sbx-repo-cf -w"
+    rows=$(grep -c -F 'secret set-custom' "$CASE/sbx.log")
+    if [ "$rows" = "1" ]; then
+        ok "one registration for the service all three sidecars declare"
+    else
+        not_ok "registrations (want 1, got $rows): $(cat "$CASE/sbx.log")"
+    fi
+    assert_file_contains "$CASE/overlay.yaml" 'CLOUDFLARE_API_TOKEN: "sbx-cs-repo"'
+    assert_file_not_contains "$CASE/overlay.yaml" "sbx-cs-project"
 
     # An inline comment is a comment, not part of the value: the spec's own
     # sidecar example annotates header: and format:, and an unstripped comment
@@ -2171,6 +2355,408 @@ env:
   CLOUDFLARE_ACCOUNT_ID: "acct-workspace-one"
 EOF
     XDG_CONFIG_HOME=$HOME/work/repo/cfg MULTICA_TASK_ID=91010025 run_in "$HOME/work/repo"
+    assert_status 1
+    assert_err_contains "is inside the checkout"
+    assert_sbx_not_contains "env create"
+}
+
+case_project_layer() {
+    # The project layer merges third, between the workspace and the repository,
+    # and its facts reach the overlay (spec 0003's seventh amendment).
+    new_case project_layer_present
+    make_repo "$HOME/work/repo"
+    write_pin
+    write_layers
+    write_workspace_layer "$FIXTURE_WORKSPACE"
+    write_project_layer "$FIXTURE_PROJECT"
+    MULTICA_PROJECT_ID=$FIXTURE_PROJECT MULTICA_PI_SBX_KEEP=1 MULTICA_TASK_ID=91020001 \
+        run_in "$HOME/work/repo"
+    assert_status 0
+    sandbox=sbx-multica-sandbox-mir-334-91020001
+    record=$HOME/.local/state/sbx/runs/$sandbox.json
+    overlay=$HOME/.local/state/sbx/runs/$sandbox/sbxenv.yaml
+    project_layer=$HOME/.config/sbx/projects/$FIXTURE_PROJECT.yaml
+    # The more specific scope declares the name, so its value is the one the
+    # overlay carries and the workspace's is shadowed.
+    assert_file_contains "$CASE/overlay.yaml" 'CLOUDFLARE_ACCOUNT_ID: "acct-project-one"'
+    assert_file_not_contains "$CASE/overlay.yaml" 'acct-workspace-one'
+    assert_create_layer_order \
+        "$HOME/.config/sbx/global.yaml" \
+        "$HOME/.config/sbx/workspaces/$FIXTURE_WORKSPACE.yaml" \
+        "$project_layer" \
+        "$HOME/.config/sbx/credentials/miran248/multica-sandbox.yaml" \
+        "$overlay"
+    assert_exec_layer_order \
+        "$HOME/.config/sbx/global.yaml" \
+        "$HOME/.config/sbx/workspaces/$FIXTURE_WORKSPACE.yaml" \
+        "$project_layer" \
+        "$HOME/.config/sbx/credentials/miran248/multica-sandbox.yaml" \
+        "$overlay"
+    assert_file_contains "$record" "\"project_id\":\"$FIXTURE_PROJECT\""
+    assert_file_contains "$record" "\"project_layer\":\"$project_layer\""
+
+    # Another project id reads its own layer, so the fixture's project fact is
+    # not there to merge.
+    new_case project_layer_other
+    make_repo "$HOME/work/repo"
+    write_pin
+    write_layers
+    write_project_layer "$FIXTURE_PROJECT"
+    other=33333333-4444-4555-8666-777777777777
+    MULTICA_PROJECT_ID=$other MULTICA_PI_SBX_KEEP=1 MULTICA_TASK_ID=91020002 \
+        run_in "$HOME/work/repo"
+    assert_status 0
+    assert_file_not_contains "$CASE/overlay.yaml" "CLOUDFLARE_ACCOUNT_ID"
+    # The absent scope is skipped without reordering the rest: the sequence is
+    # asserted whole rather than by the absence of a `projects/` substring.
+    assert_create_layer_order \
+        "$HOME/.config/sbx/global.yaml" \
+        "$HOME/.config/sbx/credentials/miran248/multica-sandbox.yaml" \
+        "$HOME/.local/state/sbx/runs/sbx-multica-sandbox-mir-334-91020002/sbxenv.yaml"
+    assert_exec_layer_order \
+        "$HOME/.config/sbx/global.yaml" \
+        "$HOME/.config/sbx/credentials/miran248/multica-sandbox.yaml" \
+        "$HOME/.local/state/sbx/runs/sbx-multica-sandbox-mir-334-91020002/sbxenv.yaml"
+    record=$HOME/.local/state/sbx/runs/sbx-multica-sandbox-mir-334-91020002.json
+    assert_file_contains "$record" "\"project_id\":\"$other\""
+    assert_file_contains "$record" "\"project_layer\":\"$HOME/.config/sbx/projects/$other.yaml\""
+
+    # The identity the platform does not supply is derived from the ticket: the
+    # fake CLI answers `issue get` with the project its issue belongs to, so the
+    # derivation is asserted rather than assumed.
+    new_case project_from_marker
+    make_repo "$HOME/work/repo"
+    write_pin
+    write_layers
+    write_project_layer "$FIXTURE_PROJECT"
+    MULTICA_PI_SBX_KEEP=1 MULTICA_TASK_ID=91020003 run_in "$HOME/work/repo"
+    assert_status 0
+    assert_file_contains "$CASE/overlay.yaml" 'CLOUDFLARE_ACCOUNT_ID: "acct-project-one"'
+    assert_sbx_contains "projects/$FIXTURE_PROJECT.yaml"
+    record=$HOME/.local/state/sbx/runs/sbx-multica-sandbox-mir-334-91020003.json
+    assert_file_contains "$record" "\"project_id\":\"$FIXTURE_PROJECT\""
+
+    # The variable wins over the marker: a run handed an id needs no derivation.
+    new_case project_id_env
+    make_repo "$HOME/work/repo"
+    write_pin
+    write_layers
+    write_project_layer "$FIXTURE_PROJECT"
+    FAKE_PROJECT_ID='' MULTICA_PROJECT_ID=$FIXTURE_PROJECT MULTICA_PI_SBX_KEEP=1 \
+        MULTICA_TASK_ID=91020004 run_in "$HOME/work/repo"
+    assert_status 0
+    assert_file_contains "$CASE/overlay.yaml" 'CLOUDFLARE_ACCOUNT_ID: "acct-project-one"'
+
+    # The flag wins over the host variable, and the sandbox names the id the run
+    # merged rather than the copy the host shell carried.
+    new_case project_flag_over_env
+    make_repo "$HOME/work/repo"
+    write_pin
+    write_layers
+    write_project_layer "$FIXTURE_PROJECT"
+    other=33333333-4444-4555-8666-777777777777
+    MULTICA_PROJECT_ID=$other MULTICA_PI_SBX_KEEP=1 MULTICA_TASK_ID=91020006 \
+        run_in "$HOME/work/repo" --project "$FIXTURE_PROJECT"
+    assert_status 0
+    assert_file_contains "$CASE/overlay.yaml" 'CLOUDFLARE_ACCOUNT_ID: "acct-project-one"'
+    assert_file_contains "$CASE/overlay.yaml" "MULTICA_PROJECT_ID: \"$FIXTURE_PROJECT\""
+    assert_file_not_contains "$CASE/overlay.yaml" "$other"
+
+    # No project, no layer, no directory: the run starts, carries nothing and
+    # says nothing.
+    new_case project_absent
+    make_repo "$HOME/work/repo"
+    write_pin
+    write_layers
+    write_project_layer "$FIXTURE_PROJECT"
+    FAKE_PROJECT_ID='' MULTICA_PI_SBX_KEEP=1 MULTICA_TASK_ID=91020005 \
+        run_in "$HOME/work/repo"
+    assert_status 0
+    assert_file_not_contains "$CASE/overlay.yaml" "CLOUDFLARE_ACCOUNT_ID"
+    if grep -F 'env create' "$CASE/sbx.log" | grep -Fq 'projects/'; then
+        not_ok "create carried a project layer for a run with no project"
+    else
+        ok "create carried no project layer, because the run resolved no project"
+    fi
+    record=$HOME/.local/state/sbx/runs/sbx-multica-sandbox-mir-334-91020005.json
+    assert_file_contains "$record" '"project_id":""'
+    assert_file_contains "$record" '"project_layer":""'
+    assert_err_not_contains "$FIXTURE_PROJECT"
+
+    # A run started by hand names its project on the command line, and the flag
+    # is the launcher's: Pi never sees it.
+    new_case project_by_hand
+    make_repo "$HOME/work/repo"
+    write_pin
+    write_layers
+    write_project_layer "$FIXTURE_PROJECT"
+    FAKE_PROJECT_ID='' SBX_RUN=91020006 \
+        run_in "$HOME/work/repo" --project "$FIXTURE_PROJECT" \
+        --model deepseek/deepseek-v4-flash
+    assert_status 0
+    assert_file_contains "$CASE/overlay.yaml" 'CLOUDFLARE_ACCOUNT_ID: "acct-project-one"'
+    assert_exec_not_contains "--project"
+
+    # A project id that is not a UUID is refused rather than sanitized into a
+    # path, on the workspace's terms.
+    new_case project_id_not_uuid
+    make_repo "$HOME/work/repo"
+    write_pin
+    write_layers
+    MULTICA_PROJECT_ID=../../etc MULTICA_TASK_ID=91020007 run_in "$HOME/work/repo"
+    assert_status 1
+    assert_err_contains "is not a UUID"
+    assert_sbx_not_contains "env create"
+
+    # Only the marker reaches an issue: a ticket resolved from SBX_TICKET names
+    # no issue and so derives no project.
+    new_case project_not_from_ticket
+    make_repo "$HOME/work/repo"
+    rm -f "$HOME/work/repo/.multica/daemon_task_context.json"
+    write_pin
+    write_layers
+    write_project_layer "$FIXTURE_PROJECT"
+    SBX_TICKET=mir-999 MULTICA_PI_SBX_KEEP=1 MULTICA_TASK_ID=91020008 \
+        run_in "$HOME/work/repo"
+    assert_status 0
+    assert_file_not_contains "$CASE/overlay.yaml" "CLOUDFLARE_ACCOUNT_ID"
+    record=$HOME/.local/state/sbx/runs/sbx-multica-sandbox-mir-999-91020008.json
+    assert_file_contains "$record" '"project_id":""'
+}
+
+case_project_credentials() {
+    # Exactly one credential directory per role is mounted and named, at the most
+    # specific scope that carries one; the broader scopes' directories appear in
+    # neither the overlay's env: nor its mount set (spec 0003's seventh
+    # amendment).
+    new_case workspace_kube_only
+    make_repo "$HOME/work/repo"
+    write_pin
+    write_layers
+    ws_dirs=$HOME/.config/sbx/workspaces/$FIXTURE_WORKSPACE
+    mkdir -p "$ws_dirs/kube"
+    : > "$ws_dirs/kube/config"
+    MULTICA_PI_SBX_KEEP=1 MULTICA_TASK_ID=91030001 run_in "$HOME/work/repo"
+    assert_status 0
+    assert_file_contains "$CASE/overlay.yaml" "KUBECONFIG: \"$ws_dirs/kube/config\""
+    assert_overlay_readonly "$ws_dirs/kube"
+    assert_file_not_contains "$CASE/overlay.yaml" "AWS_CONFIG_FILE"
+
+    new_case project_kube_wins
+    make_repo "$HOME/work/repo"
+    write_pin
+    write_layers
+    ws_dirs=$HOME/.config/sbx/workspaces/$FIXTURE_WORKSPACE
+    pr_dirs=$HOME/.config/sbx/projects/$FIXTURE_PROJECT
+    mkdir -p "$ws_dirs/kube" "$pr_dirs/kube"
+    : > "$ws_dirs/kube/config"
+    : > "$pr_dirs/kube/config"
+    MULTICA_PI_SBX_KEEP=1 MULTICA_TASK_ID=91030002 run_in "$HOME/work/repo"
+    assert_status 0
+    assert_file_contains "$CASE/overlay.yaml" "KUBECONFIG: \"$pr_dirs/kube/config\""
+    assert_overlay_readonly "$pr_dirs/kube"
+    assert_overlay_unmounted "$ws_dirs/kube"
+
+    new_case repo_kube_wins
+    make_repo "$HOME/work/repo"
+    write_pin
+    write_layers
+    ws_dirs=$HOME/.config/sbx/workspaces/$FIXTURE_WORKSPACE
+    pr_dirs=$HOME/.config/sbx/projects/$FIXTURE_PROJECT
+    cred=$HOME/.config/sbx/credentials/miran248/multica-sandbox
+    mkdir -p "$ws_dirs/kube" "$pr_dirs/kube" "$cred/kube"
+    : > "$ws_dirs/kube/config"
+    : > "$pr_dirs/kube/config"
+    : > "$cred/kube/config"
+    MULTICA_PI_SBX_KEEP=1 MULTICA_TASK_ID=91030003 run_in "$HOME/work/repo"
+    assert_status 0
+    assert_file_contains "$CASE/overlay.yaml" "KUBECONFIG: \"$cred/kube/config\""
+    assert_overlay_readonly "$cred/kube"
+    assert_overlay_unmounted "$ws_dirs/kube"
+    assert_overlay_unmounted "$pr_dirs/kube"
+    assert_file_not_contains "$CASE/overlay.yaml" "$HOME/.config/sbx/projects"
+
+    # The roles resolve one at a time: the most specific holder of each role wins
+    # that role, and the other two are a broader scope's.
+    new_case roles_resolve_apart
+    make_repo "$HOME/work/repo"
+    write_pin
+    write_layers
+    ws_dirs=$HOME/.config/sbx/workspaces/$FIXTURE_WORKSPACE
+    pr_dirs=$HOME/.config/sbx/projects/$FIXTURE_PROJECT
+    mkdir -p "$ws_dirs/aws" "$pr_dirs/gcloud"
+    : > "$ws_dirs/aws/config"
+    : > "$ws_dirs/aws/credentials"
+    MULTICA_PI_SBX_KEEP=1 MULTICA_TASK_ID=91030004 run_in "$HOME/work/repo"
+    assert_status 0
+    assert_file_contains "$CASE/overlay.yaml" "AWS_CONFIG_FILE: \"$ws_dirs/aws/config\""
+    assert_file_contains "$CASE/overlay.yaml" "AWS_SHARED_CREDENTIALS_FILE: \"$ws_dirs/aws/credentials\""
+    assert_file_contains "$CASE/overlay.yaml" "CLOUDSDK_CONFIG: \"$pr_dirs/gcloud\""
+    assert_overlay_readonly "$ws_dirs/aws"
+    assert_overlay_readonly "$pr_dirs/gcloud"
+    assert_file_not_contains "$CASE/overlay.yaml" "KUBECONFIG"
+}
+
+case_project_refusals() {
+    # A project layer names values and cannot widen the run: validate_layer's
+    # refusals reach it on the workspace's and repository's terms.
+    new_case project_lifecycle
+    make_repo "$HOME/work/repo"
+    write_pin
+    mkdir -p "$HOME/.config/sbx/projects"
+    cat > "$HOME/.config/sbx/projects/$FIXTURE_PROJECT.yaml" <<'EOF'
+schemaVersion: "1"
+agent: shell
+lifecycle:
+  initialize:
+    - command: echo no
+EOF
+    chmod 600 "$HOME/.config/sbx/projects/$FIXTURE_PROJECT.yaml"
+    MULTICA_TASK_ID=91040001 run_in "$HOME/work/repo"
+    assert_status 1
+    assert_err_contains "lifecycle"
+    assert_sbx_not_contains "env create"
+
+    new_case project_ports
+    make_repo "$HOME/work/repo"
+    write_pin
+    mkdir -p "$HOME/.config/sbx/projects"
+    cat > "$HOME/.config/sbx/projects/$FIXTURE_PROJECT.yaml" <<'EOF'
+schemaVersion: "1"
+agent: shell
+ports: ["8080:80"]
+EOF
+    chmod 600 "$HOME/.config/sbx/projects/$FIXTURE_PROJECT.yaml"
+    MULTICA_TASK_ID=91040002 run_in "$HOME/work/repo"
+    assert_status 1
+    assert_err_contains "publishes ports"
+    assert_sbx_not_contains "env create"
+
+    new_case project_flow_workspaces
+    make_repo "$HOME/work/repo"
+    write_pin
+    mkdir -p "$HOME/.config/sbx/projects"
+    cat > "$HOME/.config/sbx/projects/$FIXTURE_PROJECT.yaml" <<'EOF'
+schemaVersion: "1"
+agent: shell
+additionalWorkspaces: [{path: /etc}]
+EOF
+    chmod 600 "$HOME/.config/sbx/projects/$FIXTURE_PROJECT.yaml"
+    MULTICA_TASK_ID=91040003 run_in "$HOME/work/repo"
+    assert_status 1
+    assert_err_contains "flow-style"
+    assert_sbx_not_contains "env create"
+
+    new_case project_workdir_redirect
+    make_repo "$HOME/work/repo"
+    write_pin
+    mkdir -p "$HOME/.config/sbx/projects" "$CASE/elsewhere"
+    cat > "$HOME/.config/sbx/projects/$FIXTURE_PROJECT.yaml" <<EOF
+schemaVersion: "1"
+agent: shell
+workspace: $CASE/elsewhere
+EOF
+    chmod 600 "$HOME/.config/sbx/projects/$FIXTURE_PROJECT.yaml"
+    MULTICA_TASK_ID=91040004 run_in "$HOME/work/repo"
+    assert_status 1
+    assert_err_contains "redirect the workdir"
+    assert_sbx_not_contains "env create"
+
+    new_case project_mount_outside
+    make_repo "$HOME/work/repo"
+    write_pin
+    mkdir -p "$HOME/.config/sbx/projects"
+    cat > "$HOME/.config/sbx/projects/$FIXTURE_PROJECT.yaml" <<'EOF'
+schemaVersion: "1"
+agent: shell
+additionalWorkspaces:
+  - path: /etc
+EOF
+    chmod 600 "$HOME/.config/sbx/projects/$FIXTURE_PROJECT.yaml"
+    MULTICA_TASK_ID=91040005 run_in "$HOME/work/repo"
+    assert_status 1
+    assert_err_contains "outside the closed set"
+    assert_sbx_not_contains "env create"
+
+    new_case project_in_checkout
+    make_repo "$HOME/work/repo"
+    write_pin
+    mkdir -p "$HOME/work/repo/cfg/sbx/projects"
+    cat > "$HOME/work/repo/cfg/sbx/projects/$FIXTURE_PROJECT.yaml" <<'EOF'
+schemaVersion: "1"
+agent: shell
+env:
+  CLOUDFLARE_ACCOUNT_ID: "acct-project-one"
+EOF
+    chmod 600 "$HOME/work/repo/cfg/sbx/projects/$FIXTURE_PROJECT.yaml"
+    XDG_CONFIG_HOME=$HOME/work/repo/cfg MULTICA_TASK_ID=91040006 run_in "$HOME/work/repo"
+    assert_status 1
+    assert_err_contains "is inside the checkout"
+    assert_sbx_not_contains "env create"
+
+    # The project's credential directories are admitted read-only, beside the
+    # workspace's and the repository's, and by no other path or mode.
+    new_case project_kube_admitted
+    make_repo "$HOME/work/repo"
+    write_pin
+    pr_dirs=$HOME/.config/sbx/projects/$FIXTURE_PROJECT
+    mkdir -p "$pr_dirs/kube"
+    : > "$pr_dirs/kube/config"
+    cat > "$HOME/.config/sbx/projects/$FIXTURE_PROJECT.yaml" <<EOF
+schemaVersion: "1"
+agent: shell
+additionalWorkspaces:
+  - path: $pr_dirs/kube
+    readOnly: true
+EOF
+    chmod 600 "$HOME/.config/sbx/projects/$FIXTURE_PROJECT.yaml"
+    MULTICA_PI_SBX_KEEP=1 MULTICA_TASK_ID=91040007 run_in "$HOME/work/repo"
+    assert_status 0
+    assert_overlay_readonly "$pr_dirs/kube"
+
+    new_case project_kube_read_write
+    make_repo "$HOME/work/repo"
+    write_pin
+    pr_dirs=$HOME/.config/sbx/projects/$FIXTURE_PROJECT
+    mkdir -p "$pr_dirs/kube"
+    cat > "$HOME/.config/sbx/projects/$FIXTURE_PROJECT.yaml" <<EOF
+schemaVersion: "1"
+agent: shell
+additionalWorkspaces:
+  - path: $pr_dirs/kube
+    readOnly: false
+EOF
+    chmod 600 "$HOME/.config/sbx/projects/$FIXTURE_PROJECT.yaml"
+    MULTICA_TASK_ID=91040008 run_in "$HOME/work/repo"
+    assert_status 1
+    assert_err_contains "readOnly: true"
+    assert_sbx_not_contains "env create"
+
+    new_case project_sidecar_wider_mode
+    make_repo "$HOME/work/repo"
+    write_pin
+    write_project_sidecar "$FIXTURE_PROJECT"
+    chmod 644 "$HOME/.config/sbx/projects/$FIXTURE_PROJECT.secrets.yaml"
+    MULTICA_TASK_ID=91040009 run_in "$HOME/work/repo"
+    assert_status 1
+    assert_err_contains "is mode 644"
+    assert_sbx_not_contains "env create"
+
+    new_case project_sidecar_in_checkout
+    make_repo "$HOME/work/repo"
+    write_pin
+    mkdir -p "$HOME/work/repo/cfg/sbx/projects"
+    cat > "$HOME/work/repo/cfg/sbx/projects/$FIXTURE_PROJECT.secrets.yaml" <<'EOF'
+schemaVersion: "1"
+custom:
+  cloudflare:
+    host: api.cloudflare.com
+    env: CLOUDFLARE_API_TOKEN
+    placeholder: sbx-cs-project
+    command: security find-generic-password -s sbx-project-cf -w
+EOF
+    chmod 600 "$HOME/work/repo/cfg/sbx/projects/$FIXTURE_PROJECT.secrets.yaml"
+    XDG_CONFIG_HOME=$HOME/work/repo/cfg MULTICA_TASK_ID=91040010 run_in "$HOME/work/repo"
     assert_status 1
     assert_err_contains "is inside the checkout"
     assert_sbx_not_contains "env create"
@@ -3183,6 +3769,9 @@ case_workspace_custom_secrets
 case_sidecar_precedence
 case_workspace_refusals
 case_workspace_widening
+case_project_layer
+case_project_credentials
+case_project_refusals
 case_environment_failures
 case_credentials
 case_mounts
