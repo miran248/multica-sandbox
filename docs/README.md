@@ -30,17 +30,19 @@
   paths and exist only so the checks can drive the entrypoint against a
   fixture tree.
 - Bootstrap: `multica-pi-sbx bootstrap [--check] [--workspace <uuid>]
-  [--repo <owner>/<repo>]...` — installs `sbx` when it is missing, verifies
-  `sbx login` (the one interactive host step), adds the one global `**` TCP
-  egress rule, and creates the credential layout: the global layer, the
-  per-repository layers with the `kube/`, `aws/` and `gcloud/` directories and
-  the built-in `github` proxy source, and `workspaces/` beside them. Given a
-  workspace id — from `--workspace` or `MULTICA_WORKSPACE_ID` — it also
-  scaffolds that workspace's layer and its `.secrets.yaml` sidecar at 0600 from
-  commented skeletons, never overwriting one that exists. The launcher renews
-  an expired or absent session from the keychain token when the item exists, so
+  [--project <uuid>] [--repo <owner>/<repo>]...` — installs `sbx` when it is
+  missing, verifies `sbx login` (the one interactive host step), adds the one
+  global `**` TCP egress rule, and creates the credential layout: the global
+  layer, the per-repository layers with their `kube/`, `aws/` and `gcloud/`
+  directories and the built-in `github` proxy source, and `workspaces/` and
+  `projects/` beside them. Given a workspace id — from `--workspace` or
+  `MULTICA_WORKSPACE_ID` — it also scaffolds that workspace's layer and its
+  `.secrets.yaml` sidecar at 0600; given a project id — from `--project` or
+  `MULTICA_PROJECT_ID` — the same for that project's layer, sidecar and three
+  directories, from commented skeletons, never overwriting one that exists.
+  The launcher renews an expired or absent session from the keychain token when the item exists, so
   a run does not stop for a login. `--check` reports the same host state without
-  changing it, and reports the resolved workspace layer path for the id it was
+  changing it, and reports every scope path it resolved for the ids it was
   given; with no id it reports the directory alone and names the input it
   lacks.
 - Tests: [tests/run.sh](../tests/run.sh) — the launcher's external behaviour

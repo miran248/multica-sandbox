@@ -22,6 +22,10 @@ selects the daemon's isolated checkout mode for every run — see
 ([MIR-477](https://multica.ai/miran248/issues/MIR-477)) scopes credentials by
 workspace and registers custom proxy secrets per run — see
 [Amendment](#amendment--a-workspace-credential-layer-and-per-run-custom-secrets).
+The seventh amendment ([MIR-483](https://multica.ai/miran248/issues/MIR-483))
+makes the config surface five scopes with one surface set and adds the project
+level — see
+[Amendment](#amendment--the-config-surface-is-five-scopes-with-one-surface-set).
 Epic: [MIR-332](https://multica.ai/miran248/issues/MIR-332); the first
 amendment's epic is [MIR-340](https://multica.ai/miran248/issues/MIR-340); the
 second amendment's epic is [MIR-357](https://multica.ai/miran248/issues/MIR-357);
@@ -29,12 +33,14 @@ the third amendment's epic is
 [MIR-409](https://multica.ai/miran248/issues/MIR-409); the fourth amendment's
 epic is [MIR-470](https://multica.ai/miran248/issues/MIR-470); the fifth and
 sixth amendments' epics are [MIR-470](https://multica.ai/miran248/issues/MIR-470)
-and [MIR-477](https://multica.ai/miran248/issues/MIR-477).
+and [MIR-477](https://multica.ai/miran248/issues/MIR-477); the seventh
+amendment's epic is [MIR-483](https://multica.ai/miran248/issues/MIR-483).
 integration: MIR-332. Integration branch: MIR-332. First amendment integration:
 MIR-340; branch MIR-340. Second amendment integration: MIR-357; branch MIR-357.
 Third amendment integration: MIR-409; branch MIR-409. Fourth amendment
 integration: MIR-470; branch MIR-470. Fifth amendment integration: MIR-474;
-branch MIR-474. Sixth amendment integration: MIR-477; branch MIR-477.
+branch MIR-474. Sixth amendment integration: MIR-477; branch MIR-477. Seventh
+amendment integration: MIR-483; branch MIR-483.
 Supersedes [ADR 0001](../adr/0001-per-epic-sandbox.md), ADR 0002 (recorded on
 the never-released MIR-270 integration branch) and
 [spec 0001](0001-per-epic-sandbox.md).
@@ -295,19 +301,22 @@ before the release; the run is not shipped on an unverified assumption.
 
 ### The run overlay and the merge order
 
-`<overlays>` below is the four paths in merge order. `sbx` merges environment
+`<overlays>` below is the five paths in merge order. `sbx` merges environment
 files in the order given, with Compose `-f` semantics:
 later scalars override earlier ones, nested mappings merge by key, and most
-lists append. The launcher passes four files in this order:
+lists append. The launcher passes five files in this order:
 
 1. `~/.config/sbx/global.yaml` — the shared host defaults.
 2. `~/.config/sbx/workspaces/<MULTICA_WORKSPACE_ID>.yaml` — the workspace
    layer, keyed by the daemon's workspace id (the sixth amendment). Optional: an
    absent file merges nothing.
-3. `~/.config/sbx/credentials/<owner>/<repo>.yaml` — the per-repository layer,
+3. `~/.config/sbx/projects/<MULTICA_PROJECT_ID>.yaml` — the project layer,
+   keyed by the run's project (the seventh amendment). Optional: an absent file
+   merges nothing.
+4. `~/.config/sbx/credentials/<owner>/<repo>.yaml` — the per-repository layer,
    keyed by the normalized `origin` (`github.com/miran248/multica-sandbox` →
    `<owner>/<repo>` lowercased, `.git` stripped, non-alphanumerics `-`).
-4. `$XDG_STATE_HOME/sbx/runs/<name>/sbxenv.yaml` — the generated run overlay.
+5. `$XDG_STATE_HOME/sbx/runs/<name>/sbxenv.yaml` — the generated run overlay.
 
 The run overlay is written mode 0600 outside every checkout and removed with
 the run. It is the only layer the launcher generates. It carries:
@@ -334,11 +343,11 @@ and the launcher runs Pi with `sbx env exec`, not with the environment file's
 `lifecycle` command: the preflight runs inside the sandbox, not on the host.
 
 The run layer wins on `name`, `workspace`, `additionalWorkspaces` targets,
-`sandboxOptions.template`, `pullPolicy` and the mount set: a global, workspace
-or per-repository layer cannot redirect the workdir or the image. The workspace
-and per-repository layers may add environment names; the launcher materializes
-the credential directories into the run layer's mount set. The global layer is
-the shared host defaults. A layer that tries to add a
+`sandboxOptions.template`, `pullPolicy` and the mount set: a global, workspace,
+project or per-repository layer cannot redirect the workdir or the image. The
+scoped layers may add environment names, and the launcher materializes the
+credential directory of each credential role into the run layer's mount set.
+The global layer is the shared host defaults. A layer that tries to add a
 repository-controlled host command, write a credential directory, or mount a
 path other than the run's four task paths, the checkout's cache read-only and
 the credential dirs is refused before `sbx env create` runs.
@@ -352,22 +361,24 @@ path is the contract.
 
 ### Credential groups
 
-Four layers, all outside every checkout. The credential files, the sidecars and
-the run overlay are mode 0600; the per-repository credential directories are
-0700, the only traversable mode that keeps them private:
+Five layers, all outside every checkout. The credential files, the sidecars and
+the run overlay are mode 0600; the scoped credential directories are 0700, the
+only traversable mode that keeps them private:
 
 | Layer | Path | Reaches |
 | --- | --- | --- |
 | global | `~/.config/sbx/global.yaml` | every repository of every workspace |
-| workspace | `~/.config/sbx/workspaces/<MULTICA_WORKSPACE_ID>.yaml` | every repository of one workspace |
+| workspace | `~/.config/sbx/workspaces/<MULTICA_WORKSPACE_ID>.yaml` | every project of one workspace |
+| project | `~/.config/sbx/projects/<MULTICA_PROJECT_ID>.yaml` | every repository of one project |
 | per-repository | `~/.config/sbx/credentials/<owner>/<repo>.yaml` | one repository |
-| per-repository directories | `~/.config/sbx/credentials/<owner>/<repo>/kube/`, `aws/`, `gcloud/` | read-only mounts |
+| scoped directories | `workspaces/<id>/`, `projects/<id>/` and `credentials/<owner>/<repo>/`, each with `kube/`, `aws/`, `gcloud/` | read-only mounts, at the most specific scope that carries one |
 
-Precedence follows specificity: a repository's layer wins over the workspace
-one, the workspace layer wins over the global one, and the run layer wins over
-all three. The sixth amendment adds the workspace layer and the sidecar that
-declares a scope's custom proxy services. A group declares, for each
-repository:
+Precedence follows specificity: a repository's layer wins over the project one,
+the project one over the workspace one, the workspace layer over the global one,
+and the run layer wins over all four. The sixth amendment adds the workspace
+layer and the sidecar that declares a scope's custom proxy services; the seventh
+adds the project layer and states the parity rule — the scopes differ in
+specificity, not capability. A group declares, for each repository:
 
 - **Proxy services** — a service name, the exact host or wildcard, the
   environment name the sandbox sees, the header (default `Authorization`), the
@@ -383,9 +394,11 @@ repository:
   host. Secrets are scoped to the sandbox and removed with it.
 - **Read-only directories** — `kube/`, `aws/`, `gcloud/`, mounted at their
   identical host path with `readOnly: true`, and pointed at with `KUBECONFIG`,
-  `AWS_CONFIG_FILE`/`AWS_SHARED_CREDENTIALS_FILE` and `CLOUDSDK_CONFIG`. They
-  are for tools that sign requests or run an exec plugin; the proxy cannot sign
-  for them.
+  `AWS_CONFIG_FILE`/`AWS_SHARED_CREDENTIALS_FILE` and `CLOUDSDK_CONFIG`. The
+  most specific scope that carries a role's directory mounts it and names it;
+  no broader scope's directory is mounted in the same run (the seventh
+  amendment). They are for tools that sign requests or run an exec plugin; the
+  proxy cannot sign for them.
 - **Environment** — the model provider key and any other non-proxied value.
   These are the explicit exceptions; the overlay is mode 0600 and outside every
   checkout.
@@ -1802,3 +1815,323 @@ cannot precede it, because stage 4 installs what stage 3 released and stage 5
 migrates only after stage 4 has proved per-run registration live. The published
 set is final before this pull request leaves `spec_progress`; nothing is created
 after the merge that approves it.
+
+## Amendment — the config surface is five scopes with one surface set
+
+integration: MIR-483; integration branch MIR-483. Approved when this
+amendment's pull request merges into `MIR-483`. Epic:
+[MIR-483](https://multica.ai/miran248/issues/MIR-483). Decision:
+[ADR 0003](../adr/0003-docker-sandboxes-harness.md), revision 5.
+
+The chain is `global → workspace → repo → run`, and the level the platform
+actually groups work by is missing: a **project**. A workspace holds many
+projects and a project holds many repositories, but the sixth amendment gave the
+workspace layer `env:` only, so a cluster or an AWS account that belongs to a
+workspace has nowhere to live. Only the per-repository directory emits
+`KUBECONFIG`, and a run whose workdir carries no `origin` has no repository key,
+no credential directory and no `KUBECONFIG` — the run with no checkout to key on
+is exactly the run most likely to need one.
+
+The same gap exposes a second defect. The order is hand-written at four call
+sites, so a level is added by editing the same lines four times, and missing one
+of them is silent. This amendment inserts the project scope and, in the same
+pass, replaces those enumerations with one ordered list.
+
+### The five scopes
+
+Least specific first. The most specific scope that declares a name wins it, and
+exactly one directory per credential role is mounted.
+
+| # | Scope | Layer | Sidecar | Directories | Key |
+| --- | --- | --- | --- | --- | --- |
+| 1 | global | `global.yaml` | `global.secrets.yaml` | — | the host |
+| 2 | workspace | `workspaces/<id>.yaml` | `workspaces/<id>.secrets.yaml` | `workspaces/<id>/{kube,aws,gcloud}/` | `MULTICA_WORKSPACE_ID` |
+| 3 | project | `projects/<id>.yaml` | `projects/<id>.secrets.yaml` | `projects/<id>/{kube,aws,gcloud}/` | `MULTICA_PROJECT_ID`, else the run's ticket project |
+| 4 | repo | `credentials/<owner>/<repo>.yaml` | `credentials/<owner>/<repo>.secrets.yaml` | `credentials/<owner>/<repo>/{kube,aws,gcloud}/` | the run's normalized `origin` |
+| 5 | run | the generated `sbxenv.yaml` | — | — | the run |
+
+A scope's surface is the repository's surface: `env:`, a `.secrets.yaml`
+sidecar, and `kube/`, `aws/` and `gcloud/`. The levels differ in
+**specificity, not capability**. That sentence is the invariant, and it is the
+reason a level is a level rather than a special case: shipping the workspace or
+the project as "the repository minus `aws/` and `gcloud/`" would trade the
+invariant for a few lines of validation, and every level after it would arrive
+with its own subset to explain. A host operator who knows the repository's
+layout therefore knows every scope's layout, and a directory is never refused
+for the level it sits at.
+
+The chain is the tree, not a convenience ordering: a workspace holds many
+projects, a project holds many repositories, and the global layer is the host
+beneath all of them.
+
+### The project layer
+
+`~/.config/sbx/projects/<MULTICA_PROJECT_ID>.yaml` merges third, between the
+workspace and the repository, with its `.secrets.yaml` sidecar beside it and
+`projects/<id>/{kube,aws,gcloud}/` beside the workspace directories.
+
+It declares `env:` and nothing else, exactly as the workspace layer.
+`validate_layer`'s closed set grows by the project's three credential
+directories and by nothing else, so the sentence "a layer names values; it
+cannot widen the run" stays true rather than being repealed for one level. A
+host lifecycle command, a published port, a flow-style `additionalWorkspaces`, a
+workdir redirect, a mount outside the set and a layer file inside the checkout
+are refused at the project layer on the terms the run already refuses them at
+the global, workspace and repository layers.
+
+The project layer is optional. An absent file is the closed behaviour: the run
+merges the layers it has and says nothing about the one it does not.
+
+### Project identity and its derivation
+
+The key is `MULTICA_PROJECT_ID` first; else the daemon's task marker, whose
+`issue_id` reaches the issue through the `multica issue get` call the launcher
+already makes to resolve the ticket, and that issue's project is the run's
+project; else nothing.
+
+It cannot come from the checkout. `multica repo checkout` may fetch any
+repository, including one outside the project the run serves, and one checkout
+can be served by runs of more than one project — so a key derived from a
+directory would name the repository's project, not the run's. The run's own
+identity is the only thing that knows which project the run belongs to.
+
+The project level is therefore complete for ticket runs and inert for chat runs.
+A chat run has no issue, and the tracker exposes no chat metadata surface —
+`multica chat` offers `history`, `thread` and `wakeup`, and nothing that names a
+project. A chat run resolves no project today and gains a project scope only
+when the platform supplies the id; until then it is D5's absence applied to a
+missing identity, not a special case.
+
+The resolved id is the operator's to see. `bootstrap --check` reports the
+project layer path it resolved, and the run record carries the resolved project
+id and that path, present or absent, beside the workspace id — so "this run had
+no project" and "this run had a project the resolver got wrong" are different
+readings after the fact.
+
+### One precedence rule, not two
+
+The most specific scope that declares a name wins it — `run` over `repo` over
+`project` over `workspace` over `global` — and the most specific scope that
+carries a directory mounts it, and no broader scope does. That is one rule
+applied to two kinds of surface, not two rules: a name is a scalar, a directory
+is a tree, and each resolves to exactly one holder.
+
+`KUBECONFIG` names one file. A project `kube/` and a repository `kube/` means
+the repository's directory is mounted and named, and the project's is not
+mounted at all: a path `KUBECONFIG` does not name cannot be a second context
+set. Merging several files into one context set was rejected, because it makes
+"which credential does this run hold" unanswerable from the layout — and the
+run that needs two clusters can put both contexts in its own `kube/config`.
+
+The environment name follows the same shape. The overlay's `env:` is a mapping
+and holds each name once, so a broader layer's value is copied only when no
+more specific layer declares that name — decided in scope order, not by a
+per-level special case.
+
+### Absence is silent
+
+No project identity, no layer, no directory: the run starts, carries nothing and
+says nothing. No preflight failure, no warning, no readback. Most projects need
+no cluster, and special-casing the absence of an optional surface is how a run
+learns to emit noise nobody reads.
+
+`MULTICA_WORKSPACE_ID` stays fail-closed, and the difference is the surface, not
+the strictness. The workspace is the axis the credential root is keyed by: a run
+with no workspace could merge a layer another workspace owns, which is the leak
+the sixth amendment removed, so its absence must stop the run. The project is an
+optional layer beneath an identity that is already mandatory: its absence hands
+the run nothing it did not already have, and there is no broader project for it
+to be mistaken for.
+
+### One ordered list
+
+The order is written by hand today in four places: the path set the launcher
+resolves (`layer_paths`); the `sbx` argument build in both directions, which
+appends the files in order for `env create` and prepends them in reverse for
+`env exec`; the service and binding collection that decides which layer
+declares a proxy service; and the workspace environment pre-emission that must
+skip a name a more specific layer declares. The sidecar loop is the same shape
+again. Each is a place a level is added, each is easy to miss, and the fourth
+level needed four coordinated edits.
+
+They become one scope list — ordered, each entry carrying its key, its layer,
+its sidecar and its three directories — walked in order. Those call sites read
+the list; none of them spells the chain. That is the difference between a slice
+and a patch: a sixth level is an entry, not a fifth edit, and the merge order is
+provable by reading one list instead of by finding every enumeration.
+
+### Scaffolding and records
+
+`bootstrap` creates `projects/` (0700) beside `workspaces/` and `credentials/`
+and, given a project id — from `--project <uuid>` or `MULTICA_PROJECT_ID` —
+scaffolds that project's layer and sidecar at 0600 and its three directories at
+0700 from commented skeletons, never overwriting a file that exists — the same
+rule the workspace layer follows. `--check` reports every scope path it
+resolved, so a mis-derived id is a line in the report rather than a run that
+silently merged nothing.
+
+The run record gains the resolved project id and the absolute path of the
+project layer it resolved, present or absent.
+
+### User stories
+
+1. As the agent in a run that serves a project but has no repository key, I want
+   the project's `KUBECONFIG` so that I can read my cluster without a checkout
+   naming it.
+2. As a project owner, I want the cluster, AWS config and gcloud config my
+   project needs declared once for the project, so that I neither repeat them in
+   every repository nor push them host-global.
+3. As a workspace owner, I want my projects' facts to nest under the workspace,
+   so that a fact common to two projects is declared at the level that holds
+   both.
+4. As the author of a credential layer, I want every scope to offer the same
+   surfaces, so that moving a value from a repository to its project is moving
+   a file, not relearning the layout.
+5. As a host operator, I want a project layer that cannot mount, publish, run a
+   host command or redirect the workdir, so that a new level never becomes a way
+   around the isolation boundary.
+6. As a run with both a project and a repository cluster, I want exactly the
+   repository's mounted and named, so that "which credential does this run hold"
+   is answered by the layout.
+7. As a run in a project with no credential directory, I want to start normally
+   and quietly, so that a project without a cluster is not a failure.
+8. As a run of a project whose id the platform did not supply, I want the
+   launcher to derive it from the ticket, so that the project scope works before
+   the platform ships the variable.
+9. As a chat run with no issue, I want to keep starting without a project scope,
+   so that a missing chat metadata surface is a gap in coverage and not an
+   outage.
+10. As an operator diagnosing a typo'd project id, I want the resolved path in
+    the run record and in `bootstrap --check`, so that the mismatch is visible
+    instead of silent.
+11. As an operator setting up a host, I want `bootstrap` to scaffold `projects/`
+    and report every scope path it resolved, so that host setup and diagnosis
+    stay one command.
+12. As a maintainer adding a scope, I want one ordered list to extend, so that a
+    new level is an entry rather than four edits I can half-finish.
+13. As a maintainer, I want the merge order asserted at the process boundary, so
+    that a wrong order fails a test instead of silently shadowing a value.
+14. As a reader, I want `Project` to mean the platform's project and the
+    repository key to be called `Repo key`, so that two different things are not
+    spelled one way.
+
+### What this amendment does not change
+
+- **The mount kinds.** The project directories join the read-only credential
+  rows the run already has; no path outside the closed set is mounted, and the
+  four task paths and the toolchain cache are untouched.
+- **The lifetime unit.** One sandbox per run, a name used once,
+  `MULTICA_PI_SBX_KEEP` and the orphan sweep's own rules are unchanged.
+- **The sidecar schema.** A project sidecar is the same file with the same keys,
+  read by the same launcher and registered on one sandbox for one run.
+- **The global layer's vocabulary.** Built-in proxy services stay in
+  `secrets:`/`bindings:` at whatever scope already declares them.
+- **The egress rule, the image, the pin and the daemon.** Nothing here changes
+  traffic, the image, the pin or Multica's own behaviour.
+- **`AGENTS.md`'s operator-state section.** No repository setting is read or
+  written by this amendment.
+
+`GLOSSARY.md`, the README and `AGENTS.md`'s credential facts are inside this
+ticket, unlike the sixth amendment, which left the glossary to its delivery
+ticket. The rename has to land before the code speaks the new name: the
+launcher's repository key has been called a project in three documents, and a
+delivery ticket that adds a *real* project cannot be read against a glossary
+that still calls the repository key one.
+
+### Testing this amendment
+
+The seams are the ones the repository already has and no new one is introduced:
+the launcher's process boundary (the fake `sbx` and fake `multica` on `PATH`),
+the filesystem layout of the layers, sidecars, run records and the overlay, and
+a repository fixture. `tests/fake-sbx` already records every invocation, so the
+merge order, the mount rows and the environment names are asserted without a
+microVM; the fixture gains a temporary `XDG_CONFIG_HOME` holding a project layer
+and its sidecar beside the workspace ones.
+
+`tests/run.sh` asserts, over that fixture:
+
+- a run whose project layer declares `CLOUDFLARE_ACCOUNT_ID` carries it in the
+  generated overlay, and a run of another project id merges no such value;
+- the files handed to `sbx` are the global, workspace, project and repository
+  layers in that order followed by the overlay, for `env create` and for
+  `env exec` alike; a scope whose file is absent is skipped without reordering
+  the rest;
+- the project identity resolves from `MULTICA_PROJECT_ID`, else from the marker
+  issue's project through the `multica issue get` the launcher already makes,
+  else not at all; a run with none exits 0, merges no project layer and records
+  no project id, with no message on stderr;
+- a run with a project `kube/` and no repository `kube/` carries that path in
+  `KUBECONFIG` and mounts it read-only; a run with both carries and mounts only
+  the repository's; `AWS_CONFIG_FILE`, `AWS_SHARED_CREDENTIALS_FILE` and
+  `CLOUDSDK_CONFIG` follow the same rule;
+- `validate_layer` refuses the project layer for a lifecycle command, a port,
+  flow-style `additionalWorkspaces`, a workdir redirect, a mount outside the
+  closed set and a layer file inside the checkout, and admits the project's
+  three credential directories read-only and nothing else;
+- the sidecars are read in scope order and a repeated custom-service name
+  resolves to the more specific scope; a project sidecar at any mode but 0600,
+  or inside a checkout, is refused before the sandbox exists;
+- the run record carries the resolved project id and the project layer path,
+  present and absent;
+- `bootstrap` creates `projects/` at 0700 and, for an id from `--project` or
+  `MULTICA_PROJECT_ID`, the layer and sidecar at 0600 and the three directories
+  at 0700; a repeat overwrites none of them; `--check` reports every resolved
+  scope path, and with no id reports the directory and names the input it lacks.
+
+No new seam is added: the four call sites the scope list replaces are exercised
+through the same invocations that exercise them today, which is what makes the
+refactor safe to land with the feature.
+
+`shellcheck` over the CI file list and `tests/image.sh` are unchanged and stay
+green.
+
+### What only the host can confirm
+
+A sandboxed lane can neither create a nested sandbox nor reach the host's `sbx`,
+so this is the epic's one host ticket and never a lane's acceptance:
+
+- **Stage 3, lane `host: general`** — `bootstrap` creating `projects/<id>/` and
+  `--check` naming the resolved project path; a real run on a project with
+  `kube/` and no repository `kube/` holding a `KUBECONFIG` that `kubectl` reads;
+  a run with both mounting and naming only the repository's; and a run with no
+  project starting normally and recording none.
+
+### Out of scope
+
+- A project-scoped *sandbox lifetime*, or any scope below the run. Repositories
+  stay one run, one microVM, one name used once.
+- Multi-file credential merging, rejected above with its reason.
+- A project level in the sandbox name or in the Docker labels.
+- A chat metadata surface: the platform has none, so a chat run resolves no
+  project until the upstream request lands.
+- Any change to the proxy, to the sidecar schema, or to the closed set beyond
+  the project's three directories.
+- Migrating a host's existing layers into the new project layout; nothing on
+  this host is project-scoped today, so there is nothing to move.
+
+### Upstream dependency
+
+`MULTICA_PROJECT_ID` does not exist in the platform today: this epic records a
+code search over `multica-ai/multica` with no hits, the variable is absent from
+this run's environment, and the daemon's task marker carries `agent_id`,
+`issue_id`, `chat_session_id` and `doc_id` — no project
+(`server/internal/daemon/execenv/context.go`). The consequence stated above
+follows: the project level is complete for ticket runs through derivation and
+inert for chat runs until the platform supplies the id. The upstream request is
+drafted from this epic's evidence and filed separately; when it has a number,
+this section cites it beside the derivation rule.
+
+### Proposed breakdown (MIR-483)
+
+| Stage | Ticket | Blocked by | Delivers |
+| --- | --- | --- | --- |
+| 1 | [MIR-484](https://multica.ai/miran248/issues/MIR-484) | — | This amendment, [ADR 0003](../adr/0003-docker-sandboxes-harness.md)'s revision 5, the glossary rename and credential-group edit, the README's layer list and credential table, and `AGENTS.md`'s credential facts; approved by its pull request merging into `MIR-483`. |
+| 2 | [MIR-485](https://multica.ai/miran248/issues/MIR-485) | — | The launcher: one ordered scope list; the project layer, its sidecar and its three directories; `MULTICA_PROJECT_ID` with marker and ticket derivation; the closed set's three project paths; the sidecars in scope order; `bootstrap projects/` and `--check`'s scope report; the run record; the `tests/run.sh` cases over `tests/fake-sbx`. |
+| 3 | [MIR-486](https://multica.ai/miran248/issues/MIR-486) | — | Host lane `general`: the four readbacks from real runs — `bootstrap` and `--check`, the project-only `KUBECONFIG` that `kubectl` reads, the repository winning when both carry a `kube/`, and a project-less run starting normally. |
+| 4 | [MIR-487](https://multica.ai/miran248/issues/MIR-487) | — | The release: the slice squashed to `main`, `MIR-483` deleted, the check green at the released head, and the host readbacks cited as observed. |
+
+The stage barrier is the platform's; no child carries a manual blocker. The
+release is the final stage and the host readback precedes it, because the
+readback observes the slice at `MIR-483`'s head and the release then promotes
+what was observed. The published set is final before this pull request leaves
+`spec_progress`; nothing is created after the merge that approves it.
