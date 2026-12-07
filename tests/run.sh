@@ -2407,11 +2407,16 @@ case_project_layer() {
         run_in "$HOME/work/repo"
     assert_status 0
     assert_file_not_contains "$CASE/overlay.yaml" "CLOUDFLARE_ACCOUNT_ID"
-    if grep -F 'env create' "$CASE/sbx.log" | grep -Fq 'projects/'; then
-        not_ok "create carried a project layer that does not exist"
-    else
-        ok "create carried no project layer, because this id has none"
-    fi
+    # The absent scope is skipped without reordering the rest: the sequence is
+    # asserted whole rather than by the absence of a `projects/` substring.
+    assert_create_layer_order \
+        "$HOME/.config/sbx/global.yaml" \
+        "$HOME/.config/sbx/credentials/miran248/multica-sandbox.yaml" \
+        "$HOME/.local/state/sbx/runs/sbx-multica-sandbox-mir-334-91020002/sbxenv.yaml"
+    assert_exec_layer_order \
+        "$HOME/.config/sbx/global.yaml" \
+        "$HOME/.config/sbx/credentials/miran248/multica-sandbox.yaml" \
+        "$HOME/.local/state/sbx/runs/sbx-multica-sandbox-mir-334-91020002/sbxenv.yaml"
     record=$HOME/.local/state/sbx/runs/sbx-multica-sandbox-mir-334-91020002.json
     assert_file_contains "$record" "\"project_id\":\"$other\""
     assert_file_contains "$record" "\"project_layer\":\"$HOME/.config/sbx/projects/$other.yaml\""
