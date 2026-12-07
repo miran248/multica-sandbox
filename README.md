@@ -41,7 +41,7 @@ repository's own documents replace them.
 ```
 daemon → multica-pi-sbx (host)
        → renew an expired sbx session from the keychain
-       → resolve project + ticket + run + workspace
+       → resolve repo key + project + ticket + run + workspace
        → merge global → workspace → project → repo → run overlays
        → sbx env create --name sbx-<repo-key>-<ticket>-<run8> --force <global> <workspace> <project> <repo> <run>
        → [custom proxy secrets, registered on this sandbox and removed with it]

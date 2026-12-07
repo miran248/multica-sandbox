@@ -385,7 +385,7 @@ file per scope and one more refusal path.
 Revision 5, from [MIR-483](https://multica.ai/miran248/issues/MIR-483), where
 spec 0003's seventh amendment carries the contract. It changes decision 3's
 merge order and decision 4's layer list, and states the parity rule; nothing
-else moves — one sandbox per run, the name and its single use, the mount set,
+else moves — one sandbox per run, the name and its single use, the task mount set,
 the preflight, the probes, the egress rule and the orphan sweep are unchanged.
 
 **The missing axis.** The chain was global → workspace → repository, and the
@@ -430,7 +430,7 @@ scope is an entry.
 
 Naming the sandbox, or its Docker labels, by the platform project would put the
 project in the identifier space and change the name's grammar for a fact the
-record already carries. The name is `<repo-key>-<ticket>-<run8>`, and the
+record already carries. The name is `sbx-<repo-key>-<ticket>-<run8>`, and the
 collision the glossary rename removes is exactly that placeholder: "project"
 there has always meant the repository key, never the platform project. The run
 record names the resolved platform project beside its workspace: one reader

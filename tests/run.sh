@@ -654,20 +654,6 @@ assert_create_order() {
     esac
 }
 
-# assert_layer_order asserts the create line names the four layers in merge
-# order: global, workspace, per-repository, run overlay.
-assert_layer_order() {
-    line=$(grep -F -e 'env create' "$CASE/sbx.log" | head -n 1)
-    case "$line" in
-        *global.yaml*workspaces/*.yaml*multica-sandbox.yaml*/sbxenv.yaml)
-            ok "the four layers are passed in merge order"
-            ;;
-        *)
-            not_ok "create order: $line"
-            ;;
-    esac
-}
-
 # create_layers prints the layer files `env create` handed sbx, in the order it
 # handed them.
 create_layers() {
@@ -1799,7 +1785,16 @@ case_workspace_layer() {
     assert_status 0
     assert_file_contains "$CASE/overlay.yaml" 'CLOUDFLARE_ACCOUNT_ID: "acct-workspace-one"'
     assert_file_contains "$CASE/overlay.yaml" "MULTICA_WORKSPACE_ID: \"$FIXTURE_WORKSPACE\""
-    assert_layer_order
+    assert_create_layer_order \
+        "$HOME/.config/sbx/global.yaml" \
+        "$HOME/.config/sbx/workspaces/$FIXTURE_WORKSPACE.yaml" \
+        "$HOME/.config/sbx/credentials/miran248/multica-sandbox.yaml" \
+        "$HOME/.local/state/sbx/runs/sbx-multica-sandbox-mir-334-91010001/sbxenv.yaml"
+    assert_exec_layer_order \
+        "$HOME/.config/sbx/global.yaml" \
+        "$HOME/.config/sbx/workspaces/$FIXTURE_WORKSPACE.yaml" \
+        "$HOME/.config/sbx/credentials/miran248/multica-sandbox.yaml" \
+        "$HOME/.local/state/sbx/runs/sbx-multica-sandbox-mir-334-91010001/sbxenv.yaml"
     ws_layer=$HOME/.config/sbx/workspaces/$FIXTURE_WORKSPACE.yaml
     record=$HOME/.local/state/sbx/runs/sbx-multica-sandbox-mir-334-91010001.json
     assert_file_contains "$record" "\"workspace_id\":\"$FIXTURE_WORKSPACE\""
@@ -2446,6 +2441,21 @@ case_project_layer() {
         MULTICA_TASK_ID=91020004 run_in "$HOME/work/repo"
     assert_status 0
     assert_file_contains "$CASE/overlay.yaml" 'CLOUDFLARE_ACCOUNT_ID: "acct-project-one"'
+
+    # The flag wins over the host variable, and the sandbox names the id the run
+    # merged rather than the copy the host shell carried.
+    new_case project_flag_over_env
+    make_repo "$HOME/work/repo"
+    write_pin
+    write_layers
+    write_project_layer "$FIXTURE_PROJECT"
+    other=33333333-4444-4555-8666-777777777777
+    MULTICA_PROJECT_ID=$other MULTICA_PI_SBX_KEEP=1 MULTICA_TASK_ID=91020006 \
+        run_in "$HOME/work/repo" --project "$FIXTURE_PROJECT"
+    assert_status 0
+    assert_file_contains "$CASE/overlay.yaml" 'CLOUDFLARE_ACCOUNT_ID: "acct-project-one"'
+    assert_file_contains "$CASE/overlay.yaml" "MULTICA_PROJECT_ID: \"$FIXTURE_PROJECT\""
+    assert_file_not_contains "$CASE/overlay.yaml" "$other"
 
     # No project, no layer, no directory: the run starts, carries nothing and
     # says nothing.

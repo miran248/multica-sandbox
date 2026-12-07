@@ -1536,12 +1536,12 @@ write_overlay() {
         value=${entry#*=}
         case "$key" in
             MULTICA_*)
-                # Four names are the launcher's to write, never to inherit:
+                # Five names are the launcher's to write, never to inherit:
                 # the CLI path it maps, the ticket this run serves (a nested run
                 # must not copy it), the checkout mode this harness selects for
-                # every run, and the workspace this run resolved.
+                # every run, and the workspace and project this run resolved.
                 case "$key" in
-                    MULTICA_CLI_PATH|MULTICA_TICKET|MULTICA_REPO_CHECKOUT_MODE|MULTICA_WORKSPACE_ID) continue ;;
+                    MULTICA_CLI_PATH|MULTICA_TICKET|MULTICA_REPO_CHECKOUT_MODE|MULTICA_WORKSPACE_ID|MULTICA_PROJECT_ID) continue ;;
                 esac
                 emit_env "$key" "$value"
                 ;;
@@ -1552,6 +1552,13 @@ write_overlay() {
     # credential layer was keyed by rather than whatever the host shell carried
     # (spec 0003's sixth amendment).
     emit_env MULTICA_WORKSPACE_ID "$WORKSPACE_ID"
+    # The project this run resolved, present or absent, on the same terms: a
+    # `--project` that differs from the host variable must leave the sandbox
+    # naming the id the run merged rather than the host shell's copy. Absence
+    # emits nothing, so a project-less run carries no empty row.
+    if [ -n "$PROJECT_ID" ]; then
+        emit_env MULTICA_PROJECT_ID "$PROJECT_ID"
+    fi
     # The run's own `multica repo checkout` happens after this launcher exits, so
     # the host-side conversion above cannot see it. Selecting the daemon's
     # isolated mode makes that call create a standalone clone with .git inside the
@@ -2403,7 +2410,8 @@ write_global_skeleton() {
 # without --sandbox reaches every sandbox on the host, which is the defect this
 # layout replaces.
 #
-# Read-only directories: the per-repository kube/, aws/ and gcloud/.
+# Read-only directories: the kube/, aws/ and gcloud/ of the most specific
+# scope that carries one — workspace, project or repository.
 #
 # Model provider keys are custom secrets, not env values, and they belong in the
 # same sidecar: `env:` names the variable, `placeholder:` the value the sandbox
