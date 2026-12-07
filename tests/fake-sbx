@@ -6,9 +6,11 @@
 # failure without a microVM:
 #
 #   SBX_LOG, SBX_EXEC_LOG, SBX_RM_LOG, SBX_PRUNE_LOG   invocation logs
+#   SBX_SECRET_LOG    `sbx secret` invocations, registration and removal
 #   SBX_LIST          names printed by `sbx ls`
 #   SBX_LS_ERROR      if set, `sbx ls` fails with this stderr
 #   SBX_CREATE_FAIL   if 1, `sbx env create` fails
+#   SBX_SECRET_FAIL   if 1, `sbx secret set-custom` fails
 #   SBX_CREATE_PLAN   file whose contents `sbx env create` prints as its plan
 #   SBX_PREFLIGHT_STATUS / SBX_EXEC_STATUS   preflight / Pi exit status
 #   SBX_TOOLCHAIN_FAIL  `plugin`, `install` or `where`: that toolchain step of
@@ -281,6 +283,14 @@ case "$verb" in
         ;;
     secret)
         printf 'secret %s\n' "$*" >> "${SBX_SECRET_LOG:-/dev/null}"
+        case "${1:-}" in
+            set-custom)
+                if [ "${SBX_SECRET_FAIL:-0}" = "1" ]; then
+                    printf 'the proxy refused the entry\n' >&2
+                    exit 1
+                fi
+                ;;
+        esac
         ;;
 esac
 exit 0

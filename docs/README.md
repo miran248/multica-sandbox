@@ -29,14 +29,20 @@
   `SBX_PI_BIN`, `SBX_BASELINE_DIR` and `SBX_ROLES_DIR` override the image's
   paths and exist only so the checks can drive the entrypoint against a
   fixture tree.
-- Bootstrap: `multica-pi-sbx bootstrap [--check] [--repo <owner>/<repo>]...` —
-  installs `sbx` when it is missing, verifies `sbx login` (the one interactive
-  host step), adds the one global `**` TCP egress rule, and creates the global
-  and per-repository credential layout with the `kube/`, `aws/` and `gcloud/`
-  directories and the built-in `github` proxy source. The launcher renews an
-  expired or absent session from the keychain token when the item exists, so a
-  run does not stop for a login. `--check` reports the same host state without
-  changing it.
+- Bootstrap: `multica-pi-sbx bootstrap [--check] [--workspace <uuid>]
+  [--repo <owner>/<repo>]...` — installs `sbx` when it is missing, verifies
+  `sbx login` (the one interactive host step), adds the one global `**` TCP
+  egress rule, and creates the credential layout: the global layer, the
+  per-repository layers with the `kube/`, `aws/` and `gcloud/` directories and
+  the built-in `github` proxy source, and `workspaces/` beside them. Given a
+  workspace id — from `--workspace` or `MULTICA_WORKSPACE_ID` — it also
+  scaffolds that workspace's layer and its `.secrets.yaml` sidecar at 0600 from
+  commented skeletons, never overwriting one that exists. The launcher renews
+  an expired or absent session from the keychain token when the item exists, so
+  a run does not stop for a login. `--check` reports the same host state without
+  changing it, and reports the resolved workspace layer path for the id it was
+  given; with no id it reports the directory alone and names the input it
+  lacks.
 - Tests: [tests/run.sh](../tests/run.sh) — the launcher's external behaviour
   against a fake `sbx`, `multica` and `docker`; [tests/image.sh](../tests/image.sh)
   — the manifest and Dockerfile checks and the seed rule driven through the real
