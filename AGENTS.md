@@ -85,24 +85,34 @@ decision: [ADR 0007](docs/adr/0007-the-task-local-checkout.md).
 
 ## The credentials a run borrows
 
-Four layers, merged `global → workspace → per-repository → run`, all outside
+Five scopes, merged `global → workspace → project → repo → run`, all outside
 every checkout: `~/.config/sbx/global.yaml`, then
-`~/.config/sbx/workspaces/<MULTICA_WORKSPACE_ID>.yaml`, then the repository's
-file keyed by the normalized `origin`, then the run's generated overlay. The
-workspace layer is the scope for a fact that belongs to the workspace — an
-account id, an account-wide token — and it declares `env:` only: no mount,
+`~/.config/sbx/workspaces/<MULTICA_WORKSPACE_ID>.yaml`, then
+`~/.config/sbx/projects/<MULTICA_PROJECT_ID>.yaml`, then the repository's file
+keyed by the normalized `origin`, then the run's generated overlay. The three
+scoped credential groups — workspace, project, repository — carry the same
+surfaces: `env:`, a `.secrets.yaml` sidecar and `kube/`, `aws/`, `gcloud/`
+directories, and they differ in specificity, not capability. The global layer
+is `sbx`'s own host layer with its built-in services and no custom service; the
+run overlay is generated. Every scoped layer declares `env:` only: no mount,
 port, lifecycle, image or workdir redirect, all of which `validate_layer`
 refuses before a sandbox exists. Contract:
-[spec 0003's sixth amendment](docs/specs/0003-docker-sandboxes-harness.md#amendment--a-workspace-credential-layer-and-per-run-custom-secrets);
-decision: [ADR 0003](docs/adr/0003-docker-sandboxes-harness.md), revision 4.
+[spec 0003's seventh amendment](docs/specs/0003-docker-sandboxes-harness.md#amendment--the-config-surface-is-five-scopes-with-one-surface-set);
+decision: [ADR 0003](docs/adr/0003-docker-sandboxes-harness.md), revision 5.
 
 - **A run without `MULTICA_WORKSPACE_ID` fails**, naming the variable, before
   the pin is read. A by-hand run passes `--workspace <uuid>`; no verb falls back
   to the host-global layer. Do not add a fallback to make one run start.
-- **The resolved path is recorded, not inferred**: the run record names the
-  workspace id and the absolute layer path it resolved, present or absent, and
-  `bootstrap --check --workspace <uuid>` reports the same path. Read the record
-  instead of guessing at a mistyped id.
+- **A run with no project does not fail.** The project layer is optional: no id,
+  no layer, no directory, and the run starts carrying nothing and saying
+  nothing. The two differ because the workspace is the axis the credential root
+  is keyed by, and a missing one could merge another's layer; a project is an
+  optional layer beneath an identity that is already mandatory. Never make a
+  missing project a preflight failure.
+- **The resolved paths are recorded, not inferred**: the run record names the
+  workspace id, the resolved project id and the absolute layer paths it
+  resolved, present or absent, and `bootstrap --check` reports every scope path
+  it resolved. Read the record instead of guessing at a mistyped id.
 - **A custom proxy service is declared in a sidecar**, `<layer>.secrets.yaml` at
   mode 0600 beside the layer whose scope owns it, and registered on one sandbox
   for the life of one run. It never goes into a layer file — `sbx` rejects an
@@ -113,10 +123,15 @@ decision: [ADR 0003](docs/adr/0003-docker-sandboxes-harness.md), revision 4.
   no `--sandbox` is usable by any sandbox on the host, which is the leak this
   layout removes. Report a missing workspace value; do not widen a repository or
   global layer to make one run see it.
-- **A workspace fact in a repository layer shadows it.** Specificity decides —
-  repository over workspace over global — so a duplicated account id quietly
-  replaces the workspace's value. Delete the duplicate; never copy a missing
-  value down a layer.
+- **A broader fact in a more specific layer shadows it.** Specificity decides —
+  repo over project over workspace over global — so a value duplicated into a
+  more specific layer quietly replaces the broader one. Delete the duplicate;
+  never copy a missing value down a layer.
+- **Exactly one credential directory per role is mounted**, at the most specific
+  scope that carries one, and `KUBECONFIG` names one file. A project `kube/`
+  beneath a repository `kube/` is neither mounted nor named. Do not merge two
+  scopes' directories to "get both clusters"; put both contexts in one
+  `kube/config` at the scope that needs them.
 - **The credential-layer host steps belong to the human lane**: creating a layer
   that names a credential source, and removing the global entry, are secrets
   work (`host: human`), sequenced after the released launcher proves per-run
