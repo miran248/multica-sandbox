@@ -935,8 +935,8 @@ sidecar_entries() {
     [ -f "$sentry_file" ] || return 0
     sentry_mode=$(portable_mode "$sentry_file" 2>/dev/null) || sentry_mode=
     case "$sentry_mode" in
-        *00) ;;
-        *) die "the custom-secret sidecar $sentry_file is mode ${sentry_mode:-unknown}; it must be 0600 and is never read at a wider one" ;;
+        600|0600) ;;
+        *) die "the custom-secret sidecar $sentry_file is mode ${sentry_mode:-unknown}; it must be 0600 exactly and is never read at another mode" ;;
     esac
     sentry_real=$(cd "$(dirname "$sentry_file")" && pwd -P)/$(basename "$sentry_file")
     case "$sentry_real" in
@@ -966,17 +966,26 @@ sidecar_entries() {
     ' "$sentry_file"
 }
 
-# unquote strips the one pair of surrounding quotes a YAML scalar may carry.
+# unquote strips the one pair of surrounding quotes a YAML scalar may carry, and
+# an inline comment after them: the spec's own sidecar example annotates
+# `header:` and `format:` that way, and an unstripped ` #...` would travel into
+# `set-custom` as part of the value. A quoted scalar keeps a `#` inside its
+# quotes; the comment is the `#` after whitespace.
 unquote() {
     printf '%s' "$1" \
-        | sed -e 's/^"//' -e 's/"$//' -e "s/^'//" -e "s/'$//"
+        | sed -e 's/[[:space:]]\{1,\}#.*$//' -e 's/[[:space:]]*$//' \
+            -e 's/^"//' -e 's/"[[:space:]]*$//' \
+            -e "s/^'//" -e "s/'[[:space:]]*$//"
 }
 
 # resolve_sidecars writes the custom services the run registers to
 # $CUSTOM_FILE, one line per entry: name, host, env, placeholder, header,
-# format, source kind and source. The per-repository sidecar wins a service name
-# the workspace sidecar repeats, because specificity decides. Every refusal a
-# declaration can earn happens here, before the sandbox exists.
+# format, source kind and source. The sidecars are read in merge order -- the
+# per-repository one first, so it wins a service name the workspace sidecar
+# repeats, and each file's entries are accumulated and flushed on their own: a
+# service that is one file's last and the next file's first is two declarations,
+# not one. Every refusal a declaration can earn happens here, before the sandbox
+# exists.
 resolve_sidecars() {
     cs_seen=$(make_temp) || die "cannot create a temporary file"
     cs_raw=$(make_temp) || die "cannot create a temporary file"
@@ -984,45 +993,46 @@ resolve_sidecars() {
     : > "$cs_seen"
     for cs_sidecar in "$LAYER_REPO_SIDECAR" "$LAYER_WORKSPACE_SIDECAR"; do
         [ -n "$cs_sidecar" ] || continue
-        sidecar_entries "$cs_sidecar" >> "$cs_raw"
+        sidecar_entries "$cs_sidecar" > "$cs_raw"
+        cs_name=
+        cs_host=
+        cs_env=
+        cs_placeholder=
+        cs_header=
+        cs_format=
+        cs_kind=
+        cs_source=
+        while IFS=$SEP read -r cs_service cs_key cs_value || [ -n "$cs_service" ]; do
+            [ -n "$cs_service" ] || continue
+            if [ "$cs_service" != "$cs_name" ]; then
+                resolve_sidecar_entry
+                cs_name=$cs_service
+                cs_host=
+                cs_env=
+                cs_placeholder=
+                cs_header=
+                cs_format=
+                cs_kind=
+                cs_source=
+            fi
+            case "$cs_key" in
+                host) cs_host=$(unquote "$cs_value") ;;
+                env) cs_env=$(unquote "$cs_value") ;;
+                placeholder) cs_placeholder=$(unquote "$cs_value") ;;
+                header) cs_header=$(unquote "$cs_value") ;;
+                format) cs_format=$(unquote "$cs_value") ;;
+                command|ref|value)
+                    [ -z "$cs_kind" ] \
+                        || die "the custom secret $cs_name declares two sources ($cs_kind: and $cs_key:); declare exactly one of command:, ref: or value:"
+                    cs_kind=$cs_key
+                    cs_source=$(unquote "$cs_value")
+                    ;;
+                *) ;;
+            esac
+        done < "$cs_raw"
+        # Flushed at the end of this file, before the next file's first entry.
+        resolve_sidecar_entry
     done
-    cs_name=
-    cs_host=
-    cs_env=
-    cs_placeholder=
-    cs_header=
-    cs_format=
-    cs_kind=
-    cs_source=
-    while IFS=$SEP read -r cs_service cs_key cs_value || [ -n "$cs_service" ]; do
-        [ -n "$cs_service" ] || continue
-        if [ "$cs_service" != "$cs_name" ]; then
-            resolve_sidecar_entry
-            cs_name=$cs_service
-            cs_host=
-            cs_env=
-            cs_placeholder=
-            cs_header=
-            cs_format=
-            cs_kind=
-            cs_source=
-        fi
-        case "$cs_key" in
-            host) cs_host=$(unquote "$cs_value") ;;
-            env) cs_env=$(unquote "$cs_value") ;;
-            placeholder) cs_placeholder=$(unquote "$cs_value") ;;
-            header) cs_header=$(unquote "$cs_value") ;;
-            format) cs_format=$(unquote "$cs_value") ;;
-            command|ref|value)
-                [ -z "$cs_kind" ] \
-                    || die "the custom secret $cs_name declares two sources ($cs_kind: and $cs_key:); declare exactly one of command:, ref: or value:"
-                cs_kind=$cs_key
-                cs_source=$(unquote "$cs_value")
-                ;;
-            *) ;;
-        esac
-    done < "$cs_raw"
-    resolve_sidecar_entry
     rm -f "$cs_seen" "$cs_raw"
 }
 
@@ -1354,33 +1364,6 @@ write_overlay() {
         fi
     fi
 
-    # The environment the workspace layer declares is written into the run
-    # overlay, so the run's own environment carries the facts of its workspace
-    # (spec 0003's sixth amendment). Two names are left to the layers instead: a
-    # name the per-repository layer declares, because that layer is more specific
-    # than the workspace one, and a name a sidecar declares, because the
-    # placeholder is what the sandbox must see for it.
-    if [ -n "$LAYER_WORKSPACE" ] && [ -f "$LAYER_WORKSPACE" ]; then
-        WS_ENV_FILE=$RUN_DIR/workspace-env.yaml
-        extract_block "$LAYER_WORKSPACE" env > "$WS_ENV_FILE"
-        while IFS= read -r wenv_row; do
-            wenv_key=$(printf '%s' "$wenv_row" \
-                | sed -n 's/^  \([A-Za-z_][A-Za-z0-9_]*\):.*/\1/p')
-            [ -n "$wenv_key" ] || continue
-            if [ -n "$LAYER_REPO" ] && [ -f "$LAYER_REPO" ] \
-                && layer_env_keys "$LAYER_REPO" | grep -Fqx "$wenv_key"; then
-                continue
-            fi
-            if cut -d "$SEP" -f 3 "$CUSTOM_FILE" | grep -Fqx "$wenv_key"; then
-                continue
-            fi
-            wenv_value=$(printf '%s' "$wenv_row" \
-                | sed -e 's/^  [A-Za-z_][A-Za-z0-9_]*:[[:space:]]*//')
-            emit_env "$wenv_key" "$(unquote "$wenv_value")"
-        done < "$WS_ENV_FILE"
-        rm -f "$WS_ENV_FILE"
-    fi
-
     # The placeholder each custom proxy service declares is written into the
     # overlay's env: before create, so the sandbox is created with the
     # declaration complete and sees only the fixed value the proxy substitutes
@@ -1393,6 +1376,37 @@ write_overlay() {
         fi
         emit_env "$cs_env" "$cs_placeholder"
     done < "$CUSTOM_FILE"
+
+    # The environment the workspace layer declares is written into the run
+    # overlay, so the run's own environment carries the facts of its workspace
+    # (spec 0003's sixth amendment). A name that is already a row keeps its row:
+    # the launcher's own names (MULTICA_WORKSPACE_ID, MULTICA_CLI_PATH,
+    # MULTICA_TICKET, MULTICA_REPO_CHECKOUT_MODE, SBX_* and the credential
+    # directories) are the run layer's to write, and the placeholder a sidecar
+    # declares is what the sandbox must see. A name the per-repository layer
+    # declares is left to that layer, because it is more specific than the
+    # workspace one. The mapping therefore holds each name once, and the copy
+    # never inverts the merge order.
+    if [ -n "$LAYER_WORKSPACE" ] && [ -f "$LAYER_WORKSPACE" ]; then
+        WS_ENV_FILE=$RUN_DIR/workspace-env.yaml
+        extract_block "$LAYER_WORKSPACE" env > "$WS_ENV_FILE"
+        while IFS= read -r wenv_row; do
+            wenv_key=$(printf '%s' "$wenv_row" \
+                | sed -n 's/^  \([A-Za-z_][A-Za-z0-9_]*\):.*/\1/p')
+            [ -n "$wenv_key" ] || continue
+            if grep -Fq "  $wenv_key: " "$ENV_FILE"; then
+                continue
+            fi
+            if [ -n "$LAYER_REPO" ] && [ -f "$LAYER_REPO" ] \
+                && layer_env_keys "$LAYER_REPO" | grep -Fqx "$wenv_key"; then
+                continue
+            fi
+            wenv_value=$(printf '%s' "$wenv_row" \
+                | sed -e 's/^  [A-Za-z_][A-Za-z0-9_]*:[[:space:]]*//')
+            emit_env "$wenv_key" "$(unquote "$wenv_value")"
+        done < "$WS_ENV_FILE"
+        rm -f "$WS_ENV_FILE"
+    fi
 
     emit_workspace "$workdir" false
     if [ -n "$CONFIG_MOUNT" ]; then
@@ -1459,19 +1473,24 @@ write_overlay() {
     # The removal paths read the entries this run registered from the run
     # directory, not from the sidecars: a sidecar edited or removed mid-run must
     # not change what is removed, and `gc` needs the same attribution for a
-    # sandbox it sweeps. A placeholder is a sentinel rather than a value, so the
-    # file discloses no more than the sandbox's own environment does.
+    # sandbox it sweeps. Only the selector travels -- the name, the host, the
+    # variable and the placeholder -- so a `value:` declaration's literal or a
+    # `command:` never lands here. A placeholder is a sentinel rather than a
+    # value, and the file discloses no more than the sandbox's own environment.
+    #
+    # The resolved declaration itself is kept until registration, which happens
+    # after create: `register_custom_secrets` reads $CUSTOM_FILE, and the launch
+    # removes it once the entries are registered.
     old_umask=$(umask)
     umask 077
-    cut -d "$SEP" -f 1-8 "$CUSTOM_FILE" > "$RUN_DIR/secrets"
+    cut -d "$SEP" -f 1-4 "$CUSTOM_FILE" > "$RUN_DIR/secrets"
     chmod 600 "$RUN_DIR/secrets"
     umask "$old_umask"
-    rm -f "$CUSTOM_FILE"
 }
 
 write_record() {
     services=
-    while IFS=$SEP read -r wr_name _ _ _ _ _ _ _; do
+    while IFS=$SEP read -r wr_name _ _ _ _; do
         [ -n "$wr_name" ] || continue
         if [ -n "$services" ]; then
             services="$services,"
@@ -1502,7 +1521,7 @@ remove_recorded_secrets() {
     rrs_dry=${2:-0}
     rrs_file=$(state_root)/runs/$rrs_name/secrets
     [ -f "$rrs_file" ] || return 0
-    while IFS=$SEP read -r rrs_service rrs_host _ rrs_placeholder _ _ _ _; do
+    while IFS=$SEP read -r rrs_service rrs_host _ rrs_placeholder _; do
         [ -n "$rrs_service" ] || continue
         if [ -n "$rrs_placeholder" ]; then
             set -- --placeholder "$rrs_placeholder"
@@ -1522,6 +1541,11 @@ remove_recorded_secrets() {
 }
 
 remove_sandbox() {
+    # The resolved declaration is no longer needed once the entries are
+    # registered, or once the run is on its way out.
+    if [ -n "${CUSTOM_FILE:-}" ]; then
+        rm -f "$CUSTOM_FILE"
+    fi
     if [ "${MULTICA_PI_SBX_KEEP:-0}" = "1" ]; then
         note "keeping sandbox $SANDBOX (MULTICA_PI_SBX_KEEP=1); remove it with \`sbx rm --force $SANDBOX\`"
         note "its custom-secret entries, run record and overlay stay with it at $RECORD"
@@ -1561,8 +1585,11 @@ create_sandbox() {
 # the run resolved, after `env create` and before the preflight. The entry names
 # this sandbox and never a wider scope, so a later run's sandbox cannot reach
 # it; the placeholder the overlay's env: names is the value the sandbox sees.
+# The full declaration is read here, because the source is what the registration
+# hands `sbx`; the run directory keeps the selectors alone.
 register_custom_secrets() {
-    rcs_file=$RUN_DIR/secrets
+    rcs_file=${CUSTOM_FILE:-}
+    [ -n "$rcs_file" ] || return 0
     [ -f "$rcs_file" ] || return 0
     while IFS=$SEP read -r rcs_name rcs_host rcs_env rcs_placeholder rcs_header rcs_format rcs_kind rcs_source; do
         [ -n "$rcs_name" ] || continue

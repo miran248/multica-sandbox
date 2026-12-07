@@ -199,6 +199,22 @@ EOF
     chmod 600 "$HOME/.config/sbx/workspaces/$1.secrets.yaml"
 }
 
+# write_repo_sidecar writes the repository-scope sidecar beside the fixture's
+# repository layer: the more specific of the two scopes, so it wins a service
+# name the workspace sidecar repeats.
+write_repo_sidecar() {
+    cat > "$HOME/.config/sbx/credentials/miran248/multica-sandbox.secrets.yaml" <<'EOF'
+schemaVersion: "1"
+custom:
+  cloudflare:
+    host: api.cloudflare.com
+    env: CLOUDFLARE_API_TOKEN
+    placeholder: sbx-cs-repo
+    command: security find-generic-password -s sbx-repo-cf -w
+EOF
+    chmod 600 "$HOME/.config/sbx/credentials/miran248/multica-sandbox.secrets.yaml"
+}
+
 make_repo() {
     repo=$1
     mkdir -p "$repo/.multica"
@@ -1808,6 +1824,163 @@ case_workspace_custom_secrets() {
     assert_file_contains "$CASE/secret.log" "secret rm --sandbox sbx-multica-sandbox-mir-334-91010009 --placeholder sbx-cs-test-one --force"
 }
 
+# One sidecar per scope, read in merge order: the per-repository sidecar wins a
+# service name the workspace sidecar repeats, and a service that is one file's
+# last entry and the next file's first is still two declarations.
+case_sidecar_precedence() {
+    # The boundary case: one service in each sidecar, declared last in the
+    # repository's and first in the workspace's, and the same name in both.
+    new_case sidecar_boundary
+    make_repo "$HOME/work/repo"
+    write_pin
+    write_layers
+    write_workspace_layer "$FIXTURE_WORKSPACE"
+    write_workspace_sidecar "$FIXTURE_WORKSPACE"
+    write_repo_sidecar
+    MULTICA_TASK_ID=91010101 run_in "$HOME/work/repo"
+    assert_status 0
+    sandbox=sbx-multica-sandbox-mir-334-91010101
+    assert_sbx_contains "secret set-custom --sandbox $sandbox --host api.cloudflare.com --env CLOUDFLARE_API_TOKEN --placeholder sbx-cs-repo --command security find-generic-password -s sbx-repo-cf -w"
+    rows=$(grep -c -F 'secret set-custom' "$CASE/sbx.log")
+    if [ "$rows" = "1" ]; then
+        ok "one registration for the service both scopes declare"
+    else
+        not_ok "registrations (want 1, got $rows): $(cat "$CASE/sbx.log")"
+    fi
+    assert_file_contains "$CASE/overlay.yaml" 'CLOUDFLARE_API_TOKEN: "sbx-cs-repo"'
+    assert_file_not_contains "$CASE/overlay.yaml" "sbx-cs-test-one"
+    assert_file_not_contains "$CASE/overlay.yaml" "sbx-repo-cf"
+
+    # Two services, one per scope: both are registered, each from its own file.
+    new_case sidecar_two_scopes
+    make_repo "$HOME/work/repo"
+    write_pin
+    write_layers
+    write_workspace_layer "$FIXTURE_WORKSPACE"
+    write_workspace_sidecar "$FIXTURE_WORKSPACE"
+    cat > "$HOME/.config/sbx/credentials/miran248/multica-sandbox.secrets.yaml" <<'EOF'
+schemaVersion: "1"
+custom:
+  grafana:
+    host: grafana.example.test
+    env: GRAFANA_TOKEN
+    placeholder: sbx-cs-grafana
+    command: sbxc-read grafana
+EOF
+    chmod 600 "$HOME/.config/sbx/credentials/miran248/multica-sandbox.secrets.yaml"
+    MULTICA_PI_SBX_KEEP=1 MULTICA_TASK_ID=91010102 run_in "$HOME/work/repo"
+    assert_status 0
+    sandbox=sbx-multica-sandbox-mir-334-91010102
+    assert_sbx_contains "secret set-custom --sandbox $sandbox --host grafana.example.test --env GRAFANA_TOKEN --placeholder sbx-cs-grafana --command sbxc-read grafana"
+    assert_sbx_contains "secret set-custom --sandbox $sandbox --host api.cloudflare.com --env CLOUDFLARE_API_TOKEN --placeholder sbx-cs-test-one"
+    assert_file_contains "$CASE/overlay.yaml" 'GRAFANA_TOKEN: "sbx-cs-grafana"'
+    assert_file_contains "$CASE/overlay.yaml" 'CLOUDFLARE_API_TOKEN: "sbx-cs-test-one"'
+    assert_file_contains "$HOME/.local/state/sbx/runs/$sandbox.json" '"custom_services":["grafana","cloudflare"]'
+
+    # An inline comment is a comment, not part of the value: the spec's own
+    # sidecar example annotates header: and format:, and an unstripped comment
+    # would travel into set-custom as the host's tail.
+    new_case sidecar_inline_comments
+    make_repo "$HOME/work/repo"
+    write_pin
+    write_layers
+    write_workspace_layer "$FIXTURE_WORKSPACE"
+    mkdir -p "$HOME/.config/sbx/workspaces"
+    cat > "$HOME/.config/sbx/workspaces/$FIXTURE_WORKSPACE.secrets.yaml" <<'EOF'
+schemaVersion: "1"
+custom:
+  cloudflare:
+    host: api.cloudflare.com            # the workspace's host
+    env: CLOUDFLARE_API_TOKEN
+    placeholder: sbx-cs-test-one        # the sandbox sees this
+    header: Authorization               # optional; the default
+    format: "Bearer %s"                 # optional; the default
+    command: security find-generic-password -s sbx-cf -w   # the host source
+EOF
+    chmod 600 "$HOME/.config/sbx/workspaces/$FIXTURE_WORKSPACE.secrets.yaml"
+    MULTICA_TASK_ID=91010103 run_in "$HOME/work/repo"
+    assert_status 0
+    sandbox=sbx-multica-sandbox-mir-334-91010103
+    assert_sbx_contains "secret set-custom --sandbox $sandbox --host api.cloudflare.com --env CLOUDFLARE_API_TOKEN --placeholder sbx-cs-test-one --header Authorization --format Bearer %s --command security find-generic-password -s sbx-cf -w"
+    assert_sbx_not_contains "# the workspace's host"
+    assert_file_contains "$CASE/overlay.yaml" 'CLOUDFLARE_API_TOKEN: "sbx-cs-test-one"'
+
+    # The run directory keeps the selectors alone: a value: literal lives in the
+    # declaration the launch resolved, never in the record `gc` reads.
+    new_case sidecar_selectors_only
+    make_repo "$HOME/work/repo"
+    write_pin
+    write_layers
+    write_workspace_layer "$FIXTURE_WORKSPACE"
+    mkdir -p "$HOME/.config/sbx/workspaces"
+    cat > "$HOME/.config/sbx/workspaces/$FIXTURE_WORKSPACE.secrets.yaml" <<'EOF'
+schemaVersion: "1"
+custom:
+  cloudflare:
+    host: api.cloudflare.com
+    env: CLOUDFLARE_API_TOKEN
+    placeholder: sbx-cs-test-one
+    value: the-literal-credential
+EOF
+    chmod 600 "$HOME/.config/sbx/workspaces/$FIXTURE_WORKSPACE.secrets.yaml"
+    MULTICA_PI_SBX_KEEP=1 MULTICA_TASK_ID=91010104 run_in "$HOME/work/repo"
+    assert_status 0
+    sandbox=sbx-multica-sandbox-mir-334-91010104
+    run_dir=$HOME/.local/state/sbx/runs/$sandbox
+    assert_sbx_contains "secret set-custom --sandbox $sandbox --host api.cloudflare.com --env CLOUDFLARE_API_TOKEN --placeholder sbx-cs-test-one --value the-literal-credential"
+    assert_file_contains "$run_dir/secrets" "sbx-cs-test-one"
+    assert_file_not_contains "$run_dir/secrets" "the-literal-credential"
+    assert_mode "$run_dir/secrets" 600
+
+    # A mode of its own, not merely "not group-readable": a 0700 sidecar is
+    # refused like a 0644 one.
+    new_case sidecar_mode_700
+    make_repo "$HOME/work/repo"
+    write_pin
+    write_layers
+    write_workspace_layer "$FIXTURE_WORKSPACE"
+    write_workspace_sidecar "$FIXTURE_WORKSPACE"
+    chmod 700 "$HOME/.config/sbx/workspaces/$FIXTURE_WORKSPACE.secrets.yaml"
+    MULTICA_TASK_ID=91010105 run_in "$HOME/work/repo"
+    assert_status 1
+    assert_err_contains "is mode 700"
+    assert_sbx_not_contains "env create"
+
+    # The launcher's own env: names are the run layer's to write: a workspace
+    # layer naming one adds no second row to the mapping.
+    new_case workspace_env_no_duplicate
+    make_repo "$HOME/work/repo"
+    write_pin
+    write_layers
+    mkdir -p "$HOME/.config/sbx/workspaces"
+    cat > "$HOME/.config/sbx/workspaces/$FIXTURE_WORKSPACE.yaml" <<EOF
+schemaVersion: "1"
+agent: shell
+env:
+  MULTICA_REPO_CHECKOUT_MODE: "isolated"
+  MULTICA_WORKSPACE_ID: "00000000-0000-4000-8000-000000000000"
+  CLOUDFLARE_ACCOUNT_ID: "acct-workspace-one"
+EOF
+    chmod 600 "$HOME/.config/sbx/workspaces/$FIXTURE_WORKSPACE.yaml"
+    MULTICA_PI_SBX_KEEP=1 MULTICA_TASK_ID=91010106 run_in "$HOME/work/repo"
+    assert_status 0
+    assert_file_contains "$CASE/overlay.yaml" 'CLOUDFLARE_ACCOUNT_ID: "acct-workspace-one"'
+    mode_rows=$(grep -c 'MULTICA_REPO_CHECKOUT_MODE:' "$CASE/overlay.yaml")
+    if [ "$mode_rows" = "1" ]; then
+        ok "the launcher's checkout-mode row is written once"
+    else
+        not_ok "checkout-mode rows (want 1, got $mode_rows)"
+    fi
+    ws_rows=$(grep -c 'MULTICA_WORKSPACE_ID:' "$CASE/overlay.yaml")
+    if [ "$ws_rows" = "1" ]; then
+        ok "the resolved workspace id is written once"
+    else
+        not_ok "workspace id rows (want 1, got $ws_rows)"
+    fi
+    assert_file_contains "$CASE/overlay.yaml" "MULTICA_WORKSPACE_ID: \"$FIXTURE_WORKSPACE\""
+    assert_file_not_contains "$CASE/overlay.yaml" "00000000-0000-4000-8000-000000000000"
+}
+
 case_workspace_refusals() {
     # A declaration that sets env: and no placeholder: would create a sandbox
     # holding the real value, so it is refused before the sandbox exists.
@@ -2012,7 +2185,7 @@ case_gc_custom_secrets() {
     mkdir -p "$orphans"
     printf '{"name":"sbx-proj-mir-334-33334444","pid":999999,"started_at":0,"overlay":"","workspace_id":"%s","workspace_layer":"","custom_services":["cloudflare"]}\n' \
         "$FIXTURE_WORKSPACE" > "$orphans.json"
-    printf 'cloudflare\037api.cloudflare.com\037CLOUDFLARE_API_TOKEN\037sbx-cs-orphan\037Authorization\037Bearer %%s\037command\037sbxc-read\n' \
+    printf 'cloudflare\037api.cloudflare.com\037CLOUDFLARE_API_TOKEN\037sbx-cs-orphan\n' \
         > "$orphans/secrets"
     : > "$CASE/sandboxes.list"
     run_in "$HOME" gc --dry-run
@@ -2036,7 +2209,7 @@ case_gc_custom_secrets() {
     mkdir -p "$listed"
     printf '{"name":"sbx-proj-mir-334-55556666","pid":999999,"started_at":0,"overlay":"","workspace_id":"%s","workspace_layer":"","custom_services":["cloudflare"]}\n' \
         "$FIXTURE_WORKSPACE" > "$listed.json"
-    printf 'cloudflare\037api.cloudflare.com\037CLOUDFLARE_API_TOKEN\037sbx-cs-listed\037Authorization\037Bearer %%s\037command\037sbxc-read\n' \
+    printf 'cloudflare\037api.cloudflare.com\037CLOUDFLARE_API_TOKEN\037sbx-cs-listed\n' \
         > "$listed/secrets"
     printf 'sbx-proj-mir-334-55556666\n' > "$CASE/sandboxes.list"
     run_in "$HOME" gc
@@ -2050,7 +2223,7 @@ case_gc_custom_secrets() {
     mkdir -p "$live"
     printf '{"name":"sbx-proj-mir-334-77778888","pid":%s,"started_at":%s,"overlay":"","workspace_id":"%s","workspace_layer":"","custom_services":["cloudflare"]}\n' \
         "$$" "$(date +%s)" "$FIXTURE_WORKSPACE" > "$live.json"
-    printf 'cloudflare\037api.cloudflare.com\037CLOUDFLARE_API_TOKEN\037sbx-cs-live\037Authorization\037Bearer %%s\037command\037sbxc-read\n' \
+    printf 'cloudflare\037api.cloudflare.com\037CLOUDFLARE_API_TOKEN\037sbx-cs-live\n' \
         > "$live/secrets"
     printf 'sbx-proj-mir-334-77778888\n' > "$CASE/sandboxes.list"
     run_in "$HOME" gc
@@ -3007,6 +3180,7 @@ case_gc
 case_gc_custom_secrets
 case_workspace_layer
 case_workspace_custom_secrets
+case_sidecar_precedence
 case_workspace_refusals
 case_workspace_widening
 case_environment_failures

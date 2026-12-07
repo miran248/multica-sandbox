@@ -1543,10 +1543,10 @@ instead:
 ~/.config/sbx/credentials/<owner>/<repo>.secrets.yaml
 ```
 
-mode 0600 — refused when it is wider, refused inside a checkout, read only by
-the launcher, never handed to `sbx`. `sbx` therefore never receives a
-custom-secret block, and "no `sbx env plan` shows a custom secret" holds by
-construction rather than by a strip step.
+mode 0600 — refused at any other mode, wider or narrower, and refused inside a
+checkout, read only by the launcher, never handed to `sbx`. `sbx` therefore
+never receives a custom-secret block, and "no `sbx env plan` shows a custom
+secret" holds by construction rather than by a strip step.
 
 One sidecar per scoped layer, read in merge order — workspace first, the
 per-repository sidecar winning a service name it repeats. The global layer keeps
@@ -1576,6 +1576,8 @@ custom:
   vocabulary.
 - `placeholder` — the fixed value the sandbox sees in place of the credential.
   Required whenever `env:` is set, and refused when it is not.
+- Comments — the `#` after whitespace is a comment and not part of a value, so
+  the annotations this example carries are read as annotations.
 
 The launcher writes the declared placeholder into the run overlay's `env:`
 before `env create`, so the sandbox is created with the declaration complete,
