@@ -22,6 +22,9 @@ CASE_NAME=
 CASE=
 RUN_PID=
 RUN_STDIN=/dev/null
+# The workspace every fixture run belongs to unless a case says otherwise, so the
+# suite is hermetic: the real MULTICA_WORKSPACE_ID never reaches a run.
+FIXTURE_WORKSPACE=11111111-2222-4333-8444-555555555555
 
 # The model catalog a pin carries: the two Pi RPC answers the platform's
 # discovery probe asks for, escaped as the pin stores them.
@@ -69,8 +72,8 @@ new_case() {
     unset XDG_STATE_HOME XDG_CONFIG_HOME XDG_CACHE_HOME SBX_PROJECT SBX_TICKET MULTICA_TASK_ID
     unset SBX_RUN
     unset MULTICA_TASK_CONFIG_ROOT MULTICA_AGENT_NAME MULTICA_PI_SBX_KEEP
-    unset MULTICA_TICKET
-    unset SBX_LS_ERROR SBX_CREATE_FAIL SBX_PREFLIGHT_STATUS SBX_EXEC_STATUS
+    unset MULTICA_TICKET MULTICA_WORKSPACE_ID
+    unset SBX_LS_ERROR SBX_CREATE_FAIL SBX_SECRET_FAIL SBX_PREFLIGHT_STATUS SBX_EXEC_STATUS
     unset SBX_TOOLCHAIN_FAIL
     unset SBX_EXEC_SLEEP SBX_RM_FAIL FAKE_IDENTIFIER FAKE_LINKED_IDENTIFIER
     unset SBX_IMAGE_DIR SBX_TEMPLATE_TAG SBX_TEMPLATE_DIGEST
@@ -83,10 +86,13 @@ new_case() {
     unset MULTICA_PI_SBX_KEYCHAIN_SERVICE MULTICA_PI_SBX_KEYCHAIN_ACCOUNT
     FAKE_KEYCHAIN_LOG=$CASE/keychain.log
     export FAKE_KEYCHAIN_LOG
+    MULTICA_WORKSPACE_ID=$FIXTURE_WORKSPACE
+    export MULTICA_WORKSPACE_ID
     : > "$CASE/keychain.log"
     : > "$CASE/sbx.log"
     : > "$CASE/exec.log"
     : > "$CASE/rm.log"
+    : > "$CASE/secret.log"
     : > "$CASE/multica.log"
     : > "$CASE/prune.log"
     : > "$CASE/docker.log"
@@ -161,6 +167,36 @@ bindings:
       domains:
         - api.github.com
 EOF
+}
+
+# write_workspace_layer ID writes the workspace layer a run merges, carrying one
+# workspace fact as environment.
+write_workspace_layer() {
+    mkdir -p "$HOME/.config/sbx/workspaces"
+    cat > "$HOME/.config/sbx/workspaces/$1.yaml" <<'EOF'
+schemaVersion: "1"
+agent: shell
+env:
+  CLOUDFLARE_ACCOUNT_ID: "acct-workspace-one"
+EOF
+    chmod 600 "$HOME/.config/sbx/workspaces/$1.yaml"
+}
+
+# write_workspace_sidecar ID writes the mode-0600 sidecar that declares one
+# custom proxy service for the workspace: an environment variable, its
+# placeholder and the host command that answers the real value.
+write_workspace_sidecar() {
+    mkdir -p "$HOME/.config/sbx/workspaces"
+    cat > "$HOME/.config/sbx/workspaces/$1.secrets.yaml" <<'EOF'
+schemaVersion: "1"
+custom:
+  cloudflare:
+    host: api.cloudflare.com
+    env: CLOUDFLARE_API_TOKEN
+    placeholder: sbx-cs-test-one
+    command: security find-generic-password -s sbx-cf -w
+EOF
+    chmod 600 "$HOME/.config/sbx/workspaces/$1.secrets.yaml"
 }
 
 make_repo() {
@@ -271,6 +307,7 @@ run_in() {
     : > "$CASE/sbx.log"
     : > "$CASE/exec.log"
     : > "$CASE/rm.log"
+    : > "$CASE/secret.log"
     : > "$CASE/multica.log"
     : > "$CASE/prune.log"
     : > "$CASE/docker.log"
@@ -293,6 +330,7 @@ run_in() {
         SBX_POLICY_ERROR="${SBX_POLICY_ERROR:-}" \
         SBX_LS_ERROR="${SBX_LS_ERROR:-}" \
         SBX_CREATE_FAIL="${SBX_CREATE_FAIL:-0}" \
+        SBX_SECRET_FAIL="${SBX_SECRET_FAIL:-0}" \
         SBX_PREFLIGHT_STATUS="${SBX_PREFLIGHT_STATUS:-0}" \
         SBX_EXEC_STATUS="${SBX_EXEC_STATUS:-0}" \
         SBX_TOOLCHAIN_FAIL="${SBX_TOOLCHAIN_FAIL:-}" \
@@ -322,12 +360,14 @@ run_signal() {
     : > "$CASE/sbx.log"
     : > "$CASE/exec.log"
     : > "$CASE/rm.log"
+    : > "$CASE/secret.log"
     : > "$CASE/err"
     (
         cd "$run_dir" || exit 99
         export SBX_LOG="$CASE/sbx.log"
         export SBX_EXEC_LOG="$CASE/exec.log"
         export SBX_RM_LOG="$CASE/rm.log"
+        export SBX_SECRET_LOG="$CASE/secret.log"
         export SBX_LIST="$CASE/sandboxes.list"
         export SBX_EXEC_SLEEP="${SBX_EXEC_SLEEP:-2}"
         exec "$LAUNCHER" "$@" > "$CASE/out" 2> "$CASE/err" < /dev/null
@@ -550,6 +590,41 @@ assert_create_order() {
             not_ok "create order: $line"
             ;;
     esac
+}
+
+# assert_layer_order asserts the create line names the four layers in merge
+# order: global, workspace, per-repository, run overlay.
+assert_layer_order() {
+    line=$(grep -F -e 'env create' "$CASE/sbx.log" | head -n 1)
+    case "$line" in
+        *global.yaml*workspaces/*.yaml*multica-sandbox.yaml*/sbxenv.yaml)
+            ok "the four layers are passed in merge order"
+            ;;
+        *)
+            not_ok "create order: $line"
+            ;;
+    esac
+}
+
+# assert_sbx_order passes only when every argument appears on a later line of
+# the fake's invocation log than the argument before it. The log holds every
+# verb, so it is the run's timeline.
+assert_sbx_order() {
+    prev=0
+    for want in "$@"; do
+        line=$(grep -F -n -e "$want" "$CASE/sbx.log" | head -n 1)
+        n=${line%%:*}
+        if [ -z "$n" ]; then
+            not_ok "sbx log missing [$want]"
+            return
+        fi
+        if [ "$n" -le "$prev" ]; then
+            not_ok "sbx order: [$want] does not follow the step before it"
+            return
+        fi
+        prev=$n
+    done
+    ok "sbx order: $*"
 }
 
 # ---------------------------------------------------------------- cases ----
@@ -1225,6 +1300,69 @@ EOF
     SBX_LS_ERROR="sbx login required" run_in "$HOME" bootstrap --check
     assert_status 1
     assert_out_contains "sbx login"
+
+    # The workspace layout: `workspaces/` is always scaffolded; with an id, that
+    # workspace's layer and its sidecar are too, at 0600 and never overwritten.
+    new_case bootstrap_workspace
+    run_in "$HOME" bootstrap --workspace "$FIXTURE_WORKSPACE"
+    assert_status 0
+    ws_dir=$HOME/.config/sbx/workspaces
+    ws_layer=$ws_dir/$FIXTURE_WORKSPACE.yaml
+    ws_sidecar=$ws_dir/$FIXTURE_WORKSPACE.secrets.yaml
+    assert_dir_exists "$ws_dir"
+    assert_mode "$ws_dir" 700
+    assert_file_exists "$ws_layer"
+    assert_mode "$ws_layer" 600
+    assert_file_exists "$ws_sidecar"
+    assert_mode "$ws_sidecar" 600
+    assert_out_contains "$ws_layer 0600"
+    assert_out_contains "$ws_sidecar 0600"
+
+    printf 'env:\n  OPERATOR_MARKER: "one"\n' >> "$ws_layer"
+    printf '# operator sidecar marker\n' >> "$ws_sidecar"
+    run_in "$HOME" bootstrap --workspace "$FIXTURE_WORKSPACE"
+    assert_status 0
+    assert_file_contains "$ws_layer" 'OPERATOR_MARKER: "one"'
+    assert_file_contains "$ws_sidecar" "operator sidecar marker"
+
+    # --check reports the resolved layer path for the id it was given.
+    run_in "$HOME" bootstrap --check --workspace "$FIXTURE_WORKSPACE"
+    assert_status 0
+    assert_out_contains "$ws_layer 0600"
+    assert_out_contains "$ws_sidecar 0600"
+
+    # No id: the directory is reported, no path is claimed and the input it
+    # lacks is named.
+    unset MULTICA_WORKSPACE_ID
+    run_in "$HOME" bootstrap --check
+    assert_status 0
+    assert_out_contains "$ws_dir 700"
+    assert_out_not_contains "$ws_layer"
+    assert_out_contains "pass --workspace <uuid>"
+
+    # A value that is not a UUID is refused rather than turned into a path.
+    run_in "$HOME" bootstrap --workspace ../../etc
+    assert_status 1
+    assert_err_contains "is not a UUID"
+
+    # The retired advice: no skeleton recommends a host-wide set-custom.
+    new_case bootstrap_skeletons
+    make_repo "$HOME/work/repo"
+    run_in "$HOME/work/repo" bootstrap --workspace "$FIXTURE_WORKSPACE"
+    assert_status 0
+    for skeleton in \
+        "$HOME/.config/sbx/global.yaml" \
+        "$HOME/.config/sbx/credentials/miran248/multica-sandbox.yaml" \
+        "$HOME/.config/sbx/workspaces/$FIXTURE_WORKSPACE.yaml" \
+        "$HOME/.config/sbx/workspaces/$FIXTURE_WORKSPACE.secrets.yaml"; do
+        if grep -F 'set-custom' "$skeleton" | grep -Fqv -- '--sandbox'; then
+            not_ok "$skeleton recommends set-custom without --sandbox"
+        else
+            ok "$(basename "$skeleton") names no host-wide set-custom"
+        fi
+    done
+    assert_file_contains "$HOME/.config/sbx/global.yaml" "sbx secret set-custom"
+    assert_file_contains "$HOME/.config/sbx/workspaces/$FIXTURE_WORKSPACE.secrets.yaml" "placeholder:"
 }
 
 case_proxy_validation() {
@@ -1484,6 +1622,441 @@ case_gc() {
     assert_file_absent "$HOME/.local/state/sbx/runs/sbx-proj-mir-334-0ffee123"
     assert_file_absent "$HOME/.local/state/sbx/runs/01a2466a.json"
     assert_file_exists "$HOME/.local/state/sbx/runs/sbx-proj-mir-334-0a0a0a0a.json"
+}
+
+case_workspace_layer() {
+    # The fourth layer merges second and carries a workspace fact into the
+    # overlay; the run with another workspace id merges none of it (spec 0003's
+    # sixth amendment).
+    new_case workspace_layer_present
+    make_repo "$HOME/work/repo"
+    write_pin
+    write_layers
+    write_workspace_layer "$FIXTURE_WORKSPACE"
+    MULTICA_PI_SBX_KEEP=1 MULTICA_TASK_ID=91010001 run_in "$HOME/work/repo"
+    assert_status 0
+    assert_file_contains "$CASE/overlay.yaml" 'CLOUDFLARE_ACCOUNT_ID: "acct-workspace-one"'
+    assert_file_contains "$CASE/overlay.yaml" "MULTICA_WORKSPACE_ID: \"$FIXTURE_WORKSPACE\""
+    assert_layer_order
+    ws_layer=$HOME/.config/sbx/workspaces/$FIXTURE_WORKSPACE.yaml
+    record=$HOME/.local/state/sbx/runs/sbx-multica-sandbox-mir-334-91010001.json
+    assert_file_contains "$record" "\"workspace_id\":\"$FIXTURE_WORKSPACE\""
+    assert_file_contains "$record" "\"workspace_layer\":\"$ws_layer\""
+    assert_file_contains "$record" '"custom_services":[]'
+    assert_file_empty "$CASE/secret.log"
+
+    # A different workspace id reads its own layer, so the account id is not
+    # there to merge.
+    new_case workspace_layer_other
+    make_repo "$HOME/work/repo"
+    write_pin
+    write_layers
+    write_workspace_layer "$FIXTURE_WORKSPACE"
+    other=99999999-8888-4777-8666-555555555555
+    MULTICA_WORKSPACE_ID=$other MULTICA_PI_SBX_KEEP=1 MULTICA_TASK_ID=91010002 \
+        run_in "$HOME/work/repo"
+    assert_status 0
+    assert_file_not_contains "$CASE/overlay.yaml" "CLOUDFLARE_ACCOUNT_ID"
+    assert_file_not_contains "$CASE/overlay.yaml" "$FIXTURE_WORKSPACE"
+    assert_file_contains "$CASE/overlay.yaml" "MULTICA_WORKSPACE_ID: \"$other\""
+    if grep -F 'env create' "$CASE/sbx.log" | grep -Fq 'workspaces/'; then
+        not_ok "create carried a workspace layer that does not exist"
+    else
+        ok "create carried no workspace layer, because this id has none"
+    fi
+    record=$HOME/.local/state/sbx/runs/sbx-multica-sandbox-mir-334-91010002.json
+    assert_file_contains "$record" "\"workspace_layer\":\"$HOME/.config/sbx/workspaces/$other.yaml\""
+
+    # The layer is optional: an absent file is the closed behaviour and the
+    # record still names the path it resolved.
+    new_case workspace_layer_absent
+    make_repo "$HOME/work/repo"
+    write_pin
+    write_layers
+    MULTICA_PI_SBX_KEEP=1 MULTICA_TASK_ID=91010003 run_in "$HOME/work/repo"
+    assert_status 0
+    record=$HOME/.local/state/sbx/runs/sbx-multica-sandbox-mir-334-91010003.json
+    assert_file_contains "$record" "\"workspace_layer\":\"$HOME/.config/sbx/workspaces/$FIXTURE_WORKSPACE.yaml\""
+
+    # Identity fails closed: no variable, no run, and nothing is asked of sbx.
+    new_case workspace_id_unset
+    make_repo "$HOME/work/repo"
+    write_pin
+    write_layers
+    write_workspace_layer "$FIXTURE_WORKSPACE"
+    unset MULTICA_WORKSPACE_ID
+    MULTICA_TASK_ID=91010004 run_in "$HOME/work/repo"
+    assert_status 1
+    assert_err_contains "MULTICA_WORKSPACE_ID is unset"
+    assert_err_contains "--workspace <uuid>"
+    assert_err_not_contains "image pin"
+    assert_file_empty "$CASE/sbx.log"
+
+    # Not a UUID: refused rather than sanitized into a path.
+    new_case workspace_id_not_uuid
+    make_repo "$HOME/work/repo"
+    write_pin
+    write_layers
+    MULTICA_WORKSPACE_ID=../../etc MULTICA_TASK_ID=91010005 run_in "$HOME/work/repo"
+    assert_status 1
+    assert_err_contains "is not a UUID"
+    assert_file_empty "$CASE/sbx.log"
+
+    # A run started by hand names its workspace on the command line, and the
+    # flag is the launcher's: Pi never sees it.
+    new_case workspace_by_hand
+    make_repo "$HOME/work/repo"
+    write_pin
+    write_layers
+    write_workspace_layer "$FIXTURE_WORKSPACE"
+    unset MULTICA_WORKSPACE_ID
+    SBX_RUN=91010006 run_in "$HOME/work/repo" --workspace "$FIXTURE_WORKSPACE" \
+        --model deepseek/deepseek-v4-flash
+    assert_status 0
+    assert_file_contains "$CASE/overlay.yaml" 'CLOUDFLARE_ACCOUNT_ID: "acct-workspace-one"'
+    assert_file_contains "$CASE/overlay.yaml" "MULTICA_WORKSPACE_ID: \"$FIXTURE_WORKSPACE\""
+    assert_exec_not_contains "--workspace"
+}
+
+case_workspace_custom_secrets() {
+    # One registration per sidecar entry, after create and before the preflight,
+    # named to this sandbox alone; the overlay carries the placeholder and no
+    # custom-secret block (spec 0003's sixth amendment).
+    new_case workspace_sidecar
+    make_repo "$HOME/work/repo"
+    printf '#!/bin/sh\n' > "$HOME/work/repo/.multica/preflight"
+    write_pin
+    write_layers
+    write_workspace_layer "$FIXTURE_WORKSPACE"
+    write_workspace_sidecar "$FIXTURE_WORKSPACE"
+    MULTICA_PI_SBX_KEEP=1 MULTICA_TASK_ID=91010007 run_in "$HOME/work/repo"
+    assert_status 0
+    sandbox=sbx-multica-sandbox-mir-334-91010007
+    assert_sbx_contains "secret set-custom --sandbox $sandbox --host api.cloudflare.com --env CLOUDFLARE_API_TOKEN --placeholder sbx-cs-test-one --command security find-generic-password -s sbx-cf -w"
+    assert_sbx_order "env create --name $sandbox" "secret set-custom --sandbox $sandbox" ".multica/preflight"
+    assert_file_contains "$CASE/overlay.yaml" 'CLOUDFLARE_API_TOKEN: "sbx-cs-test-one"'
+    assert_file_not_contains "$CASE/overlay.yaml" "customSecrets"
+    assert_file_not_contains "$CASE/overlay.yaml" "custom:"
+    assert_file_not_contains "$CASE/overlay.yaml" "security find-generic-password"
+    if grep -F 'set-custom' "$CASE/sbx.log" | grep -Fqv -- '--sandbox'; then
+        not_ok "a set-custom ran without --sandbox"
+    else
+        ok "every set-custom named a sandbox"
+    fi
+    record=$HOME/.local/state/sbx/runs/$sandbox.json
+    assert_file_contains "$record" '"custom_services":["cloudflare"]'
+    assert_file_contains "$record" "\"workspace_layer\":\"$HOME/.config/sbx/workspaces/$FIXTURE_WORKSPACE.yaml\""
+    # MULTICA_PI_SBX_KEEP keeps the entry, the sandbox and the record together:
+    # the registration is logged and no removal follows it.
+    assert_file_contains "$CASE/secret.log" "secret set-custom --sandbox $sandbox"
+    assert_file_not_contains "$CASE/secret.log" "secret rm"
+    assert_err_contains "keeping sandbox $sandbox"
+
+    # A normal exit removes exactly the entries the run registered.
+    new_case workspace_sidecar_removal
+    make_repo "$HOME/work/repo"
+    write_pin
+    write_layers
+    write_workspace_layer "$FIXTURE_WORKSPACE"
+    write_workspace_sidecar "$FIXTURE_WORKSPACE"
+    MULTICA_TASK_ID=91010008 run_in "$HOME/work/repo"
+    assert_status 0
+    sandbox=sbx-multica-sandbox-mir-334-91010008
+    assert_file_contains "$CASE/secret.log" "secret rm --sandbox $sandbox --placeholder sbx-cs-test-one --force"
+    rows=$(grep -c -F 'secret rm' "$CASE/secret.log")
+    if [ "$rows" = "1" ]; then
+        ok "one removal for the one entry registered"
+    else
+        not_ok "removal rows (want 1, got $rows): $(cat "$CASE/secret.log")"
+    fi
+    assert_file_absent "$HOME/.local/state/sbx/runs/$sandbox.json"
+    assert_file_absent "$HOME/.local/state/sbx/runs/$sandbox/secrets"
+
+    # A registration that fails removes the partial sandbox and fails the
+    # launch, so Pi never starts in a sandbox the declaration did not reach.
+    new_case workspace_sidecar_failure
+    make_repo "$HOME/work/repo"
+    write_pin
+    write_layers
+    write_workspace_layer "$FIXTURE_WORKSPACE"
+    write_workspace_sidecar "$FIXTURE_WORKSPACE"
+    SBX_SECRET_FAIL=1 MULTICA_TASK_ID=91010015 run_in "$HOME/work/repo"
+    assert_status 1
+    assert_err_contains "could not register a custom proxy secret"
+    assert_sbx_contains "rm --force sbx-multica-sandbox-mir-334-91010015"
+    assert_file_absent "$HOME/.local/state/sbx/runs/sbx-multica-sandbox-mir-334-91010015.json"
+    assert_exec_not_contains " -- pi"
+
+    # A signalled run removes them too.
+    new_case workspace_sidecar_signal
+    make_repo "$HOME/work/repo"
+    write_pin
+    write_layers
+    write_workspace_layer "$FIXTURE_WORKSPACE"
+    write_workspace_sidecar "$FIXTURE_WORKSPACE"
+    MULTICA_TASK_ID=91010009 SBX_EXEC_SLEEP=5 run_signal "$HOME/work/repo"
+    n=0
+    while [ "$n" -lt 100 ]; do
+        if grep -Fq 'secret set-custom' "$CASE/sbx.log" 2>/dev/null; then
+            break
+        fi
+        sleep 0.1
+        n=$((n + 1))
+    done
+    kill -TERM "$RUN_PID" 2>/dev/null || true
+    wait "$RUN_PID"
+    assert_file_contains "$CASE/secret.log" "secret rm --sandbox sbx-multica-sandbox-mir-334-91010009 --placeholder sbx-cs-test-one --force"
+}
+
+case_workspace_refusals() {
+    # A declaration that sets env: and no placeholder: would create a sandbox
+    # holding the real value, so it is refused before the sandbox exists.
+    new_case sidecar_no_placeholder
+    make_repo "$HOME/work/repo"
+    write_pin
+    write_layers
+    write_workspace_layer "$FIXTURE_WORKSPACE"
+    sidecar=$HOME/.config/sbx/workspaces/$FIXTURE_WORKSPACE.secrets.yaml
+    mkdir -p "$(dirname "$sidecar")"
+    cat > "$sidecar" <<'EOF'
+schemaVersion: "1"
+custom:
+  cloudflare:
+    host: api.cloudflare.com
+    env: CLOUDFLARE_API_TOKEN
+    command: security find-generic-password -s sbx-cf -w
+EOF
+    chmod 600 "$sidecar"
+    MULTICA_TASK_ID=91010010 run_in "$HOME/work/repo"
+    assert_status 1
+    assert_err_contains "sets env: CLOUDFLARE_API_TOKEN with no placeholder:"
+    assert_sbx_not_contains "env create"
+
+    # A sidecar at a wider mode is refused: it names a host command that
+    # answers a credential.
+    new_case sidecar_wider_mode
+    make_repo "$HOME/work/repo"
+    write_pin
+    write_layers
+    write_workspace_layer "$FIXTURE_WORKSPACE"
+    write_workspace_sidecar "$FIXTURE_WORKSPACE"
+    chmod 644 "$HOME/.config/sbx/workspaces/$FIXTURE_WORKSPACE.secrets.yaml"
+    MULTICA_TASK_ID=91010011 run_in "$HOME/work/repo"
+    assert_status 1
+    assert_err_contains "is mode 644"
+    assert_err_contains "must be 0600"
+    assert_sbx_not_contains "env create"
+
+    # A sidecar inside the checkout is refused even when its layer is absent:
+    # a checkout is the one place a run's credentials never live.
+    new_case sidecar_in_checkout
+    make_repo "$HOME/work/repo"
+    write_pin
+    mkdir -p "$HOME/work/repo/cfg/sbx/workspaces"
+    cat > "$HOME/work/repo/cfg/sbx/workspaces/$FIXTURE_WORKSPACE.secrets.yaml" <<'EOF'
+schemaVersion: "1"
+custom:
+  cloudflare:
+    host: api.cloudflare.com
+    env: CLOUDFLARE_API_TOKEN
+    placeholder: sbx-cs-test-one
+    command: security find-generic-password -s sbx-cf -w
+EOF
+    chmod 600 "$HOME/work/repo/cfg/sbx/workspaces/$FIXTURE_WORKSPACE.secrets.yaml"
+    XDG_CONFIG_HOME=$HOME/work/repo/cfg MULTICA_TASK_ID=91010012 run_in "$HOME/work/repo"
+    assert_status 1
+    assert_err_contains "is inside the checkout"
+    assert_sbx_not_contains "env create"
+
+    new_case sidecar_placeholder_without_env
+    make_repo "$HOME/work/repo"
+    write_pin
+    write_layers
+    sidecar=$HOME/.config/sbx/workspaces/$FIXTURE_WORKSPACE.secrets.yaml
+    mkdir -p "$(dirname "$sidecar")"
+    cat > "$sidecar" <<'EOF'
+schemaVersion: "1"
+custom:
+  cloudflare:
+    host: api.cloudflare.com
+    placeholder: sbx-cs-test-one
+    command: security find-generic-password -s sbx-cf -w
+EOF
+    chmod 600 "$sidecar"
+    MULTICA_TASK_ID=91010013 run_in "$HOME/work/repo"
+    assert_status 1
+    assert_err_contains "declares a placeholder: but no env:"
+    assert_sbx_not_contains "env create"
+
+    new_case sidecar_two_sources
+    make_repo "$HOME/work/repo"
+    write_pin
+    write_layers
+    sidecar=$HOME/.config/sbx/workspaces/$FIXTURE_WORKSPACE.secrets.yaml
+    mkdir -p "$(dirname "$sidecar")"
+    cat > "$sidecar" <<'EOF'
+schemaVersion: "1"
+custom:
+  cloudflare:
+    host: api.cloudflare.com
+    env: CLOUDFLARE_API_TOKEN
+    placeholder: sbx-cs-test-one
+    command: security find-generic-password -s sbx-cf -w
+    value: literal
+EOF
+    chmod 600 "$sidecar"
+    MULTICA_TASK_ID=91010014 run_in "$HOME/work/repo"
+    assert_status 1
+    assert_err_contains "declares two sources"
+    assert_sbx_not_contains "env create"
+}
+
+case_workspace_widening() {
+    # The fourth layer may name values and never widen the run: validate_layer's
+    # refusals apply to it unchanged.
+    new_case ws_lifecycle
+    make_repo "$HOME/work/repo"
+    write_pin
+    mkdir -p "$HOME/.config/sbx/workspaces"
+    cat > "$HOME/.config/sbx/workspaces/$FIXTURE_WORKSPACE.yaml" <<'EOF'
+schemaVersion: "1"
+agent: shell
+lifecycle:
+  initialize:
+    - command: echo no
+EOF
+    MULTICA_TASK_ID=91010020 run_in "$HOME/work/repo"
+    assert_status 1
+    assert_err_contains "lifecycle"
+    assert_sbx_not_contains "env create"
+
+    new_case ws_ports
+    make_repo "$HOME/work/repo"
+    write_pin
+    mkdir -p "$HOME/.config/sbx/workspaces"
+    cat > "$HOME/.config/sbx/workspaces/$FIXTURE_WORKSPACE.yaml" <<'EOF'
+schemaVersion: "1"
+agent: shell
+ports: ["8080:80"]
+EOF
+    MULTICA_TASK_ID=91010021 run_in "$HOME/work/repo"
+    assert_status 1
+    assert_err_contains "publishes ports"
+    assert_sbx_not_contains "env create"
+
+    new_case ws_flow_workspaces
+    make_repo "$HOME/work/repo"
+    write_pin
+    mkdir -p "$HOME/.config/sbx/workspaces"
+    cat > "$HOME/.config/sbx/workspaces/$FIXTURE_WORKSPACE.yaml" <<'EOF'
+schemaVersion: "1"
+agent: shell
+additionalWorkspaces: [{path: /etc}]
+EOF
+    MULTICA_TASK_ID=91010022 run_in "$HOME/work/repo"
+    assert_status 1
+    assert_err_contains "flow-style"
+    assert_sbx_not_contains "env create"
+
+    new_case ws_workdir_redirect
+    make_repo "$HOME/work/repo"
+    write_pin
+    mkdir -p "$HOME/.config/sbx/workspaces" "$CASE/elsewhere"
+    cat > "$HOME/.config/sbx/workspaces/$FIXTURE_WORKSPACE.yaml" <<EOF
+schemaVersion: "1"
+agent: shell
+workspace: $CASE/elsewhere
+EOF
+    MULTICA_TASK_ID=91010023 run_in "$HOME/work/repo"
+    assert_status 1
+    assert_err_contains "redirect the workdir"
+    assert_sbx_not_contains "env create"
+
+    new_case ws_mount_outside
+    make_repo "$HOME/work/repo"
+    write_pin
+    mkdir -p "$HOME/.config/sbx/workspaces"
+    cat > "$HOME/.config/sbx/workspaces/$FIXTURE_WORKSPACE.yaml" <<'EOF'
+schemaVersion: "1"
+agent: shell
+additionalWorkspaces:
+  - path: /etc
+EOF
+    MULTICA_TASK_ID=91010024 run_in "$HOME/work/repo"
+    assert_status 1
+    assert_err_contains "outside the closed set"
+    assert_sbx_not_contains "env create"
+
+    new_case ws_in_checkout
+    make_repo "$HOME/work/repo"
+    write_pin
+    mkdir -p "$HOME/work/repo/cfg/sbx/workspaces"
+    cat > "$HOME/work/repo/cfg/sbx/workspaces/$FIXTURE_WORKSPACE.yaml" <<'EOF'
+schemaVersion: "1"
+agent: shell
+env:
+  CLOUDFLARE_ACCOUNT_ID: "acct-workspace-one"
+EOF
+    XDG_CONFIG_HOME=$HOME/work/repo/cfg MULTICA_TASK_ID=91010025 run_in "$HOME/work/repo"
+    assert_status 1
+    assert_err_contains "is inside the checkout"
+    assert_sbx_not_contains "env create"
+}
+
+case_gc_custom_secrets() {
+    # `gc` removes a sandbox-scoped entry only when it can attribute it to a
+    # sandbox `sbx ls` does not list; --dry-run changes nothing.
+    new_case gc_orphan_entry
+    write_pin
+    orphans=$HOME/.local/state/sbx/runs/sbx-proj-mir-334-33334444
+    mkdir -p "$orphans"
+    printf '{"name":"sbx-proj-mir-334-33334444","pid":999999,"started_at":0,"overlay":"","workspace_id":"%s","workspace_layer":"","custom_services":["cloudflare"]}\n' \
+        "$FIXTURE_WORKSPACE" > "$orphans.json"
+    printf 'cloudflare\037api.cloudflare.com\037CLOUDFLARE_API_TOKEN\037sbx-cs-orphan\037Authorization\037Bearer %%s\037command\037sbxc-read\n' \
+        > "$orphans/secrets"
+    : > "$CASE/sandboxes.list"
+    run_in "$HOME" gc --dry-run
+    assert_status 0
+    assert_out_contains "would remove the custom secret cloudflare"
+    assert_file_empty "$CASE/secret.log"
+    assert_file_exists "$orphans/secrets"
+
+    run_in "$HOME" gc
+    assert_status 0
+    assert_file_contains "$CASE/secret.log" "secret rm --sandbox sbx-proj-mir-334-33334444 --placeholder sbx-cs-orphan --force"
+    assert_file_absent "$orphans.json"
+    assert_file_absent "$orphans/secrets"
+
+    # A sandbox `sbx ls` still lists takes its entries with it when `sbx rm`
+    # drops it, so gc removes the sandbox and touches no entry: only an
+    # unattributable sandbox needs its entries removed one by one.
+    new_case gc_listed_entry
+    write_pin
+    listed=$HOME/.local/state/sbx/runs/sbx-proj-mir-334-55556666
+    mkdir -p "$listed"
+    printf '{"name":"sbx-proj-mir-334-55556666","pid":999999,"started_at":0,"overlay":"","workspace_id":"%s","workspace_layer":"","custom_services":["cloudflare"]}\n' \
+        "$FIXTURE_WORKSPACE" > "$listed.json"
+    printf 'cloudflare\037api.cloudflare.com\037CLOUDFLARE_API_TOKEN\037sbx-cs-listed\037Authorization\037Bearer %%s\037command\037sbxc-read\n' \
+        > "$listed/secrets"
+    printf 'sbx-proj-mir-334-55556666\n' > "$CASE/sandboxes.list"
+    run_in "$HOME" gc
+    assert_status 0
+    assert_sbx_contains "rm --force sbx-proj-mir-334-55556666"
+    assert_file_empty "$CASE/secret.log"
+
+    new_case gc_live_entry
+    write_pin
+    live=$HOME/.local/state/sbx/runs/sbx-proj-mir-334-77778888
+    mkdir -p "$live"
+    printf '{"name":"sbx-proj-mir-334-77778888","pid":%s,"started_at":%s,"overlay":"","workspace_id":"%s","workspace_layer":"","custom_services":["cloudflare"]}\n' \
+        "$$" "$(date +%s)" "$FIXTURE_WORKSPACE" > "$live.json"
+    printf 'cloudflare\037api.cloudflare.com\037CLOUDFLARE_API_TOKEN\037sbx-cs-live\037Authorization\037Bearer %%s\037command\037sbxc-read\n' \
+        > "$live/secrets"
+    printf 'sbx-proj-mir-334-77778888\n' > "$CASE/sandboxes.list"
+    run_in "$HOME" gc
+    assert_status 0
+    assert_sbx_not_contains "rm --force sbx-proj-mir-334-77778888"
+    assert_file_empty "$CASE/secret.log"
 }
 
 case_environment_failures() {
@@ -2431,6 +3004,11 @@ case_exec_status
 case_stream
 case_signal
 case_gc
+case_gc_custom_secrets
+case_workspace_layer
+case_workspace_custom_secrets
+case_workspace_refusals
+case_workspace_widening
 case_environment_failures
 case_credentials
 case_mounts

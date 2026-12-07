@@ -1,15 +1,20 @@
 #!/bin/sh
 # multica-pi-sbx — the Multica runtime profile's command.
 #
-# One Docker Sandbox per run. The launcher resolves the project, the ticket and
-# the run; makes the workdir's checkout task-local over the shared cache it
-# borrows, adding that cache to the mount set read-only; writes the run overlay
-# last in the global -> per-repository -> run merge; creates the sandbox from
-# the image pin; installs and asserts every toolchain the workdir's
-# .tool-versions declares into the host cache; runs the optional
-# .multica/preflight; execs Pi with the run's argv; streams stdin, stdout and
-# stderr; propagates the exit status; and removes the sandbox on exit, on a
-# failure and on a signal.
+# One Docker Sandbox per run. The launcher resolves the workspace, the project,
+# the ticket and the run; makes the workdir's checkout task-local over the
+# shared cache it borrows, adding that cache to the mount set read-only; writes
+# the run overlay last in the global -> workspace -> per-repository -> run merge;
+# creates the sandbox from the image pin; registers the custom proxy services
+# the scoped sidecars declare on that one sandbox; installs and asserts every
+# toolchain the workdir's .tool-versions declares into the host cache; runs the
+# optional .multica/preflight; execs Pi with the run's argv; streams stdin,
+# stdout and stderr; propagates the exit status; and removes the registered
+# entries and the sandbox on exit, on a failure and on a signal.
+#
+# The workspace layer is keyed by MULTICA_WORKSPACE_ID and a run never falls
+# back to the host-global credentials: a run without that identity is refused
+# before the pin is read (spec 0003's sixth amendment).
 #
 # `--version`, `--probe` and `--list-models` answer from the image pin with no
 # project, no checkout and no sandbox. The platform's model-catalog probe
@@ -36,6 +41,12 @@ PROBE_PREFIX=sbx-pi-probe-
 PI_RPC_DISCOVERY_REQUESTS='{"id":"multica-state","type":"get_state"}
 {"id":"multica-models","type":"get_available_models"}'
 CHILD_PID=
+# The field separator of the launcher's own records -- the resolved custom
+# services, and the file each run keeps for its removal paths. It is the ASCII
+# unit separator rather than a tab, because a tab is IFS whitespace: `read`
+# collapses a run of them, so two adjacent empty fields would shift every field
+# after them.
+SEP=$(printf '\037')
 # The toolchain cache's guest path. One host directory is mounted there
 # read-write, fixed rather than mirrored because a toolchain records absolute
 # paths inside its own tree, so a mirrored path would differ on every host
@@ -61,7 +72,7 @@ die() {
 
 usage() {
     cat <<'EOF'
-usage: multica-pi-sbx [harness args...]
+usage: multica-pi-sbx [--workspace <uuid>] [harness args...]
        multica-pi-sbx --version | --probe | --list-models
        multica-pi-sbx --mode rpc --no-session ...   (model-catalog discovery)
        multica-pi-sbx gc [--dry-run]
@@ -69,18 +80,24 @@ usage: multica-pi-sbx [harness args...]
        multica-pi-sbx image load TAR [--force]
               [--probe-api-key-env VAR --probe-api-key KEY --probe-provider NAME]
        multica-pi-sbx image check | verify | show | pin
-       multica-pi-sbx bootstrap [--check] [--repo <owner>/<repo>]...
+       multica-pi-sbx bootstrap [--check] [--workspace <uuid>]
+              [--repo <owner>/<repo>]...
 
-A run resolves the project, the ticket and the run, creates one Docker Sandbox
-named sbx-<project>-<ticket>-<run8>, installs the toolchains the workdir's
-.tool-versions declares into the host cache, runs .multica/preflight when
-present, execs Pi, streams the run, propagates the exit status and removes the
-sandbox.
+A run resolves the workspace, the project, the ticket and the run, creates one
+Docker Sandbox named sbx-<project>-<ticket>-<run8>, registers the custom proxy
+services its sidecars declare on that sandbox alone, installs the toolchains the
+workdir's .tool-versions declares into the host cache, runs .multica/preflight
+when present, execs Pi, streams the run, propagates the exit status and removes
+the registered entries and the sandbox.
+
+A run needs MULTICA_WORKSPACE_ID; a run started by hand passes --workspace
+<uuid> instead and is refused without either. The id keys the workspace
+credential layer, and no verb falls back to the host-global layer alone.
 
 bootstrap installs sbx when it is missing, verifies the login, installs the one
-global ** TCP egress rule and creates the global and per-repository credential
-layout. --check reports the same host state without changing it. The only
-interactive step is `sbx login`; every other host step is scriptable.
+global ** TCP egress rule and creates the global, workspace and per-repository
+credential layout. --check reports the same host state without changing it. The
+only interactive step is `sbx login`; every other host step is scriptable.
 EOF
 }
 
@@ -841,6 +858,208 @@ derive_name() {
     printf 'sbx-%s-%s-%s' "$dproject" "$dticket" "$drun"
 }
 
+# ------------------------------------------------------- the credential layers ----
+#
+# Four layers merge in one order: global -> workspace -> per-repository -> run
+# (spec 0003's sixth amendment). The run overlay is the last one and the
+# launcher writes it; the first three are the operator's. A custom proxy
+# service is never declared in a layer: `sbx` rejects an unknown key in an
+# environment file, so each scoped layer has a mode-0600 `.secrets.yaml` sidecar
+# beside it, read only by this launcher.
+
+# workspace_id_ok VALUE is true when VALUE is a UUID. The workspace layer is
+# keyed by the id, so anything else is refused rather than sanitized into a
+# path.
+workspace_id_ok() {
+    printf '%s' "$1" \
+        | grep -Eq '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+}
+
+# resolve_workspace sets WORKSPACE_ID from --workspace or MULTICA_WORKSPACE_ID
+# and refuses to guess. Identity fails closed: an absent id is a refusal, not a
+# fall back to the host-global layer (spec 0003's sixth amendment).
+resolve_workspace() {
+    rw_raw=${WORKSPACE_ARG:-}
+    if [ -z "$rw_raw" ]; then
+        rw_raw=${MULTICA_WORKSPACE_ID:-}
+    fi
+    if [ -z "$rw_raw" ]; then
+        die "cannot identify this run's workspace: MULTICA_WORKSPACE_ID is unset and no --workspace <uuid> was given. A run never falls back to the host-global credential layer; set MULTICA_WORKSPACE_ID, or pass --workspace <uuid> for a run started by hand"
+    fi
+    rw_id=$(printf '%s' "$rw_raw" | LC_ALL=C tr '[:upper:]' '[:lower:]')
+    workspace_id_ok "$rw_id" \
+        || die "the workspace identity '$rw_raw' is not a UUID; the workspace layer is keyed by it, so it is refused rather than sanitized into a path"
+    WORKSPACE_ID=$rw_id
+}
+
+# abs_path prints PATH as an absolute path, resolving the directory that holds
+# it when that directory exists. The run record and `bootstrap --check` report
+# the workspace layer through it, so a relative XDG_CONFIG_HOME still names
+# where the layer was looked for.
+abs_path() {
+    ap_dir=$(dirname "$1")
+    if [ -d "$ap_dir" ]; then
+        printf '%s' "$(cd "$ap_dir" && pwd -P)/$(basename "$1")"
+    else
+        printf '%s' "$1"
+    fi
+}
+
+# layer_paths sets the four layer paths and the two sidecars, present or not.
+# Every verb that hands sbx a layer, validates one, or removes a registered
+# entry reads these, so the set and its merge order are spelled here once.
+# WORKSPACE_ID and slug are the launcher's inputs, not this function's.
+layer_paths() {
+    LAYER_GLOBAL=$(config_root)/global.yaml
+    LAYER_WORKSPACE=
+    LAYER_WORKSPACE_SIDECAR=
+    if [ -n "${WORKSPACE_ID:-}" ]; then
+        LAYER_WORKSPACE=$(config_root)/workspaces/$WORKSPACE_ID.yaml
+        LAYER_WORKSPACE_SIDECAR=$(config_root)/workspaces/$WORKSPACE_ID.secrets.yaml
+    fi
+    LAYER_REPO=
+    LAYER_REPO_SIDECAR=
+    if [ -n "${slug:-}" ]; then
+        LAYER_REPO=$(config_root)/credentials/$slug.yaml
+        LAYER_REPO_SIDECAR=$(config_root)/credentials/$slug.secrets.yaml
+    fi
+}
+
+# sidecar_entries prints one line per declared key, `<service><SEP><key><SEP>
+# <value>`, for the custom entries in a sidecar. The file is mode 0600 -- wider
+# is refused, because a custom-secret declaration names a host command that
+# returns a credential -- and it is refused inside the checkout. A sidecar is
+# never handed to `sbx`.
+sidecar_entries() {
+    sentry_file=$1
+    [ -f "$sentry_file" ] || return 0
+    sentry_mode=$(portable_mode "$sentry_file" 2>/dev/null) || sentry_mode=
+    case "$sentry_mode" in
+        *00) ;;
+        *) die "the custom-secret sidecar $sentry_file is mode ${sentry_mode:-unknown}; it must be 0600 and is never read at a wider one" ;;
+    esac
+    sentry_real=$(cd "$(dirname "$sentry_file")" && pwd -P)/$(basename "$sentry_file")
+    case "$sentry_real" in
+        "$workdir"|"$workdir"/*) die "the custom-secret sidecar $sentry_file is inside the checkout" ;;
+    esac
+    awk -v sep="$SEP" '
+        /^[[:space:]]*#/ { next }
+        /^[[:space:]]*$/ { next }
+        /^custom:[[:space:]]*$/ { incustom = 1; next }
+        /^[^[:space:]]/ { incustom = 0; svc = ""; next }
+        incustom && /^  [A-Za-z0-9_.-]+:[[:space:]]*$/ {
+            svc = $0
+            sub(/^  /, "", svc)
+            sub(/:[[:space:]]*$/, "", svc)
+            next
+        }
+        incustom && svc != "" && /^    [A-Za-z0-9_.-]+:/ {
+            line = $0
+            sub(/^    /, "", line)
+            key = line
+            sub(/:.*/, "", key)
+            value = line
+            sub(/^[^:]*:[[:space:]]*/, "", value)
+            sub(/[[:space:]]+$/, "", value)
+            print svc sep key sep value
+        }
+    ' "$sentry_file"
+}
+
+# unquote strips the one pair of surrounding quotes a YAML scalar may carry.
+unquote() {
+    printf '%s' "$1" \
+        | sed -e 's/^"//' -e 's/"$//' -e "s/^'//" -e "s/'$//"
+}
+
+# resolve_sidecars writes the custom services the run registers to
+# $CUSTOM_FILE, one line per entry: name, host, env, placeholder, header,
+# format, source kind and source. The per-repository sidecar wins a service name
+# the workspace sidecar repeats, because specificity decides. Every refusal a
+# declaration can earn happens here, before the sandbox exists.
+resolve_sidecars() {
+    cs_seen=$(make_temp) || die "cannot create a temporary file"
+    cs_raw=$(make_temp) || die "cannot create a temporary file"
+    : > "$CUSTOM_FILE"
+    : > "$cs_seen"
+    for cs_sidecar in "$LAYER_REPO_SIDECAR" "$LAYER_WORKSPACE_SIDECAR"; do
+        [ -n "$cs_sidecar" ] || continue
+        sidecar_entries "$cs_sidecar" >> "$cs_raw"
+    done
+    cs_name=
+    cs_host=
+    cs_env=
+    cs_placeholder=
+    cs_header=
+    cs_format=
+    cs_kind=
+    cs_source=
+    while IFS=$SEP read -r cs_service cs_key cs_value || [ -n "$cs_service" ]; do
+        [ -n "$cs_service" ] || continue
+        if [ "$cs_service" != "$cs_name" ]; then
+            resolve_sidecar_entry
+            cs_name=$cs_service
+            cs_host=
+            cs_env=
+            cs_placeholder=
+            cs_header=
+            cs_format=
+            cs_kind=
+            cs_source=
+        fi
+        case "$cs_key" in
+            host) cs_host=$(unquote "$cs_value") ;;
+            env) cs_env=$(unquote "$cs_value") ;;
+            placeholder) cs_placeholder=$(unquote "$cs_value") ;;
+            header) cs_header=$(unquote "$cs_value") ;;
+            format) cs_format=$(unquote "$cs_value") ;;
+            command|ref|value)
+                [ -z "$cs_kind" ] \
+                    || die "the custom secret $cs_name declares two sources ($cs_kind: and $cs_key:); declare exactly one of command:, ref: or value:"
+                cs_kind=$cs_key
+                cs_source=$(unquote "$cs_value")
+                ;;
+            *) ;;
+        esac
+    done < "$cs_raw"
+    resolve_sidecar_entry
+    rm -f "$cs_seen" "$cs_raw"
+}
+
+# resolve_sidecar_entry validates the entry the caller has accumulated and
+# appends it to $CUSTOM_FILE unless the more specific sidecar already named it.
+# It is one function so the last entry a file holds is checked too.
+resolve_sidecar_entry() {
+    [ -n "$cs_name" ] || return 0
+    if grep -Fqx "$cs_name" "$cs_seen"; then
+        return 0
+    fi
+    [ -n "$cs_host" ] \
+        || die "the custom secret $cs_name declares no host; the proxy substitutes on one"
+    if [ -n "$cs_env" ]; then
+        printf '%s' "$cs_env" | grep -Eq '^[A-Za-z_][A-Za-z0-9_]*$' \
+            || die "the custom secret $cs_name names the environment variable '$cs_env', which is not a variable name"
+        if [ -z "$cs_placeholder" ]; then
+            die "the custom secret $cs_name sets env: $cs_env with no placeholder:; the sandbox would be created holding the real value, so it is refused before the sandbox exists"
+        fi
+    elif [ -n "$cs_placeholder" ]; then
+        die "the custom secret $cs_name declares a placeholder: but no env:; the placeholder is the value the sandbox sees in place of the credential, so it belongs to an environment variable"
+    fi
+    [ -n "$cs_kind" ] \
+        || die "the custom secret $cs_name declares no value; set command:, ref: or value:"
+    printf '%s%s%s%s%s%s%s%s%s%s%s%s%s%s%s\n' \
+        "$cs_name" "$SEP" "$cs_host" "$SEP" "$cs_env" "$SEP" "$cs_placeholder" \
+        "$SEP" "$cs_header" "$SEP" "$cs_format" "$SEP" "$cs_kind" "$SEP" "$cs_source" \
+        >> "$CUSTOM_FILE"
+    printf '%s\n' "$cs_name" >> "$cs_seen"
+}
+
+# layer_env_keys prints the names a layer's env: block declares.
+layer_env_keys() {
+    extract_block "$1" env \
+        | sed -n 's/^  \([A-Za-z_][A-Za-z0-9_]*\):.*/\1/p'
+}
+
 layer_top_value() {
     file=$1
     key=$2
@@ -1032,13 +1251,18 @@ secret_has_source() {
     ' "$file"
 }
 
+# validate_credentials checks the built-in proxy services the scoped layers
+# declare: a service with a binding and no value, or a value and no binding, is
+# refused before the sandbox exists. A custom service is not checked here -- it
+# is registered on one sandbox from its sidecar, so it carries its own host --
+# and the workspace layer declares environment only, so it adds no service.
 validate_credentials() {
     secrets_file=$(make_temp) || die "cannot create a temporary file"
     bindings_file=$(make_temp) || die "cannot create a temporary file"
-    collect_services "$GLOBAL_LAYER" secrets >> "$secrets_file"
-    collect_services "$REPO_LAYER" secrets >> "$secrets_file"
-    collect_services "$GLOBAL_LAYER" bindings >> "$bindings_file"
-    collect_services "$REPO_LAYER" bindings >> "$bindings_file"
+    collect_services "$LAYER_GLOBAL" secrets >> "$secrets_file"
+    collect_services "$LAYER_REPO" secrets >> "$secrets_file"
+    collect_services "$LAYER_GLOBAL" bindings >> "$bindings_file"
+    collect_services "$LAYER_REPO" bindings >> "$bindings_file"
     sort -u -o "$secrets_file" "$secrets_file"
     sort -u -o "$bindings_file" "$bindings_file"
 
@@ -1046,8 +1270,8 @@ validate_credentials() {
         [ -n "$service" ] || continue
         grep -Fxq "$service" "$bindings_file" \
             || die "the proxy service $service has no binding; add it under bindings: in the credential layer"
-        if ! secret_has_source "$GLOBAL_LAYER" "$service" \
-            && ! secret_has_source "$REPO_LAYER" "$service"; then
+        if ! secret_has_source "$LAYER_GLOBAL" "$service" \
+            && ! secret_has_source "$LAYER_REPO" "$service"; then
             die "the secret $service declares no value; set command:, ref: or value:"
         fi
     done < "$secrets_file"
@@ -1082,18 +1306,22 @@ write_overlay() {
         value=${entry#*=}
         case "$key" in
             MULTICA_*)
-                # Three names are the launcher's to write, never to inherit:
+                # Four names are the launcher's to write, never to inherit:
                 # the CLI path it maps, the ticket this run serves (a nested run
-                # must not copy it), and the checkout mode this harness selects
-                # for every run.
+                # must not copy it), the checkout mode this harness selects for
+                # every run, and the workspace this run resolved.
                 case "$key" in
-                    MULTICA_CLI_PATH|MULTICA_TICKET|MULTICA_REPO_CHECKOUT_MODE) continue ;;
+                    MULTICA_CLI_PATH|MULTICA_TICKET|MULTICA_REPO_CHECKOUT_MODE|MULTICA_WORKSPACE_ID) continue ;;
                 esac
                 emit_env "$key" "$value"
                 ;;
         esac
     done
     emit_env MULTICA_CLI_PATH "$IN_IMAGE_CLI"
+    # The workspace this run resolved, so the sandbox names the identity its
+    # credential layer was keyed by rather than whatever the host shell carried
+    # (spec 0003's sixth amendment).
+    emit_env MULTICA_WORKSPACE_ID "$WORKSPACE_ID"
     # The run's own `multica repo checkout` happens after this launcher exits, so
     # the host-side conversion above cannot see it. Selecting the daemon's
     # isolated mode makes that call create a standalone clone with .git inside the
@@ -1126,6 +1354,46 @@ write_overlay() {
         fi
     fi
 
+    # The environment the workspace layer declares is written into the run
+    # overlay, so the run's own environment carries the facts of its workspace
+    # (spec 0003's sixth amendment). Two names are left to the layers instead: a
+    # name the per-repository layer declares, because that layer is more specific
+    # than the workspace one, and a name a sidecar declares, because the
+    # placeholder is what the sandbox must see for it.
+    if [ -n "$LAYER_WORKSPACE" ] && [ -f "$LAYER_WORKSPACE" ]; then
+        WS_ENV_FILE=$RUN_DIR/workspace-env.yaml
+        extract_block "$LAYER_WORKSPACE" env > "$WS_ENV_FILE"
+        while IFS= read -r wenv_row; do
+            wenv_key=$(printf '%s' "$wenv_row" \
+                | sed -n 's/^  \([A-Za-z_][A-Za-z0-9_]*\):.*/\1/p')
+            [ -n "$wenv_key" ] || continue
+            if [ -n "$LAYER_REPO" ] && [ -f "$LAYER_REPO" ] \
+                && layer_env_keys "$LAYER_REPO" | grep -Fqx "$wenv_key"; then
+                continue
+            fi
+            if cut -d "$SEP" -f 3 "$CUSTOM_FILE" | grep -Fqx "$wenv_key"; then
+                continue
+            fi
+            wenv_value=$(printf '%s' "$wenv_row" \
+                | sed -e 's/^  [A-Za-z_][A-Za-z0-9_]*:[[:space:]]*//')
+            emit_env "$wenv_key" "$(unquote "$wenv_value")"
+        done < "$WS_ENV_FILE"
+        rm -f "$WS_ENV_FILE"
+    fi
+
+    # The placeholder each custom proxy service declares is written into the
+    # overlay's env: before create, so the sandbox is created with the
+    # declaration complete and sees only the fixed value the proxy substitutes
+    # (spec 0003's sixth amendment). A name the run already wrote keeps its own
+    # row rather than gaining a duplicate key in the mapping.
+    while IFS=$SEP read -r cs_name cs_host cs_env cs_placeholder cs_header cs_format cs_kind cs_source; do
+        [ -n "$cs_env" ] || continue
+        if grep -Fqx "  $cs_env: \"$cs_placeholder\"" "$ENV_FILE"; then
+            continue
+        fi
+        emit_env "$cs_env" "$cs_placeholder"
+    done < "$CUSTOM_FILE"
+
     emit_workspace "$workdir" false
     if [ -n "$CONFIG_MOUNT" ]; then
         emit_workspace "$CONFIG_MOUNT" false
@@ -1156,9 +1424,9 @@ write_overlay() {
 
     secrets_block=
     bindings_block=
-    if [ -n "$REPO_LAYER" ]; then
-        secrets_block=$(extract_block "$REPO_LAYER" secrets)
-        bindings_block=$(extract_block "$REPO_LAYER" bindings)
+    if [ -n "$LAYER_REPO" ]; then
+        secrets_block=$(extract_block "$LAYER_REPO" secrets)
+        bindings_block=$(extract_block "$LAYER_REPO" bindings)
     fi
 
     # A run names the digest alone, never a tag: a moved tag cannot change, or
@@ -1187,24 +1455,84 @@ write_overlay() {
     chmod 600 "$RUN_OVERLAY"
     umask "$old_umask"
     rm -f "$ENV_FILE" "$WS_FILE"
+
+    # The removal paths read the entries this run registered from the run
+    # directory, not from the sidecars: a sidecar edited or removed mid-run must
+    # not change what is removed, and `gc` needs the same attribution for a
+    # sandbox it sweeps. A placeholder is a sentinel rather than a value, so the
+    # file discloses no more than the sandbox's own environment does.
+    old_umask=$(umask)
+    umask 077
+    cut -d "$SEP" -f 1-8 "$CUSTOM_FILE" > "$RUN_DIR/secrets"
+    chmod 600 "$RUN_DIR/secrets"
+    umask "$old_umask"
+    rm -f "$CUSTOM_FILE"
 }
 
 write_record() {
+    services=
+    while IFS=$SEP read -r wr_name _ _ _ _ _ _ _; do
+        [ -n "$wr_name" ] || continue
+        if [ -n "$services" ]; then
+            services="$services,"
+        fi
+        services="$services\"$(json_escape "$wr_name")\""
+    done < "$RUN_DIR/secrets"
+    # The record carries the three fields removal and attribution read: the
+    # workspace the layer was keyed by, the absolute path of the layer it
+    # resolved -- present or absent, so a typo'd id is visible -- and the custom
+    # services it registered (spec 0003's sixth amendment).
     old_umask=$(umask)
     umask 077
-    printf '{"name":"%s","task_id":"%s","pid":%s,"started_at":%s,"overlay":"%s"}\n' \
+    printf '{"name":"%s","task_id":"%s","pid":%s,"started_at":%s,"overlay":"%s","workspace_id":"%s","workspace_layer":"%s","custom_services":[%s]}\n' \
         "$(json_escape "$SANDBOX")" "$(json_escape "$TASK_ID")" "$$" "$(date +%s)" \
-        "$(json_escape "$RUN_OVERLAY")" > "$RECORD"
+        "$(json_escape "$RUN_OVERLAY")" "$(json_escape "$WORKSPACE_ID")" \
+        "$(json_escape "$(abs_path "$LAYER_WORKSPACE")")" "$services" > "$RECORD"
     chmod 600 "$RECORD"
     umask "$old_umask"
+}
+
+# remove_recorded_secrets removes the sandbox-scoped entries a run registered,
+# one call per entry, read from that run's own record of them. It removes what
+# the record names and nothing else: never by pattern and never by host,
+# because another workspace's entry for the same host is not this run's to
+# delete (spec 0003's sixth amendment).
+remove_recorded_secrets() {
+    rrs_name=$1
+    rrs_dry=${2:-0}
+    rrs_file=$(state_root)/runs/$rrs_name/secrets
+    [ -f "$rrs_file" ] || return 0
+    while IFS=$SEP read -r rrs_service rrs_host _ rrs_placeholder _ _ _ _; do
+        [ -n "$rrs_service" ] || continue
+        if [ -n "$rrs_placeholder" ]; then
+            set -- --placeholder "$rrs_placeholder"
+        else
+            set -- --host "$rrs_host"
+        fi
+        if [ "$rrs_dry" = "1" ]; then
+            printf 'would remove the custom secret %s (%s)\n' "$rrs_service" "$*"
+        else
+            # A run's stdout is Pi's own stream, so the run's removal reports on
+            # stderr, the way every other lifecycle note does.
+            note "removing the custom secret $rrs_service from $rrs_name"
+            sbx secret rm --sandbox "$rrs_name" "$@" --force >/dev/null 2>&1 \
+                || note "could not remove the custom secret $rrs_service from $rrs_name"
+        fi
+    done < "$rrs_file"
 }
 
 remove_sandbox() {
     if [ "${MULTICA_PI_SBX_KEEP:-0}" = "1" ]; then
         note "keeping sandbox $SANDBOX (MULTICA_PI_SBX_KEEP=1); remove it with \`sbx rm --force $SANDBOX\`"
-        note "the run record and overlay stay at $RECORD"
+        note "its custom-secret entries, run record and overlay stay with it at $RECORD"
         return 0
     fi
+    # The entries go with the sandbox, so they are removed first: a removed
+    # sandbox leaves an entry naming a name no run will use again, which is the
+    # residue `gc` sweeps (spec 0003's sixth amendment). Every selector names
+    # this sandbox alone, so a run that failed before registration removes
+    # nothing another run owns.
+    remove_recorded_secrets "$SANDBOX"
     sbx rm --force "$SANDBOX" >/dev/null 2>&1 || note "could not remove sandbox $SANDBOX"
     rm -f "$RECORD"
     rm -rf "$RUN_DIR"
@@ -1223,40 +1551,53 @@ on_signal() {
 
 create_sandbox() {
     set -- env create --name "$SANDBOX" --force
-    if [ -f "$GLOBAL_LAYER" ]; then
-        set -- "$@" "$GLOBAL_LAYER"
-    fi
-    if [ -f "$REPO_LAYER" ]; then
-        set -- "$@" "$REPO_LAYER"
-    fi
-    set -- "$@" "$RUN_OVERLAY"
-    sbx "$@"
+    if [ -f "$LAYER_GLOBAL" ]; then set -- "$@" "$LAYER_GLOBAL"; fi
+    if [ -f "$LAYER_WORKSPACE" ]; then set -- "$@" "$LAYER_WORKSPACE"; fi
+    if [ -f "$LAYER_REPO" ]; then set -- "$@" "$LAYER_REPO"; fi
+    sbx "$@" "$RUN_OVERLAY"
+}
+
+# register_custom_secrets registers one sandbox-scoped entry per custom service
+# the run resolved, after `env create` and before the preflight. The entry names
+# this sandbox and never a wider scope, so a later run's sandbox cannot reach
+# it; the placeholder the overlay's env: names is the value the sandbox sees.
+register_custom_secrets() {
+    rcs_file=$RUN_DIR/secrets
+    [ -f "$rcs_file" ] || return 0
+    while IFS=$SEP read -r rcs_name rcs_host rcs_env rcs_placeholder rcs_header rcs_format rcs_kind rcs_source; do
+        [ -n "$rcs_name" ] || continue
+        set -- secret set-custom --sandbox "$SANDBOX" --host "$rcs_host"
+        if [ -n "$rcs_env" ]; then set -- "$@" --env "$rcs_env"; fi
+        if [ -n "$rcs_placeholder" ]; then set -- "$@" --placeholder "$rcs_placeholder"; fi
+        if [ -n "$rcs_header" ]; then set -- "$@" --header "$rcs_header"; fi
+        if [ -n "$rcs_format" ]; then set -- "$@" --format "$rcs_format"; fi
+        set -- "$@" "--$rcs_kind" "$rcs_source"
+        sbx "$@" || return 1
+    done < "$rcs_file"
 }
 
 exec_pi() {
-    if [ -f "$GLOBAL_LAYER" ] && [ -f "$REPO_LAYER" ]; then
-        exec sbx env exec -i --name "$SANDBOX" "$GLOBAL_LAYER" "$REPO_LAYER" "$RUN_OVERLAY" -- pi "$@"
-    elif [ -f "$GLOBAL_LAYER" ]; then
-        exec sbx env exec -i --name "$SANDBOX" "$GLOBAL_LAYER" "$RUN_OVERLAY" -- pi "$@"
-    elif [ -f "$REPO_LAYER" ]; then
-        exec sbx env exec -i --name "$SANDBOX" "$REPO_LAYER" "$RUN_OVERLAY" -- pi "$@"
-    else
-        exec sbx env exec -i --name "$SANDBOX" "$RUN_OVERLAY" -- pi "$@"
-    fi
+    # `env exec` takes the layers after its own options and before the command,
+    # so the overlay and the command are placed first and each present layer is
+    # prepended in front of them: the last prepended is the global layer, and
+    # the overlay stays last so it wins every name.
+    set -- "$RUN_OVERLAY" -- pi "$@"
+    if [ -f "$LAYER_REPO" ]; then set -- "$LAYER_REPO" "$@"; fi
+    if [ -f "$LAYER_WORKSPACE" ]; then set -- "$LAYER_WORKSPACE" "$@"; fi
+    if [ -f "$LAYER_GLOBAL" ]; then set -- "$LAYER_GLOBAL" "$@"; fi
+    set -- env exec -i --name "$SANDBOX" "$@"
+    exec sbx "$@"
 }
 
 # run_in_sandbox runs a command inside the run's sandbox with the run's layers,
 # from the workdir. The preflight and the toolchain install both use it.
 run_in_sandbox() {
-    if [ -f "$GLOBAL_LAYER" ] && [ -f "$REPO_LAYER" ]; then
-        sbx env exec --name "$SANDBOX" -w "$workdir" "$GLOBAL_LAYER" "$REPO_LAYER" "$RUN_OVERLAY" -- "$@"
-    elif [ -f "$GLOBAL_LAYER" ]; then
-        sbx env exec --name "$SANDBOX" -w "$workdir" "$GLOBAL_LAYER" "$RUN_OVERLAY" -- "$@"
-    elif [ -f "$REPO_LAYER" ]; then
-        sbx env exec --name "$SANDBOX" -w "$workdir" "$REPO_LAYER" "$RUN_OVERLAY" -- "$@"
-    else
-        sbx env exec --name "$SANDBOX" -w "$workdir" "$RUN_OVERLAY" -- "$@"
-    fi
+    set -- "$RUN_OVERLAY" -- "$@"
+    if [ -f "$LAYER_REPO" ]; then set -- "$LAYER_REPO" "$@"; fi
+    if [ -f "$LAYER_WORKSPACE" ]; then set -- "$LAYER_WORKSPACE" "$@"; fi
+    if [ -f "$LAYER_GLOBAL" ]; then set -- "$LAYER_GLOBAL" "$@"; fi
+    set -- env exec --name "$SANDBOX" -w "$workdir" "$@"
+    sbx "$@"
 }
 
 run_preflight() {
@@ -1315,6 +1656,11 @@ toolchain_failed() {
 cmd_run() {
     workdir=$(pwd -P)
     validate_workdir
+    # Identity fails closed and comes first: a run never falls back to the
+    # host-global credential layer, so an absent or mistyped workspace is a
+    # refusal before the checkout is touched, before the pin is read and before
+    # `sbx` is asked anything (spec 0003's sixth amendment).
+    resolve_workspace
     extract_session "$@"
     # The checkout a run is handed is made task-local here, on the host and before
     # anything else reads that workdir: the ticket and origin reads below, the run
@@ -1412,23 +1758,31 @@ cmd_run() {
 
     read_pin
 
-    GLOBAL_LAYER=$(config_root)/global.yaml
-    REPO_LAYER=
-    if [ -n "$slug" ]; then
-        REPO_LAYER=$(config_root)/credentials/$slug.yaml
-    fi
+    # The four layers and the two sidecars are resolved in one place. The
+    # workspace layer is optional: an absent file is the closed behaviour, while
+    # absent identity was refused above.
+    layer_paths
 
     SANDBOX=$(derive_name "$project" "$ticket" "$run8")
     [ ${#SANDBOX} -le "$MAX_NAME" ] || die "the sandbox name $SANDBOX is longer than $MAX_NAME characters"
     printf '%s' "$SANDBOX" | grep -Eq '^[a-z0-9][a-z0-9-]*[a-z0-9]$' || die "the sandbox name '$SANDBOX' is invalid"
 
     WS_CHECK=$(make_temp) || die "cannot create a temporary file"
-    validate_layer "$GLOBAL_LAYER"
-    if [ -n "$REPO_LAYER" ]; then
-        validate_layer "$REPO_LAYER"
+    validate_layer "$LAYER_GLOBAL"
+    if [ -n "$LAYER_WORKSPACE" ]; then
+        validate_layer "$LAYER_WORKSPACE"
+    fi
+    if [ -n "$LAYER_REPO" ]; then
+        validate_layer "$LAYER_REPO"
     fi
     validate_credentials
     rm -f "$WS_CHECK"
+
+    # The custom services are resolved and refused here, before the sandbox
+    # exists: a declaration that sets env: with no placeholder: would otherwise
+    # create a sandbox holding the real value.
+    CUSTOM_FILE=$(make_temp) || die "cannot create a temporary file"
+    resolve_sidecars
 
     record_dir=$(state_root)/runs
     mkdir -p "$record_dir"
@@ -1446,6 +1800,9 @@ cmd_run() {
     fi
     if sandbox_exists "$SANDBOX"; then
         note "removing the orphan sandbox $SANDBOX left by a crashed launcher"
+        # The orphan's entries are the ones its own record names, so they go
+        # with it and the fresh run does not inherit them.
+        remove_recorded_secrets "$SANDBOX"
         sbx rm --force "$SANDBOX" >/dev/null 2>&1 || {
             rm -f "$SANDBOX_LIST"
             die "could not remove the orphan sandbox $SANDBOX"
@@ -1463,6 +1820,14 @@ cmd_run() {
     if ! create_sandbox; then
         remove_sandbox
         die "sbx env create failed; the partial sandbox was removed"
+    fi
+
+    # Registration follows `env create` and precedes the preflight: everything
+    # the run declares is in place before anything the repository controls runs
+    # (spec 0003's sixth amendment).
+    if ! register_custom_secrets; then
+        remove_sandbox
+        die "sbx could not register a custom proxy secret on $SANDBOX; the sandbox was removed and Pi did not start"
     fi
 
     install_toolchains
@@ -1517,6 +1882,10 @@ cmd_gc() {
             printf 'would remove %s\n' "$sandbox"
         else
             printf 'removing %s\n' "$sandbox"
+            # The entries go with the sandbox: they are scoped to its name, and
+            # `sbx rm` drops them with it. Only a sandbox `sbx ls` no longer
+            # lists needs the entries removed one by one, in the orphan branch
+            # below.
             sbx rm --force "$sandbox" >/dev/null 2>&1 || note "could not remove sandbox $sandbox"
             rm -f "$record"
             rm -rf "${runs:?}/${sandbox:?}"
@@ -1539,8 +1908,13 @@ cmd_gc() {
             fi
             if [ "$dry" = "1" ]; then
                 printf 'would remove %s\n' "$orphan"
+                remove_recorded_secrets "$oname" 1
             else
                 printf 'removing %s\n' "$orphan"
+                # Read the entries before the record and the run directory go:
+                # the record is what makes the deletion attributable, and `gc`
+                # deletes nothing it cannot name that way.
+                remove_recorded_secrets "$oname"
                 rm -f "$orphan"
                 rm -rf "${runs:?}/${oname:?}"
             fi
@@ -1744,18 +2118,80 @@ write_global_skeleton() {
 #         domains:
 #           - api.github.com
 #
-# A custom host (Terraform Cloud, Cloudflare, wrangler) is set with
-# `sbx secret set-custom` after create; see the per-repository layer.
+# A custom host (Terraform Cloud, Cloudflare, wrangler) is a workspace or a
+# repository fact, never a host-wide one: declare it in the mode-0600 sidecar
+# beside the layer whose scope it belongs to, and this launcher registers it on
+# one sandbox with `sbx secret set-custom --sandbox <name>`. A `set-custom`
+# without --sandbox reaches every sandbox on the host, which is the defect this
+# layout replaces.
 #
 # Read-only directories: the per-repository kube/, aws/ and gcloud/.
 #
-# Model provider keys are custom secrets, not env values. Register the source
-# on the host so the sandbox sees only a placeholder and the proxy injects it:
-#
-#   printf '%s' "$DEEPSEEK_API_KEY" | sbx secret set-custom \
-#     --host api.deepseek.com --env DEEPSEEK_API_KEY --value-stdin
+# Model provider keys are custom secrets, not env values, and they belong in the
+# same sidecar: `env:` names the variable, `placeholder:` the value the sandbox
+# sees, and `command:` the host command that answers the real one.
 schemaVersion: "1"
 agent: shell
+EOF
+    umask "$old_umask"
+}
+
+# write_workspace_skeleton creates one workspace's layer, which declares
+# environment only: no mount, port, lifecycle, image or workdir redirect.
+write_workspace_skeleton() {
+    target=$1
+    old_umask=$(umask)
+    umask 077
+    cat > "$target" <<'EOF'
+# sbx workspace credential layer -- one workspace's facts, outside every
+# checkout, mode 0600. It merges over global.yaml and under the per-repository
+# layer and the generated run overlay.
+#
+# Environment only. A mount, a published port, a lifecycle command, an image or
+# a workdir redirect widens the run, and the launcher refuses it before the
+# sandbox exists: a fact that belongs to the workspace (an account id, a region)
+# is a value, not a way around the isolation boundary.
+#
+# A credential value never belongs in this file. A credential that needs the
+# proxy belongs in the sidecar beside it, <id>.secrets.yaml.
+#
+#   env:
+#     CLOUDFLARE_ACCOUNT_ID: "00000000000000000000000000000000"
+schemaVersion: "1"
+agent: shell
+EOF
+    umask "$old_umask"
+}
+
+# write_workspace_secrets_skeleton creates the mode-0600 sidecar a workspace's
+# custom proxy services are declared in. `sbx` rejects an unknown key in an
+# environment file, so this declaration lives beside the layer and never in it.
+write_workspace_secrets_skeleton() {
+    target=$1
+    old_umask=$(umask)
+    umask 077
+    cat > "$target" <<'EOF'
+# sbx custom-secret sidecar -- one workspace's custom proxy services, mode 0600
+# and beside its layer. Only `multica-pi-sbx` reads this file, and it is never
+# handed to `sbx`; the launcher writes each placeholder into the run's env: and
+# registers one `secret set-custom --sandbox <name>` entry per service for the
+# life of one run.
+#
+# One block per service:
+#
+#   custom:
+#     cloudflare:
+#       host: api.cloudflare.com
+#       env: CLOUDFLARE_API_TOKEN          # optional: no env: is a substitution only
+#       placeholder: sbx-cs-example        # required whenever env: is set
+#       header: Authorization              # optional
+#       format: "Bearer %s"                # optional
+#       command: security find-generic-password -s sbx-cf -w
+#
+# Exactly one source per service: command: (a host command), ref: (a value sbx
+# already holds) or value: (the literal). A declaration that sets env: and no
+# placeholder: is refused before the sandbox exists.
+schemaVersion: "1"
 EOF
     umask "$old_umask"
 }
@@ -1774,10 +2210,12 @@ write_repo_skeleton() {
 # command; the host proxy runs it and the sandbox sees only a sentinel. The
 # source needs `gh` authenticated on the host: `gh auth login` once.
 #
-# A custom host (Terraform Cloud, Cloudflare, wrangler) is set with
-# `sbx secret set-custom --sandbox <name> --host <host> --env <name> \
-#   --command '<host command>'` after create and before the preflight; approve
-# its domains under bindings: here.
+# A custom host (Terraform Cloud, Cloudflare, wrangler) is declared in the
+# mode-0600 sidecar beside this layer -- <owner>/<repo>.secrets.yaml -- and this
+# launcher registers it on one sandbox with
+# `sbx secret set-custom --sandbox <name> ...` after create and before the
+# preflight. A `set-custom` without --sandbox reaches every sandbox on the host,
+# which is the defect this layout replaces.
 #
 # Read-only directories: kube/, aws/ and gcloud/ beside this file are mounted
 # read-only at their host paths; KUBECONFIG, AWS_CONFIG_FILE,
@@ -1843,7 +2281,18 @@ bootstrap_layout() {
         ensure_file "$BOOT_CONFIG/global.yaml" write_global_skeleton
     fi
     ensure_dir "$BOOT_CONFIG/credentials" 700
-    [ -f "$BOOT_REPOS" ] || return 0
+    # The workspace layer is optional and keyed by an id: without one, the
+    # directory is the whole report and no path is claimed. A workspace's layer
+    # and its sidecar are scaffolded together, because a custom proxy service
+    # belongs beside the layer whose scope it has.
+    ensure_dir "$BOOT_CONFIG/workspaces" 700
+    if [ -n "$BOOT_WORKSPACE" ]; then
+        ensure_file "$BOOT_CONFIG/workspaces/$BOOT_WORKSPACE.yaml" write_workspace_skeleton
+        ensure_file "$BOOT_CONFIG/workspaces/$BOOT_WORKSPACE.secrets.yaml" write_workspace_secrets_skeleton
+    else
+        report next "workspace layer: pass --workspace <uuid> (or set MULTICA_WORKSPACE_ID) to resolve its path"
+    fi
+    if [ ! -f "$BOOT_REPOS" ]; then return 0; fi
     while IFS= read -r slug; do
         [ -n "$slug" ] || continue
         case "$slug" in
@@ -1893,9 +2342,19 @@ cmd_bootstrap() {
     CHECK=0
     BOOTSTRAP_FAIL=0
     repo_args=
+    # --workspace names the workspace whose layer this host scaffolds. The
+    # launcher's own leading flag and MULTICA_WORKSPACE_ID are the fallbacks, so
+    # `--workspace <uuid> bootstrap` and `bootstrap --workspace <uuid>` agree.
+    BOOT_WORKSPACE=${LAUNCHER_WORKSPACE:-${MULTICA_WORKSPACE_ID:-}}
     while [ "$#" -gt 0 ]; do
         case "$1" in
             --check) CHECK=1 ;;
+            --workspace)
+                [ "$#" -ge 2 ] || { usage >&2; exit 2; }
+                BOOT_WORKSPACE=$2
+                shift
+                ;;
+            --workspace=*) BOOT_WORKSPACE=${1#--workspace=} ;;
             --repo)
                 [ "$#" -ge 2 ] || { usage >&2; exit 2; }
                 slug=$(normalize_repo_arg "$2")
@@ -1914,6 +2373,12 @@ cmd_bootstrap() {
         esac
         shift
     done
+
+    if [ -n "$BOOT_WORKSPACE" ]; then
+        BOOT_WORKSPACE=$(printf '%s' "$BOOT_WORKSPACE" | LC_ALL=C tr '[:upper:]' '[:lower:]')
+        workspace_id_ok "$BOOT_WORKSPACE" \
+            || die "--workspace $BOOT_WORKSPACE is not a UUID; the workspace layer is keyed by it, so it is refused rather than sanitized into a path"
+    fi
 
     sbx_state
     if [ "$SBX_STATE" = "missing" ] && [ "$CHECK" != 1 ]; then
@@ -2713,6 +3178,23 @@ cmd_discovery() {
     rm -f "$request"
 }
 
+# The launcher's own options come before the run's: --workspace names the
+# workspace a run started by hand belongs to, and it is never handed to Pi.
+LAUNCHER_WORKSPACE=
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --workspace)
+            [ "$#" -ge 2 ] || { usage >&2; exit 2; }
+            LAUNCHER_WORKSPACE=$2
+            shift 2
+            ;;
+        --workspace=*)
+            LAUNCHER_WORKSPACE=${1#--workspace=}
+            shift
+            ;;
+        *) break ;;
+    esac
+done
 case "${1:-}" in
     --version|--probe|--list-models)
         if [ "$#" -ne 1 ]; then
@@ -2740,6 +3222,7 @@ case "${1:-}" in
         usage
         ;;
     *)
+        WORKSPACE_ARG=$LAUNCHER_WORKSPACE
         if is_discovery_invocation "$@"; then
             cmd_discovery "$@"
         else

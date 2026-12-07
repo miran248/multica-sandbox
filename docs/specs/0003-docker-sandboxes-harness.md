@@ -554,6 +554,13 @@ a declared level instead of passing it to `pi --thinking <level>`.
    prints the name for debugging; the orphan sweep is then responsible for all
    three.
 
+> **Amended by the sixth amendment below.** The record carries three more
+> fields and this sentence lists five: the workspace id the run resolved, the
+> absolute path of that workspace's layer (recorded whether the file is present
+> or absent) and the names of the custom proxy services the run registered.
+> `gc`'s attribution reads them, and *The registration order* in that amendment
+> carries the removal paths.
+
 The run record is `$XDG_STATE_HOME/sbx/runs/<name>.json`: name, full task id,
 host PID, start time and overlay path, written before create and removed after
 `sbx rm`. A run record is stale when its PID is gone, it is older than 24 hours,
@@ -1499,6 +1506,13 @@ It is optional. An absent file is the closed behaviour — the run merges the
 global and per-repository layers as it does today — and it is not an error.
 Absent *identity* is a different thing, and is not optional.
 
+The environment it declares is written into the run overlay, so the run's own
+environment carries the facts of its workspace instead of leaving them to a file
+the sandbox only reads. Two names keep their own layer's value: one the
+per-repository layer declares, which is more specific than the workspace layer,
+and one a sidecar's `env:` names, where the placeholder is what the sandbox must
+see. The copy therefore never inverts the merge order.
+
 ### Identity fails closed
 
 A run with no `MULTICA_WORKSPACE_ID` exits 1 naming the variable, before the pin
@@ -1595,7 +1609,10 @@ Removal lives in the removal paths:
 
 The record is what makes that attribution possible: it carries the workspace
 id, the layer path and the service names registered, so removal re-derives
-nothing and lists nothing.
+nothing and lists nothing. The selectors live beside it: the run writes each
+entry's name and its placeholder — or its host, for an entry that declares no
+`env:` — into its own directory, so a removal names exactly what was registered
+even if the sidecar was edited or deleted while the run was live.
 
 ### The residue rule
 
@@ -1615,13 +1632,17 @@ overwriting an existing file. `--check` reports the directory and the resolved
 layer path for the id it was given; given no id, it reports the directory alone
 and names the input it lacks rather than a path it did not resolve.
 
-The host-wide advice goes with it. `global.yaml`'s skeleton and the
-per-repository skeleton both recommend `sbx secret set-custom` with no
-`--sandbox` — one entry every sandbox on the host can use, which is exactly the
-defect this amendment exists for. Both are replaced by a pointer to the sidecar
-and to `set-custom --sandbox`. `bootstrap` rewrites no operator file: the live
-global entry is removed by the migration ticket, last, after the released
-launcher has proved per-run registration on the host.
+The host-wide advice goes with it, and the claim is narrower than "both
+skeletons": at the head this amendment merged into, `global.yaml`'s skeleton
+recommended `sbx secret set-custom` with no `--sandbox` in two places — the
+custom-host sentence and the `DEEPSEEK_API_KEY` example — while the
+per-repository skeleton already carried `set-custom --sandbox <name>` in its
+custom-host sentence. The global skeleton's two instances are replaced by a
+pointer to the sidecar and to `set-custom --sandbox`; the per-repository one is
+repointed at its own sidecar so that following either skeleton cannot recreate
+the defect. `bootstrap` rewrites no operator file: the live global entry is
+removed by the migration ticket, last, after the released launcher has proved
+per-run registration on the host.
 
 ### User stories
 
