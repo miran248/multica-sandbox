@@ -1900,7 +1900,9 @@ A chat run has no issue, and the tracker exposes no chat metadata surface —
 `multica chat` offers `history`, `thread` and `wakeup`, and nothing that names a
 project. A chat run resolves no project today and gains a project scope only
 when the platform supplies the id; until then it is D5's absence applied to a
-missing identity, not a special case.
+missing identity, not a special case. The platform-side ask — the variable in
+the task environment and `project_id` in the task context marker — is filed as
+[#12215](https://github.com/multica-ai/multica/issues/12215).
 
 The resolved id is the operator's to see. `bootstrap --check` reports the
 project layer path it resolved, and the run record carries the resolved project
@@ -2117,9 +2119,17 @@ this run's environment, and the daemon's task marker carries `agent_id`,
 `issue_id`, `chat_session_id` and `doc_id` — no project
 (`server/internal/daemon/execenv/context.go`). The consequence stated above
 follows: the project level is complete for ticket runs through derivation and
-inert for chat runs until the platform supplies the id. The upstream request is
-drafted from this epic's evidence and filed separately; when it has a number,
-this section cites it beside the derivation rule.
+inert for chat runs until the platform supplies the id. The request is filed
+from this epic's evidence as
+[#12215](https://github.com/multica-ai/multica/issues/12215) — the variable in
+the task environment, `project_id` in the marker, and the document entry for
+each — and is cited beside the derivation rule above.
+
+The platform issue is the only part of the slice this repository cannot close.
+Nothing downstream waits on it: derivation from the marker covers every ticket
+run today, so the launcher stage and its readbacks are complete without it, and
+a chat run stays project-less until it lands — the documented consequence, not
+a gap in this diff.
 
 ### Proposed breakdown (MIR-483)
 
