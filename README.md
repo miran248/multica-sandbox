@@ -41,10 +41,10 @@ repository's own documents replace them.
 ```
 daemon → multica-pi-sbx (host)
        → renew an expired sbx session from the keychain
-       → resolve project + ticket + run
-       → merge global → per-repository → run overlays
-       → sbx env create --name sbx-<project>-<ticket>-<run8> --force <global> <repo> <run>
-       → [custom proxy secrets, sandbox-scoped]
+       → resolve project + ticket + run + workspace
+       → merge global → workspace → per-repository → run overlays
+       → sbx env create --name sbx-<project>-<ticket>-<run8> --force <global> <workspace> <repo> <run>
+       → [custom proxy secrets, registered on this sandbox and removed with it]
        → .multica/preflight, inside
        → sbx env exec -i --name <name> <global> <repo> <run> -- pi "$@"
        → sbx rm --force <name>
@@ -72,26 +72,28 @@ no ambient checkout. The sandbox has its own Docker daemon.
 
 ## Overlays
 
-Three `sbxenv.yaml` layers, merged in order (later overrides earlier):
+Four `sbxenv.yaml` layers, merged in order (later overrides earlier):
 
 1. `~/.config/sbx/global.yaml` — shared host defaults.
-2. `~/.config/sbx/credentials/<owner>/<repo>.yaml` — the repository's layer,
+2. `~/.config/sbx/workspaces/<MULTICA_WORKSPACE_ID>.yaml` — the workspace's
+   layer, keyed by the daemon's workspace id. Optional, and `env:` only.
+3. `~/.config/sbx/credentials/<owner>/<repo>.yaml` — the repository's layer,
    keyed by the normalized `origin`.
-3. `$XDG_STATE_HOME/sbx/runs/<name>/sbxenv.yaml` — generated per run, keyed by
+4. `$XDG_STATE_HOME/sbx/runs/<name>/sbxenv.yaml` — generated per run, keyed by
    the sandbox name.
 
 The run layer wins on the sandbox name, the workdir, the mount set and the
-image pin; a repository layer cannot redirect them. The run layer carries
-`agent: shell` (the image is `sandboxOptions.template`), `pullPolicy: never`,
-the `MULTICA_*` allowlist, the proxy services and bindings, and the read-only
-credential directories. It publishes no port and declares no host lifecycle
-command.
+image pin; a global, workspace or repository layer cannot redirect them. The run
+layer carries `agent: shell` (the image is `sandboxOptions.template`),
+`pullPolicy: never`, the `MULTICA_*` allowlist, the proxy services and bindings,
+and the read-only credential directories. It publishes no port and declares no
+host lifecycle command.
 
 ## Credentials
 
 | Delivery | For | How |
 | --- | --- | --- |
-| proxy | GitHub, Terraform Cloud, Cloudflare, wrangler | `sbx secret`/`set-custom` plus the overlay's `secrets:` and `bindings:`; the sandbox sees a sentinel |
+| proxy | GitHub, Terraform Cloud, Cloudflare, wrangler | built-in services through the overlay's `secrets:`/`bindings:`; a custom service from a mode-0600 sidecar, registered per run with `sbx secret set-custom --sandbox`; the sandbox sees the placeholder |
 | read-only directory | kubectl, AWS, gcloud — tools that sign or run an exec plugin | `kube/`, `aws/`, `gcloud/` mounted read-only at their host paths, pointed at by `KUBECONFIG`, `AWS_*` and `CLOUDSDK_CONFIG` |
 | environment | the model provider key, and any other non-proxied value | the explicit `env:` of the run overlay |
 
@@ -101,19 +103,33 @@ The group lives outside every checkout and is created by
 | Path | Mode |
 | --- | --- |
 | `~/.config/sbx/global.yaml` | 0600 |
+| `~/.config/sbx/workspaces/<MULTICA_WORKSPACE_ID>.yaml` | 0600 |
+| `~/.config/sbx/workspaces/<MULTICA_WORKSPACE_ID>.secrets.yaml` | 0600 |
 | `~/.config/sbx/credentials/<owner>/<repo>.yaml` | 0600 |
+| `~/.config/sbx/credentials/<owner>/<repo>.secrets.yaml` | 0600 |
 | `~/.config/sbx/credentials/<owner>/<repo>/kube/`, `aws/`, `gcloud/` | 0700 |
 
 The per-repository file bootstrap creates declares the built-in `github` proxy
 source — `command: gh auth token`, approved for `api.github.com` and
-`github.com` — so the source needs `gh` authenticated on the host. The operator
-adds a custom host (Terraform Cloud, Cloudflare, wrangler) with
-`sbx secret set-custom` and an environment value in the run overlay. `bootstrap`
-never overwrites an existing layer; it only enforces the mode, so the operator's
-credential group is preserved. No credential value is written to these files.
-The per-repository layer wins over the global one. A value never enters a
-checkout or the sandbox for a proxied credential; `docker inspect` inside the
-sandbox still exposes a service's environment, which is a stated limit.
+`github.com` — so the source needs `gh` authenticated on the host.
+
+A **custom** proxy service — Terraform Cloud, Cloudflare, wrangler — is
+declared in the sidecar beside the layer whose scope it belongs to: the
+workspace's sidecar for an account-wide token, the repository's for one
+repository. The launcher reads the sidecar, writes the declared placeholder into
+that run's `env:`, registers one entry on that sandbox with
+`sbx secret set-custom --sandbox <name> --placeholder …` after create and before
+the preflight, and removes it with the sandbox. The sidecar is never handed to
+`sbx`, and no host-wide `sbx secret set-custom` is used or recommended: an entry
+with no `--sandbox` reaches every sandbox on the host, which is what this layout
+replaces.
+
+`bootstrap` never overwrites an existing layer; it only enforces the mode, so the
+operator's credential group is preserved. No credential value is written to these
+files. The more specific layer wins: a repository's over its workspace's, the
+workspace's over the global one. A value never enters a checkout or the sandbox
+for a proxied credential; `docker inspect` inside the sandbox still exposes a
+service's environment, which is a stated limit.
 
 ## Services and databases
 
@@ -179,7 +195,7 @@ multica-pi-sbx [harness args...]          # create, preflight, exec Pi, remove
 multica-pi-sbx --version | --probe | --list-models
 multica-pi-sbx --mode rpc --no-session ...  # model discovery, answered from the pin
 multica-pi-sbx image build|load|pin|show  # build, load, pin, print the pin
-multica-pi-sbx bootstrap [--check] [--repo <owner>/<repo>]...
+multica-pi-sbx bootstrap [--check] [--workspace <uuid>] [--repo <owner>/<repo>]...
                                           # host setup and the credential layout
 multica-pi-sbx gc [--dry-run]             # sweep orphaned sandboxes
 ```
@@ -202,7 +218,11 @@ On a fresh host:
    `**` TCP egress rule. A repeat run reads the existing active rule and adds no
    duplicate. `--check` reports the same host state without changing anything.
    Without `--repo` it lays out the checkout it runs from; pass `--repo
-   <owner>/<repo>` (repeatable) for another repository.
+   <owner>/<repo>` (repeatable) for another repository. `workspaces/` is created
+   either way; pass `--workspace <uuid>` (or set `MULTICA_WORKSPACE_ID`) to
+   scaffold this workspace's layer and sidecar, and `--check` then reports the
+   resolved layer path — a typo'd id shows up here rather than in a run that
+   silently merged nothing.
 4. `multica-pi-sbx image build` — build, load and pin the image.
 5. Register the profile:
    `multica runtime profile create --display-name Pi --runtime-type pi
