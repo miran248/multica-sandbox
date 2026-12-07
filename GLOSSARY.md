@@ -10,17 +10,25 @@ per-run **sandbox**, and the `msbx` service box is retired.
   carries Pi, the in-image Multica CLI, the project's services and a private
   Docker daemon; it is removed when the run ends.
 - **Launcher** — `multica-pi-sbx`, the runtime profile's command. It resolves
-  the project, the ticket and the run, merges the global → per-repository →
-  run overlays, creates the sandbox, runs the preflight, execs Pi, streams the
-  run and removes the sandbox.
+  the workspace, the project, the ticket and the run, merges the global →
+  workspace → per-repository → run overlays, creates the sandbox, registers the
+  custom proxy services the run's sidecars declare on that one sandbox, runs
+  the preflight, execs Pi, streams the run and removes the sandbox.
 - **Run overlay** — the `sbxenv.yaml` the launcher generates for one run,
   outside every checkout: the sandbox name, the mount set, the image pin and
-  the run's environment. It is the last layer of the global → per-repository →
-  run merge.
-- **Credential group** — the credentials for one repository: a global file, a
-  per-repository file keyed by the normalized `origin`, and per-repository
-  `kube/`, `aws/` and `gcloud/` directories. A group delivers a credential by
-  the sbx proxy, a read-only directory mount or an environment variable.
+  the run's environment. It is the last layer of the global → workspace →
+  per-repository → run merge.
+- **Credential group** — the credentials for one scope: a global file, a
+  workspace file keyed by `MULTICA_WORKSPACE_ID`, a per-repository file keyed by
+  the normalized `origin`, and per-repository `kube/`, `aws/` and `gcloud/`
+  directories. A custom proxy service is declared in a mode-0600 sidecar beside
+  the layer whose scope it belongs to. A group delivers a credential by the sbx
+  proxy, a read-only directory mount or an environment variable.
+- **Custom-secret sidecar** — the `<layer>.secrets.yaml` file beside a scoped
+  credential layer, mode 0600, read only by the launcher and never handed to
+  `sbx`: one entry per custom proxy service, with its host, environment name,
+  placeholder and one source. The launcher writes each placeholder into the run
+  overlay and registers the entry on the run's sandbox alone.
 - **Preflight** — the optional `.multica/preflight` at a repository root. It
   runs inside the sandbox after create and before Pi, from the task workdir,
   and a non-zero exit fails the run.
