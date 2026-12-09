@@ -3,6 +3,18 @@
 Approved specs only. One file per result, cited by the Multica issue that
 approved it at a commit.
 
+- [0007 — The image's version story: every declared pin is asserted, and the
+  tag is the repository's version](0007-the-image-version-story.md)
+  ([MIR-511](https://multica.ai/miran248/issues/MIR-511)) — proposed; approved
+  when its pull request merges into `MIR-511`. Three classes of pin in
+  `image/manifest.json`, each with the assertion the build owes it;
+  `base_os` asserted against the base the digest names; the base template's
+  values re-read from the template when the digest moves; the image tag the
+  repository version release-please owns, with `next_image_tag`'s counter
+  deleted; the build, the load and the pin a stated host step with its readback
+  recorded in ADR 0006's shape; and `docs/specs/0001-per-epic-sandbox.md`
+  deleted with its routes. Decision:
+  [ADR 0003](../adr/0003-docker-sandboxes-harness.md), revision 7.
 - [0006 — The repository records the operator state `main`
   owes](0006-operator-state.md)
   ([MIR-461](https://multica.ai/miran248/issues/MIR-461)) — approved by the merge
