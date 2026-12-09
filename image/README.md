@@ -35,8 +35,10 @@ bin/multica-pi-sbx image show      # print the pin file
 ```
 
 `image build` reads `manifest.json`, refuses an unpinned reference, passes every
-version to the Dockerfile as a build arg, and builds `sbx-pi:<pi>-<n>`. It
-saves the image to a tar, runs `sbx template load`, resolves the digest and
+version to the Dockerfile as a build arg, and builds `sbx-pi:<version>` — the
+repository version release-please maintains in
+`.release-please-manifest.json`. It saves the image to a tar, runs
+`sbx template load`, resolves the digest and
 records `{image, digest, pi_version, models, built_at, platform}` in
 `$XDG_STATE_HOME/sbx/image.json`. The pin is the digest.
 

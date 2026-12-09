@@ -36,12 +36,16 @@ edit.
   ([MIR-332](https://multica.ai/miran248/issues/MIR-332)) — accepted; released
   to `main` as `95c9fc9` and amended by
   [MIR-340](https://multica.ai/miran248/issues/MIR-340),
-  [MIR-357](https://multica.ai/miran248/issues/MIR-357) and
-  [MIR-409](https://multica.ai/miran248/issues/MIR-409). Supersedes ADR 0001
-  and ADR 0002; the contract is
-  [spec 0003](../specs/0003-docker-sandboxes-harness.md), and the third
-  amendment's contract is
-  [spec 0005](../specs/0005-declared-toolchains.md).
+  [MIR-409](https://multica.ai/miran248/issues/MIR-409),
+  [MIR-477](https://multica.ai/miran248/issues/MIR-477),
+  [MIR-483](https://multica.ai/miran248/issues/MIR-483),
+  [MIR-504](https://multica.ai/miran248/issues/MIR-504) and
+  [MIR-511](https://multica.ai/miran248/issues/MIR-511) — revisions 2–7, the
+  ones its own status line records. Supersedes ADR 0001 and ADR 0002; the
+  contract is [spec 0003](../specs/0003-docker-sandboxes-harness.md), the
+  toolchain revision's is [spec 0005](../specs/0005-declared-toolchains.md), and
+  the version revision's is
+  [spec 0007](../specs/0007-the-image-version-story.md).
 - [0001 — One sandbox namespace per epic on Docker
   Compose](0001-per-epic-sandbox.md)
   ([MIR-178](https://multica.ai/miran248/issues/MIR-178)) — accepted; superseded

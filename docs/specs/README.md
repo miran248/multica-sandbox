@@ -40,9 +40,10 @@ approved it at a commit.
   ([MIR-343](https://multica.ai/miran248/issues/MIR-343)); amended again by
   [MIR-357](https://multica.ai/miran248/issues/MIR-357) for keychain sign-in,
   the image configuration and the cutover runbook.
-- [0001 — Per-epic sandbox on Docker Compose](0001-per-epic-sandbox.md)
-  ([MIR-178](https://multica.ai/miran248/issues/MIR-178)) — approved; superseded
-  by 0003.
 - 0002 — Container harness and per-scope sandbox was approved on the
   never-released MIR-270 integration branch. It is superseded by 0003
   and kept there as history; it is not on `main`.
+
+Spec 0001's contract for the `msbx` box is retired with that machinery, as
+[spec 0007](0007-the-image-version-story.md) records; the decision it served
+stays in [ADR 0001](../adr/0001-per-epic-sandbox.md).
