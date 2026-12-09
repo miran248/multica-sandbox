@@ -1372,7 +1372,7 @@ case_bootstrap() {
     assert_report missing "settings: ssh.agentForwardingEnabled is true; run \`multica-pi-sbx bootstrap\`"
     assert_report missing "settings: telemetry.disabled is false; run \`multica-pi-sbx bootstrap\`"
     assert_file_empty "$CASE/settings.log"
-    assert_out_not_contains "apply at the next"
+    assert_out_not_contains "pending restart for"
     run_in "$HOME" bootstrap
     assert_status 0
     assert_file_contains "$CASE/settings.last" "telemetry.disabled true"
@@ -1408,7 +1408,7 @@ EOF
         "image pin"
     assert_sbx_contains "settings get model.server.enabled"
     assert_file_empty "$CASE/settings.log"
-    assert_out_not_contains "apply at the next"
+    assert_out_not_contains "pending restart for"
     assert_sbx_not_contains "daemon restart"
 
     # One differing value: `added` for that key alone, exactly one `set`, and no
@@ -1427,7 +1427,7 @@ EOF
     assert_report added "settings: browser.enabled=false"
     assert_report ok "settings: model.server.enabled=false"
     assert_file_contains "$CASE/settings.last" "browser.enabled false"
-    assert_out_not_contains "apply at the next"
+    assert_out_not_contains "pending restart for"
     assert_sbx_not_contains "daemon restart"
     sets=$(wc -l < "$CASE/settings.log" | tr -d ' ')
     if [ "$sets" = "1" ]; then
@@ -1456,7 +1456,7 @@ EOF
     assert_report added "settings: browser.enabled=false"
     assert_report ok "settings: ssh.agentForwardingEnabled=false"
     assert_report added "settings: telemetry.disabled=true"
-    assert_report human "settings: model.server.enabled, telemetry.disabled apply at the next \`sbx daemon start\`; a restart stops every live sandbox, so the moment is yours to pick"
+    assert_report human "settings: pending restart for model.server.enabled, telemetry.disabled at the next \`sbx daemon start\`; a restart stops every live sandbox, so the moment is yours to pick"
     sets=$(wc -l < "$CASE/settings.log" | tr -d ' ')
     if [ "$sets" = "3" ]; then
         ok "three settings sets, one per difference"
@@ -1478,9 +1478,9 @@ EOF
     run_in "$HOME" bootstrap
     assert_status 0
     assert_report added "settings: model.server.enabled=false"
-    want="settings: model.server.enabled apply at the next \`sbx daemon start\`; a restart stops every live sandbox, so the moment is yours to pick"
+    want="settings: pending restart for model.server.enabled at the next \`sbx daemon start\`; a restart stops every live sandbox, so the moment is yours to pick"
     assert_report human "$want"
-    pending=$(grep -c 'apply at the next' "$CASE/out")
+    pending=$(grep -c 'pending restart for' "$CASE/out")
     if [ "$pending" = "1" ]; then
         ok "one pending-restart line, naming only the key written"
     else
@@ -1489,7 +1489,7 @@ EOF
     assert_sbx_not_contains "daemon restart"
     run_in "$HOME" bootstrap
     assert_status 0
-    assert_out_not_contains "apply at the next"
+    assert_out_not_contains "pending restart for"
     assert_file_empty "$CASE/settings.log"
 
     # --check reports a difference as missing, names the observed value and the
@@ -1511,7 +1511,7 @@ EOF
     assert_report missing "settings: browser.enabled is true; run \`multica-pi-sbx bootstrap\`"
     assert_report ok "settings: model.server.enabled=false"
     assert_file_empty "$CASE/settings.log"
-    assert_out_not_contains "apply at the next"
+    assert_out_not_contains "pending restart for"
     assert_sbx_not_contains "daemon restart"
     # The declared host exits 0.
     printf 'model.server.enabled false\nbrowser.enabled false\nssh.agentForwardingEnabled false\ntelemetry.disabled true\n' \
@@ -1547,7 +1547,7 @@ EOF
     assert_status 1
     assert_err_contains "could not set sbx model.server.enabled=false"
     assert_err_contains "the daemon refused the setting"
-    assert_out_not_contains "apply at the next"
+    assert_out_not_contains "pending restart for"
 
     # A `set` that fails part-way through the table still names the
     # restart-class keys written before it, so the operator learns of the
@@ -1565,8 +1565,65 @@ EOF
     assert_status 1
     assert_err_contains "could not set sbx ssh.agentForwardingEnabled=false"
     assert_report added "settings: model.server.enabled=false"
-    assert_report human "settings: model.server.enabled apply at the next \`sbx daemon start\`; a restart stops every live sandbox, so the moment is yours to pick"
+    assert_report human "settings: pending restart for model.server.enabled at the next \`sbx daemon start\`; a restart stops every live sandbox, so the moment is yours to pick"
     assert_sbx_not_contains "daemon restart"
+
+    # The same story from the read side: a `get` that fails part-way through
+    # the table names the restart-class keys this run already wrote before it
+    # exits, so the restart is announced by the run that caused it. The third
+    # row is the one left unanswered, because a failure on the first row would
+    # say nothing about a key written before it. fake-sbx's settings switches
+    # cover the whole table, so this case wraps it to fail one key.
+    new_case bootstrap_settings_get_fail_mid
+    printf 'allow|global|**|net:connect:tcp|network\n' > "$CASE/policy.rules"
+    cat > "$CASE/settings.list" <<'EOF'
+model.server.enabled true
+browser.enabled false
+ssh.agentForwardingEnabled false
+telemetry.disabled true
+EOF
+    mkdir -p "$CASE/path"
+    cat > "$CASE/path/sbx" <<EOF
+#!/bin/sh
+if [ "\${1:-}" = settings ] && [ "\${2:-}" = get ] && [ "\${3:-}" = ssh.agentForwardingEnabled ]; then
+    printf 'unknown setting: %s\n' "\${3:-}" >&2
+    exit 1
+fi
+exec "$HERE/fake-sbx" "\$@"
+EOF
+    chmod +x "$CASE/path/sbx"
+    PATH="$CASE/path:$PATH" run_in "$HOME" bootstrap
+    assert_status 1
+    assert_report added "settings: model.server.enabled=false"
+    assert_report human "settings: pending restart for model.server.enabled at the next \`sbx daemon start\`; a restart stops every live sandbox, so the moment is yours to pick"
+    assert_err_contains "cannot read the sbx setting ssh.agentForwardingEnabled"
+    assert_err_contains "unknown setting: ssh.agentForwardingEnabled"
+    assert_report ok "settings: browser.enabled=false"
+    assert_sbx_not_contains "daemon restart"
+
+    # A `get` that answers nothing on a success status is the same unreadable
+    # key, and the line is printed on that branch too: the operator reads the
+    # same pending restart whether the daemon refused the read or answered it
+    # with nothing.
+    cat > "$CASE/settings.list" <<'EOF'
+model.server.enabled true
+browser.enabled false
+ssh.agentForwardingEnabled false
+telemetry.disabled true
+EOF
+    cat > "$CASE/path/sbx" <<EOF
+#!/bin/sh
+if [ "\${1:-}" = settings ] && [ "\${2:-}" = get ] && [ "\${3:-}" = ssh.agentForwardingEnabled ]; then
+    exit 0
+fi
+exec "$HERE/fake-sbx" "\$@"
+EOF
+    chmod +x "$CASE/path/sbx"
+    PATH="$CASE/path:$PATH" run_in "$HOME" bootstrap
+    assert_status 1
+    assert_report human "settings: pending restart for model.server.enabled at the next \`sbx daemon start\`; a restart stops every live sandbox, so the moment is yours to pick"
+    assert_err_contains "cannot read the sbx setting ssh.agentForwardingEnabled"
+    assert_err_contains "answered nothing"
 
     new_case bootstrap_mode
     mkdir -p "$HOME/.config/sbx"
