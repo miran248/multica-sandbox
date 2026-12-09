@@ -66,37 +66,61 @@ check "the in-image CLI is pinned by version" contains '"multica_version":' "$MA
 check "the probe records a provider key" contains '"probe_api_key_env":' "$MANIFEST"
 check "the probe key is a placeholder" contains '"probe_api_key": "image-probe"' "$MANIFEST"
 
-# Every version the image owns has a build arg in the Dockerfile. The build
-# pins the toolchain manager, `just` and the fallback `.tool-versions`; the run
-# installs exactly what the repository declares, or fails.
+# The paths the image owns.
 for tool in \
-    'ARG PI_VERSION' \
-    'ARG PI_SUBAGENTS_VERSION' \
-    'ARG PI_WEB_ACCESS_VERSION' \
-    'ARG MULTICA_VERSION' \
-    'ARG TERRAFORM_VERSION' \
-    'ARG WRANGLER_VERSION' \
-    'ARG HCLOUD_VERSION' \
-    'ARG SCW_VERSION' \
-    'ARG KUBECTL_VERSION' \
-    'ARG DOCKER_VERSION' \
-    'ARG COMPOSE_VERSION' \
-    'ARG SUDO_VERSION' \
-    'ARG GIT_VERSION' \
-    'ARG GH_VERSION' \
-    'ARG JQ_VERSION' \
-    'ARG RIPGREP_VERSION' \
-    'ARG ASDF_VERSION' \
-    'ARG JUST_VERSION' \
-    'ARG NODE_VERSION' \
-    'ARG GO_VERSION' \
-    'ARG PYTHON_VERSION' \
     '/usr/local/bin/multica' \
     '/usr/local/bin/pi' \
     '/opt/sbx/pi-packages' \
     '/opt/sbx/agent/baseline'; do
     check "Dockerfile carries $tool" contains "$tool" "$DOCKERFILE"
 done
+
+# One named line per pin, and the set is the manifest's own rather than a list
+# restated here: every key in `image/manifest.json` that is a pin must reach the
+# build as an argument, so a key added without its Dockerfile line — or a line
+# dropped from the Dockerfile — fails this check instead of sitting in the file
+# as a claim. `image check` proves a key is complete for its class; this proves
+# the build takes it. The file's own metadata and the probe's three values are
+# not pins: the launcher reads the probe values and no build arg carries them.
+# shellcheck disable=SC2013  # each key is one word, and a while-read pipe would put the counters in a subshell
+for key in $(sed -n 's/^  "\([a-z0-9_]*\)":.*/\1/p' "$MANIFEST" \
+    | grep -v -E '^(schema|description|platforms|probe_provider|probe_api_key_env|probe_api_key)$'); do
+    case "$key" in
+        base) arg=BASE_IMAGE ;;
+        *) arg=$(printf '%s' "$key" | tr '[:lower:]' '[:upper:]') ;;
+    esac
+    check "the Dockerfile takes $key as $arg" contains "ARG $arg" "$DOCKERFILE"
+done
+
+# The value each pin declares is asserted against the installed tool at build
+# time, so a version that moved without its assertion fails the build. Pi, the
+# packages, terraform, Compose, the engine, asdf and just are asserted below;
+# these are the rest, `base_os` and `wrangler` among them.
+check "the build asserts the base's os-release" \
+    contains 'test "$os" = "$BASE_OS"' "$DOCKERFILE"
+check "the image labels the base it was built on" \
+    contains 'com.sbx.base_os="$BASE_OS"' "$DOCKERFILE"
+check "the build asserts node" contains 'test "$(node --version)" = "v$NODE_VERSION"' "$DOCKERFILE"
+check "the build asserts go" contains 'go version | grep -F "go$GO_VERSION "' "$DOCKERFILE"
+check "the build asserts python" contains 'python3 --version | grep -F "$PYTHON_VERSION"' "$DOCKERFILE"
+check "the build asserts git" contains 'git --version | grep -F "$GIT_VERSION"' "$DOCKERFILE"
+check "the build asserts gh" contains 'gh --version | head -n 1 | grep -F "$GH_VERSION"' "$DOCKERFILE"
+check "the build asserts jq" contains 'jq --version | grep -F "$JQ_VERSION"' "$DOCKERFILE"
+check "the build asserts ripgrep" contains 'rg --version | head -n 1 | grep -F "$RIPGREP_VERSION"' "$DOCKERFILE"
+check "the build asserts sudo" contains 'sudo -V | grep -F "$SUDO_VERSION"' "$DOCKERFILE"
+check "the build asserts the in-image CLI" contains 'multica --version | grep -F "$MULTICA_VERSION"' "$DOCKERFILE"
+check "the build asserts wrangler" contains 'wrangler --version | grep -F "$WRANGLER_VERSION"' "$DOCKERFILE"
+check "the build asserts hcloud" contains 'hcloud version | grep -F "$HCLOUD_VERSION"' "$DOCKERFILE"
+check "the build asserts scw" contains 'scw version | grep -F "$SCW_VERSION"' "$DOCKERFILE"
+check "the build asserts kubectl" contains 'kubectl version --client | grep -F "v$KUBECTL_VERSION"' "$DOCKERFILE"
+# `wrangler` is a registry tarball, not a bare version: the build downloads it,
+# verifies the manifest's checksum and installs the local file, the three lines
+# the two Pi packages beside it already use.
+check "the build downloads wrangler's tarball" contains 'curl -fsSL "$WRANGLER_URL" -o /tmp/wrangler.tgz' "$DOCKERFILE"
+check "the build verifies wrangler's checksum" \
+    contains 'echo "$WRANGLER_SHA256  /tmp/wrangler.tgz" | sha256sum -c -' "$DOCKERFILE"
+check "the build installs wrangler from the verified tarball" \
+    contains 'npm install -g --ignore-scripts --no-audit --no-fund /tmp/wrangler.tgz' "$DOCKERFILE"
 
 check "the build asserts Pi's version" contains 'test "$(pi --version)" = "$PI_VERSION"' "$DOCKERFILE"
 check "the build asserts pi-web-access's version" contains 'pi-web-access/package.json' "$DOCKERFILE"
