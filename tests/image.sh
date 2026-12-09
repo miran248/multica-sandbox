@@ -241,20 +241,44 @@ for role in general planner implementer reviewer release; do
     check "the $role role overlay exists" test -f "$REPO/image/agent/roles/$role/agent/APPEND_SYSTEM.md"
 done
 
-# The baseline is what every seat is seeded with, and the slice that used to
-# ride in it is retired (ADR 0005). The check names what the tree carries
-# rather than what it lost: a check that repeated the retired paths would keep
-# their names in force, and the tree is small enough to name whole.
+# The baseline is what every seat is seeded with: the settings, the handoff
+# prompt and the one extension the image ships, which gives the built-in `bash`
+# tool a `workdir`. The memory slice that used to ride in it is retired (ADR
+# 0005). The check names what the tree carries rather than what it lost: a check
+# that repeated the retired paths would keep their names in force, and the tree
+# is small enough to name whole.
 BASELINE=$REPO/image/agent/baseline/agent
-check "the baseline is the settings and the prompt a seat runs with" \
+EXTENSION=$BASELINE/extensions/bash-workdir/index.ts
+check "the baseline is the settings, the prompt and the bash tool a seat runs with" \
     test "$(cd "$BASELINE" && find . -type f | LC_ALL=C sort | tr '\n' ' ')" \
-    = "./prompts/handoff.md ./settings.json "
+    = "./extensions/bash-workdir/index.ts ./prompts/handoff.md ./settings.json "
 check "the build asserts the seeded settings.json" \
     contains 'test -f /opt/sbx/agent/baseline/agent/settings.json' "$DOCKERFILE"
-check "the build refuses an extension tree under the baseline" \
-    contains 'test ! -e /opt/sbx/agent/baseline/agent/extensions' "$DOCKERFILE"
+check "the build asserts the bash-workdir extension the image ships" \
+    contains 'test -f /opt/sbx/agent/baseline/agent/extensions/bash-workdir/index.ts' "$DOCKERFILE"
+check "the build refuses the retired memory tree" \
+    contains 'test ! -e /opt/sbx/agent/baseline/agent/extensions/project-memory' "$DOCKERFILE"
 check "the build refuses a writer under the baseline" \
     contains 'test ! -e /opt/sbx/agent/baseline/agent/bin' "$DOCKERFILE"
+
+# What the extension exists to change: the tool keeps the built-in name and
+# delegates, so the result shape, renderers and PI_* environment are the
+# built-in's, and `workdir` is resolved against the session cwd while one
+# guideline tells the model to use it instead of a `cd` prefix.
+check "the extension delegates to the built-in bash factory" \
+    contains 'createBashTool(ctx.cwd' "$EXTENSION"
+check "the extension takes a workdir" \
+    contains 'workdir: Type.Optional(' "$EXTENSION"
+check "the extension resolves the workdir against the session cwd" \
+    contains 'resolve(ctx.cwd, workdir)' "$EXTENSION"
+check "the extension passes Pi's context through to the built-in execute" \
+    contains 'signal, onUpdate, ctx)' "$EXTENSION"
+check "the extension tells the model not to prefix cd" \
+    contains 'instead of prefixing the command with `cd`' "$EXTENSION"
+check "the extension keeps the built-in description and schema" \
+    contains 'createBashToolDefinition(process.cwd())' "$EXTENSION"
+check "the extension does not restate the built-in description" \
+    lacks '${definition.description}' "$EXTENSION"
 check "the entrypoint gates the seed on the image digest" \
     contains '[ "$seeded" != "$digest" ]' "$ENTRYPOINT"
 
@@ -285,8 +309,8 @@ check "a fresh agent dir is seeded with the baseline" \
     test -f "$AGENT/agent/settings.json"
 check "a fresh agent dir records the image digest" \
     grep -Fxq 'sha256:fresh' "$AGENT/.sbx-seed"
-check "a fresh agent dir is seeded with no extension tree" \
-    test ! -e "$AGENT/agent/extensions"
+check "a fresh agent dir is seeded with the extension the image ships" \
+    test -f "$AGENT/agent/extensions/bash-workdir/index.ts"
 check "a fresh agent dir gets ~/.pi" test -L "$WORK/home/.pi"
 
 AGENT=$WORK/agents/stale
@@ -297,6 +321,8 @@ printf 'stale settings\n' > "$AGENT/agent/settings.json"
 seed "$AGENT" sha256:current
 check "an older digest gains the baseline file it lacked" \
     test -f "$AGENT/agent/prompts/handoff.md"
+check "an older digest gains the extension it lacked" \
+    test -f "$AGENT/agent/extensions/bash-workdir/index.ts"
 check "an older digest keeps the files the image does not own" \
     grep -Fq 'a session that must survive' "$AGENT/sessions/one.jsonl"
 check "an older digest is re-seeded over a stale baseline file" \

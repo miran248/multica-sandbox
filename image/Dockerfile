@@ -234,8 +234,9 @@ RUN set -eux; \
 # The baseline agent dir and the role overlays. The entrypoint seeds the
 # per-agent dir from `baseline/` whenever the image digest changes, applies
 # `roles/<role>/`, and points Pi's home (`~/.pi`) at the mounted agent dir; the
-# build asserts the baseline the seed depends on is present, and that the
-# retired extension tree is not carried back in by a later change.
+# build asserts the baseline the seed depends on is present — the settings, the
+# handoff prompt and the one extension the image ships — and that the retired
+# memory tree is not carried back in by a later change.
 COPY agent/ /opt/sbx/agent/
 COPY entrypoint.sh /usr/local/bin/sbx-entrypoint
 RUN set -eux; \
@@ -272,7 +273,8 @@ RUN set -eux; \
     test -d /opt/sbx/pi-packages/node_modules/pi-subagents; \
     test -d /opt/sbx/pi-packages/node_modules/pi-web-access; \
     test -f /opt/sbx/agent/baseline/agent/settings.json; \
-    test ! -e /opt/sbx/agent/baseline/agent/extensions; \
+    test -f /opt/sbx/agent/baseline/agent/extensions/bash-workdir/index.ts; \
+    test ! -e /opt/sbx/agent/baseline/agent/extensions/project-memory; \
     test ! -e /opt/sbx/agent/baseline/agent/bin; \
     test -f /opt/sbx/agent/roles/general/agent/APPEND_SYSTEM.md; \
     test -f /home/agent/.tool-versions; \
