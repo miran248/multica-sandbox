@@ -1,9 +1,14 @@
 # 0007 — The image's version story: every declared pin is asserted, and the tag is the repository's version
 
-Status: proposed. `integration: MIR-511`; integration branch: `MIR-511`.
-Approved when this specification's pull request merges into `MIR-511`, and
-released to `main` by MIR-511's release child. Epic:
-[MIR-511](https://multica.ai/miran248/issues/MIR-511).
+Status: approved by the merge of this specification's pull request as
+`0e0b2c1` on `MIR-511` — [MIR-512](https://multica.ai/miran248/issues/MIR-512),
+whose pull request
+[#78](https://github.com/miran248/multica-sandbox/pull/78) was merged there.
+Released to `main` by [MIR-517](https://multica.ai/miran248/issues/MIR-517), the
+slice's only path from `MIR-511`. Epic:
+[MIR-511](https://multica.ai/miran248/issues/MIR-511). `integration: MIR-511` —
+this specification's pull request targeted that branch, and the two delivery
+slices landed there before the release.
 Decision: [ADR 0003](../adr/0003-docker-sandboxes-harness.md), revision 7.
 This specification amends [spec 0003](0003-docker-sandboxes-harness.md)'s
 `Build and load` clause and nothing else in it.

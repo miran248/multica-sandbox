@@ -5,8 +5,9 @@ approved it at a commit.
 
 - [0007 — The image's version story: every declared pin is asserted, and the
   tag is the repository's version](0007-the-image-version-story.md)
-  ([MIR-511](https://multica.ai/miran248/issues/MIR-511)) — proposed; approved
-  when its pull request merges into `MIR-511`. Three classes of pin in
+  ([MIR-511](https://multica.ai/miran248/issues/MIR-511)) — approved by the merge
+  of its pull request as `0e0b2c1` on `MIR-511`, and released to `main` by
+  [MIR-517](https://multica.ai/miran248/issues/MIR-517). Three classes of pin in
   `image/manifest.json`, each with the assertion the build owes it;
   `base_os` asserted against the base the digest names; the base template's
   values re-read from the template when the digest moves; the image tag the
