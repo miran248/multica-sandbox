@@ -178,11 +178,14 @@ declares through the manager. `multica-pi-sbx image build` builds it, saves it,
 loads it with `sbx template load`, resolves the digest and records `pi --version`,
 `pi --list-models` and Pi's model catalog in
 `$XDG_STATE_HOME/sbx/image.json`. Every run names the digest with
-`pullPolicy: never`; a moved tag is refused. A rebuild allocates a new tag and a
-new digest, so on a host whose pin already names a digest a rebuild needs
-`--force`: the pin is replaced and the previous image and digest are recorded in
-`$XDG_CONFIG_HOME/sbx/rollback/image.json`. There is no registry and no
-per-repository image.
+`pullPolicy: never`; a moved tag is refused. A rebuild without a version bump
+reuses the tag and produces a new digest, and on a host whose pin already names
+a digest it needs `--force`: the pin is replaced and the previous image and
+digest are recorded in `$XDG_CONFIG_HOME/sbx/rollback/image.json`. The tag is
+`sbx-pi:<version>` — the repository version
+[spec 0007](docs/specs/0007-the-image-version-story.md) defines, read from
+`.release-please-manifest.json`, which release-please maintains. There is no
+registry and no per-repository image.
 
 ## Preflight
 

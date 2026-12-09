@@ -219,6 +219,19 @@ check "the run overlay names the digest alone" contains 'TEMPLATE=$PIN_DIGEST' "
 check "the digest lookup reads repository and tag" contains 'template_lookup' "$LAUNCHER"
 check "the image load refuses the pinned tag before loading" contains 'it retags' "$LAUNCHER"
 
+# The image tag is the repository's version: release-please maintains one file,
+# it is seeded at 1.0.0, and the build reads it instead of counting local tags.
+VERSION_FILE=$REPO/.release-please-manifest.json
+check "the repository carries the release-please manifest" test -f "$VERSION_FILE"
+check "the release-please manifest seeds 1.0.0" contains '".": "1.0.0"' "$VERSION_FILE"
+check "the release-please config is committed" test -f "$REPO/release-please-config.json"
+check "the release-please workflow is committed" test -f "$REPO/.github/workflows/release-please.yml"
+check "the release workflow runs on main" contains 'branches: [main]' "$REPO/.github/workflows/release-please.yml"
+check "the changelog is committed" test -f "$REPO/CHANGELOG.md"
+check "the build reads the release-please manifest" contains '.release-please-manifest.json' "$LAUNCHER"
+check "the build has no tag counter" lacks 'next_image_tag' "$LAUNCHER"
+check "the build reads no local image listing" lacks 'image ls' "$LAUNCHER"
+
 check "the baseline settings load the pinned packages" contains '/opt/sbx/pi-packages/node_modules/pi-subagents' "$REPO/image/agent/baseline/agent/settings.json"
 check "the baseline settings load pi-web-access" contains '/opt/sbx/pi-packages/node_modules/pi-web-access' "$REPO/image/agent/baseline/agent/settings.json"
 check "the baseline settings tune deepseek-flash compaction" contains 'deepseek/deepseek-flash' "$REPO/image/agent/baseline/agent/settings.json"

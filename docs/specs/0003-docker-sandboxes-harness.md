@@ -46,9 +46,10 @@ integration: MIR-470; branch MIR-470. Fifth amendment integration: MIR-474;
 branch MIR-474. Sixth amendment integration: MIR-477; branch MIR-477. Seventh
 amendment integration: MIR-483; branch MIR-483. Eighth amendment integration:
 MIR-504; branch MIR-504.
-Supersedes [ADR 0001](../adr/0001-per-epic-sandbox.md), ADR 0002 (recorded on
-the never-released MIR-270 integration branch) and
-[spec 0001](0001-per-epic-sandbox.md).
+Supersedes [ADR 0001](../adr/0001-per-epic-sandbox.md) and ADR 0002 (recorded on
+the never-released MIR-270 integration branch). Spec 0001's contract for the
+`msbx` box is retired with that machinery, as
+[spec 0007](0007-the-image-version-story.md) records.
 [ADR 0003](../adr/0003-docker-sandboxes-harness.md) records the decision and
 the rejected alternatives.
 

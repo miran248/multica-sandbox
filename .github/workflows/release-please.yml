@@ -1,0 +1,28 @@
+name: release-please
+
+# Conventional Commits on main drive one release pull request, which bumps the
+# manifest and the changelog. Merging it writes the v<version> git tag and the
+# GitHub release. The version that pull request bumps to is the image tag
+# `image build` reads, so a release is what names the image (spec 0007, D5).
+#
+# The workflow uses the repository's own GITHUB_TOKEN, so opening the release
+# pull request needs *Allow GitHub Actions to create and approve pull requests*
+# in the repository settings. A personal access token is refused: a release
+# should need the repository's own state, not a credential.
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  release-please:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: googleapis/release-please-action@v4
+        with:
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json

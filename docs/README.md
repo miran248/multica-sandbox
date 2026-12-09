@@ -59,7 +59,8 @@
   against a fake `sbx`, `multica` and `docker`; [tests/image.sh](../tests/image.sh)
   — the manifest and Dockerfile checks and the seed rule driven through the real
   entrypoint; no Docker, no microVM and no network.
-- Previous records: [adr/0001](adr/0001-per-epic-sandbox.md) and
-  [specs/0001](specs/0001-per-epic-sandbox.md) are superseded by 0003. ADR 0002
-  and spec 0002 live on the never-released MIR-270 integration branch and
-  are superseded wholesale; they are not on `main`.
+- Previous records: [adr/0001](adr/0001-per-epic-sandbox.md) is superseded by
+  0003 and stays as the decision it was; the `msbx` contract it decided for is
+  retired with that machinery, as [ADR 0005](adr/0005-repository-docs-as-memory.md)
+  provides. ADR 0002 and spec 0002 live on the never-released MIR-270
+  integration branch and are superseded wholesale; they are not on `main`.
