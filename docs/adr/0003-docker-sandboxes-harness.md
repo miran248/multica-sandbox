@@ -1,6 +1,12 @@
 # 0003 — One Docker Sandbox per run, Pi inside, and the `msbx` box retired
 
-Status: accepted. Revision 6 (2026-12-09) makes the sbx settings a run never
+Status: accepted. Revision 7 (2026-12-09) makes the image tag the repository
+version release-please owns — `sbx-pi:<version>` read from a committed file, with
+`next_image_tag`'s counter deleted — and requires every declared pin to be
+asserted at build time, as "Version revision" records. It rides
+[MIR-511](https://multica.ai/miran248/issues/MIR-511) and the contract is
+[spec 0007](../specs/0007-the-image-version-story.md). Revision 6
+(2026-12-09) makes the sbx settings a run never
 uses host state `bootstrap` declares: four settings, each with a declared value
 and a restart class, read one key at a time, written only on a difference — as
 "Host state revision" records. It rides
@@ -510,3 +516,104 @@ A recipe would sit outside `shellcheck` and outside `tests/run.sh`, where the
 fake `sbx` is, so a renamed setting would pass the check and fail on a live
 host. The fake `sbx` seam is where a renamed key must fail, and it is the reason
 the step lives in the launcher rather than beside it.
+
+## Version revision
+
+Revision 7, from [MIR-511](https://multica.ai/miran248/issues/MIR-511), where
+[spec 0007](../specs/0007-the-image-version-story.md) carries the contract. It
+changes what decision 8's image is *called* and what its manifest must prove,
+and it changes nothing else: one sandbox per run, the mount set, the five
+scopes, the egress rule, the preflight, the probes, the orphan sweep, the digest
+pin and the engine-enabled base template all stand as written.
+
+**The tag is the repository version.** Decision 8 keeps its pin — the run names
+the digest, `pullPolicy: never`, no registry and no per-repository image — and
+loses the tag that was a local count. `image build` reads
+`.release-please-manifest.json` and tags `sbx-pi:<version>`, so the identity a
+reader sees is one a checkout can regenerate: two hosts building the same commit
+agree without comparing local docker state, a pin file or a previous build, and
+the three inputs `next_image_tag` counted are gone with the function. The tag
+names a commit, not a Pi version; the Pi version is the manifest's.
+
+What the revision buys is a version the repository owns, and release-please
+maintains it from the Conventional Commits `main` already carries: a release
+pull request bumps `.release-please-manifest.json` and `CHANGELOG.md`, and its
+merge writes the `v<version>` git tag and the GitHub release. The build reads the
+committed file, never a ref, so a shallow or detached checkout tags the same as
+the original. On this repository the promotion of an integration branch is one
+squash, so that squash's type is the version's only lever — a harness-moving
+promotion is `feat` or `fix`, and `chore(release)` ships nothing a user sees.
+
+The cost is stated rather than hidden: a rebuild without a version bump reuses
+the tag, and two digests can wear `sbx-pi:1.4.0`. Three things bound it and none
+of them is discipline — the pin is a digest, so no run names the tag; a rebuild
+that would change the pin is refused without `--force`, and a forced replacement
+is written to the rollback file; and a tag now means a commit, which `git log`
+answers.
+
+**A declared pin is asserted, or it is not declared.** Decision 8's list of what
+the image carries gains the rule that makes it checkable. Every key in
+`image/manifest.json` falls in one of three classes, and each owes one thing: a
+value the base template carries, pinned by the digest in `base` and asserted
+against the base the build runs; an artifact the build downloads, pinned by an
+https URL and a sha256 for each arch and asserted against the installed binary;
+and a package a manager resolves, pinned by its registry tarball URL and sha256
+and asserted against the installed package. `image check` refuses a key that is
+incomplete for its class before Docker is involved, the Dockerfile's assertion
+block proves each value, and `tests/image.sh` keeps one line per key so a key
+added without its line fails the check. A key asserted by neither half is
+deleted, not carried as a claim.
+
+Two consequences are decisions, not details. `base_os` stops being a `LABEL` and
+gains the comparison that makes it a claim about the base the digest names —
+`/etc/os-release`'s `ID` and `VERSION_ID` joined against `$BASE_OS` — and if a
+base reports a different value, the manifest is corrected to the base rather
+than the base left unchecked. And a moved digest is re-asserted by *reading* the
+new base: its engine, its Compose plugin, its OS and the toolchains it carries
+are written into the manifest from what it reports, because a value copied
+across a digest is a claim about a base nobody read. A template that cannot
+carry what a sandbox needs is a finding on the ticket that moved it, not a
+silent hold on the old digest.
+
+**The build, the load and the pin stay a person's step.** Decision 12's
+host-step list already says so; this revision adds only what that step owes. It
+owes one readback — a live sandbox's toolchain table, diffed against the
+manifest at the commit that was built — in the shape revision 6's operator-state
+record fixed ([spec 0006](../specs/0006-operator-state.md)): dated, attributable,
+one record per read, and a record rather than a check. It lives on the ticket
+that moved the pin, because that ticket survives the integration branch, and it
+is not a file in the tree and not a row of `AGENTS.md`'s operator-state table,
+which is `main`'s GitHub state.
+
+**The contract for the retired box leaves the tree.** `docs/specs/0001-per-epic-sandbox.md`
+contracts for `msbx up`, the loopback port block and `msbx dns` — machinery
+decision 11 deleted. The decision to retire it is this ADR's and stays; the
+contract goes, on ADR 0005's precedent on ADR 0004: a contract for machinery that
+no longer exists is not a contract, and ADR 0001 stays in the directory as the
+decision it was.
+
+### Rejected alternative — a new ADR 0008 for the version
+
+The decision changes decision 8's tag sentence and adds the assertion rule to
+the image it describes. A second ADR would read well alone and would split one
+authority in two: a reader asking what tag the build produces would have to
+leave the image decision to find the answer, while decision 8 kept a sentence
+the tree no longer obeys. Every harness revision since revision 3 sits in this
+file for the same reason, and this one rides the same section shape.
+
+### Rejected alternative — deriving the tag from a git ref
+
+`git describe --tags` or `git tag --points-at HEAD` costs no new file and is the
+obvious mechanism. It also makes the tag depend on how the checkout was made: a
+shallow clone, a fork without tags, or a build from a tar has no tag to read, so
+the same commit tags differently on different hosts — the defect the counter had,
+in a different currency. A committed version file is the one input every
+checkout carries identically.
+
+### Rejected alternative — keeping the counter beside the version
+
+`sbx-pi:<version>-<n>` would keep two builds of one version distinguishable and
+would leave the derivation that cannot be reproduced. Two identities for one
+image means every reader has to know which half to trust, and the half that is
+reproducible is the version. A rebuild that deserves its own name is a commit
+that says so, and release-please turns it into the next version.
