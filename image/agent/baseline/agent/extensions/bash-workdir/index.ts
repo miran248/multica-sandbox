@@ -16,15 +16,19 @@
  * passes Pi's `ctx` through, so the `PI_*` session environment, truncation,
  * `details` and `structuredContent` stay exactly the built-in's.
  *
- * The input alone was not enough. On the pinned image the model fills `workdir`
- * with the run workdir itself — a no-op — and keeps `cd`-ing into the checkout,
- * so the prefix survived 154 of 187 calls. Two things close that loop: the
- * guideline names the anti-pattern outright, and a call that still opens with
- * `cd DIR && CMD` runs `CMD` in `DIR` — exactly what the `cd` asked for — with
- * one line added to the result that says so and names the input. The rewrite is
- * strict: one unquoted, unexpanded token that resolves to a directory. Anything
- * else — a quote, a `$`, a glob, a `;`, a missing directory — goes to the shell
- * untouched, so bash's own error is what the model sees, not a guess.
+ * This extension adds **no prompt text**. An added rule costs every run that
+ * context whether or not it ever leads with `cd`, and on the first pin the rule
+ * did not break the habit (154 of 187 calls before it, 8 of 13 after) while the
+ * per-call note it came with cost ~26 tokens on 7 of those 8. So the system
+ * prompt keeps Pi's built-in bash rules exactly, and the only thing this file
+ * says is one `[harness]` line on the first rewritten call of a process —
+ * ~26 tokens once, in a run that actually led with `cd`, never again.
+ *
+ * The rewrite is deterministic and free: `cd DIR && CMD` runs `CMD` in `DIR`,
+ * exactly what the `cd` asked for. It is strict — one unquoted, unexpanded
+ * token that resolves to an existing directory — and anything else (a quote, a
+ * `$`, a glob, a `;`, a missing directory) goes to the shell untouched, so
+ * bash's own error is what the model sees, not a guess.
  *
  * The directory is a per-call input, not session state: Pi's session keeps
  * running where it started, and a later call without `workdir` runs there. A
@@ -40,15 +44,6 @@ import { statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { Type } from "typebox";
-
-/**
- * The one line the built-in prompt lacks: the directory is an input, so `cd`
- * is not how a command says where it runs. It names the anti-pattern, because
- * the softer "pass workdir instead" was ignored. It rides the tool's own
- * guidelines, which reaches every seat and subagent that can call `bash`.
- */
-const WORKDIR_GUIDELINE =
-	"NEVER prefix a bash command with `cd DIR &&`. Every call starts fresh in the session working directory; pass `workdir` (relative is fine) and put only the command in `command`.";
 
 /**
  * `cd DIR && CMD`, with DIR one token carrying no quote, expansion or shell
@@ -95,8 +90,10 @@ function applyLeadingCd(command: string, base: string): { cwd: string; rest: str
 }
 
 /**
- * Appended to the built-in result when the rewrite fired: the model's habit is
- * what put the `cd` there, and this is the feedback that changes the next call.
+ * The one thing this extension says, and only once per process: where the
+ * rewrite ran, and the input that would have said it without a `cd`. A rule in
+ * every prompt costs every run; this costs one line in a run that showed the
+ * habit.
  */
 function appliedNote(cwd: string): string {
 	return `[harness] Ran in ${cwd}. Each call starts fresh: pass \`workdir\` instead of a \`cd\` prefix.`;
@@ -104,11 +101,12 @@ function appliedNote(cwd: string): string {
 
 export default function (pi: ExtensionAPI) {
 	const definition = createBashToolDefinition(process.cwd());
+	// One nudge per Pi process (one run): the note is feedback, not a preface.
+	let noted = false;
 
 	pi.registerTool({
 		...definition,
 		parameters,
-		promptGuidelines: [...(definition.promptGuidelines ?? []), WORKDIR_GUIDELINE],
 		async execute(toolCallId, input, signal, onUpdate, ctx) {
 			const { command, workdir, timeout } = input as BashWorkdirInput;
 			const base = workdir ? resolve(ctx.cwd, workdir) : ctx.cwd;
@@ -124,10 +122,11 @@ export default function (pi: ExtensionAPI) {
 				onUpdate,
 				ctx,
 			);
-			if (applied) {
+			if (applied && !noted) {
 				const first = result.content[0];
 				if (first && first.type === "text") {
 					first.text = `${first.text}\n\n${appliedNote(applied.cwd)}`;
+					noted = true;
 				}
 			}
 			return result;

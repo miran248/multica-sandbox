@@ -523,17 +523,20 @@ One locally built image for every repository, pinned by digest.
   can only name a directory with a `cd` prefix — which 87% of the sandboxed bash
   calls recorded on this host did, 33–37% of them to the directory the shell
   already started in.
-- **A leading `cd` is applied, and the result says so.** The input alone left
-  the habit in place: on the first pin the model filled `workdir` with the run
+- **A leading `cd` is applied, at no prompt cost.** The input alone left the
+  habit in place: on the first pin the model filled `workdir` with the run
   workdir — a no-op — and kept `cd`-ing into the checkout, in 154 of 187 calls.
-  The appended guideline now names the anti-pattern ("never `cd DIR &&`; pass
-  `workdir`"), and a call that still opens with `cd <plain-token> && <rest>` runs
-  `<rest>` in the token's directory — resolved against the requested `workdir`,
-  or the session directory when none — and appends one line to the result naming
-  that directory and the input. The shape is the only thing rewritten: one
-  unquoted, unexpanded token that resolves to an existing directory. A quote, a
-  `$`, a glob, a `;` or a missing directory goes to the shell untouched, so
-  bash's own error is what the model sees.
+  The extension adds no rule to the prompt: an added rule costs every run that
+  context whether or not it leads with `cd`, and the rule that was tried did not
+  break the habit (8 of 13 calls after the second pin) while its per-call note
+  ran on 7 of those 8. Instead, a call that opens with `cd <plain-token> &&
+  <rest>` runs `<rest>` in the token's directory — resolved against the
+  requested `workdir`, or the session directory when none — and the first such
+  call in a process, once, gains one line naming that directory and the input.
+  The shape is the only thing rewritten: one unquoted, unexpanded token that
+  resolves to an existing directory. A quote, a `$`, a glob, a `;` or a missing
+  directory goes to the shell untouched, so bash's own error is what the model
+  sees.
 - **Build and load.** `bin/multica-pi-sbx image build` builds the image, tags
   `sbx-pi:<pi>-<n>`, saves it as a tar, runs `sbx template load <tar>`, resolves
   the digest, records `pi --version`, `pi --list-models` and Pi's model catalog

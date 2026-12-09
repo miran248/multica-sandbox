@@ -101,20 +101,20 @@ description, output schema and constrained-sampling declaration.
 - **`workdir` is per call, not session state.** A later call without it runs at
   the session working directory again, and a missing directory is the built-in's
   "Working directory does not exist" error, never a silent fall back.
-- **One guideline is added, not a prompt file changed.** "NEVER prefix a bash
-  command with `cd DIR &&`. Every call starts fresh in the session working
-  directory; pass `workdir` (relative is fine) and put only the command in
-  `command`" rides the tool's own `promptGuidelines`, so it reaches every seat
-  and subagent that can call `bash` without touching a role overlay.
-- **The input alone did not change the habit; the rewrite does.** On the first
-  pin the model filled `workdir` with the run workdir — a no-op — and kept
-  `cd`-ing into the checkout, 154 of 187 calls. A call that still opens with
-  `cd <plain-token> && <rest>` now runs `<rest>` in that token's directory,
-  resolved against the requested `workdir` or the session directory, and the
-  result gains one line naming the directory and the input. Only that shape is
-  rewritten: one unquoted, unexpanded token that resolves to an existing
-  directory. A quote, a `$`, a glob, a `;` or a missing directory goes to the
-  shell untouched, so bash's own error stands.
+- **No prompt text, by rule.** This extension does not set `promptGuidelines`
+  and adds nothing to a run's system prompt. A rule there costs every run that
+  context, and the one that was tried did not break the habit (154 of 187 calls
+  before it, 8 of 13 after) while its per-call note ran on 7 of those 8. The
+  built-in bash rules are exactly Pi's again; `tests/image.sh` asserts the
+  override is absent, so a rule cannot creep back in without a failing check.
+- **The rewrite is free; the one note is bounded.** A call that opens with
+  `cd <plain-token> && <rest>` runs `<rest>` in that token's directory, resolved
+  against the requested `workdir` or the session directory. The first such call
+  in a process — once, then never again that run — gains one line naming the
+  directory and the input: ~26 tokens in a run that showed the habit, nothing in
+  a run that did not. Only that shape is rewritten: one unquoted, unexpanded
+  token that resolves to an existing directory. A quote, a `$`, a glob, a `;` or
+  a missing directory goes to the shell untouched, so bash's own error stands.
 - **The seed owns the tree.** A digest change clears `agent/extensions` and
   re-copies the baseline, so a seat cannot keep an extension the image stopped
   shipping, and a second extension is a spec change plus a Dockerfile
