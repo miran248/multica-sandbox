@@ -2680,12 +2680,13 @@ telemetry.disabled true restart'
 # empty answer is that same failure rather than a value reported as `is ;`.
 # Nothing here restarts the daemon: a restart kills every live sandbox, so the
 # one `[human]` line names the keys waiting for it and the moment stays the
-# operator's. `settings_pending_report` prints that line, here and on a `set`
-# that fails part-way through the table, so a restart-class key written before
-# the failure is still named instead of waiting for the operator to guess.
+# operator's. `settings_pending_report` prints that line, here, on a `set` that
+# fails part-way through the table, and on a `get` that fails part-way through
+# it, so a restart-class key written before the failure is still named instead
+# of waiting for the operator to guess.
 settings_pending_report() {
     [ -n "$bs_pending" ] || return 0
-    report human "settings: $bs_pending apply at the next \`sbx daemon start\`; a restart stops every live sandbox, so the moment is yours to pick"
+    report human "settings: pending restart for $bs_pending at the next \`sbx daemon start\`; a restart stops every live sandbox, so the moment is yours to pick"
 }
 
 bootstrap_settings() {
@@ -2696,11 +2697,13 @@ bootstrap_settings() {
         if ! bs_observed=$(sbx settings get "$bs_key" 2>"$bs_err" </dev/null); then
             bs_message=$(cat "$bs_err")
             rm -f "$bs_err"
+            settings_pending_report
             die "cannot read the sbx setting $bs_key; run \`sbx daemon start\` and \`sbx login\`: $bs_message"
         fi
         bs_observed=$(printf '%s' "$bs_observed" | tr -d '[:space:]')
         if [ -z "$bs_observed" ]; then
             rm -f "$bs_err"
+            settings_pending_report
             die "cannot read the sbx setting $bs_key: \`sbx settings get\` answered nothing; run \`sbx daemon start\` and \`sbx login\`"
         fi
         if [ "$bs_observed" = "$bs_value" ]; then
