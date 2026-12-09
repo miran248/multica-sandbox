@@ -517,14 +517,23 @@ One locally built image for every repository, pinned by digest.
   constrained-sampling declaration and renderers, and delegates each call to
   `createBashTool(ctx.cwd, { spawnHook })` with Pi's context passed through, so
   the `PI_*` session environment, truncation, `details` and `structuredContent`
-  are the built-in's. One guideline is appended to the built-in's set: every
-  call starts in the session working directory, so pass `workdir` instead of
-  prefixing the command with `cd`. The directory is per call, not session state;
-  a call without it runs at the session working directory again. Pi's built-in
-  `bash` takes only `command` and `timeout` through 1.8.0, so without this input
-  a run can only name a directory with a `cd` prefix — which 87% of the
-  sandboxed bash calls recorded on this host did, 33–37% of them to the
-  directory the shell already started in.
+  are the built-in's. The directory is per call, not session state; a call
+  without it runs at the session working directory again. Pi's built-in `bash`
+  takes only `command` and `timeout` through 1.8.0, so without this input a run
+  can only name a directory with a `cd` prefix — which 87% of the sandboxed bash
+  calls recorded on this host did, 33–37% of them to the directory the shell
+  already started in.
+- **A leading `cd` is applied, and the result says so.** The input alone left
+  the habit in place: on the first pin the model filled `workdir` with the run
+  workdir — a no-op — and kept `cd`-ing into the checkout, in 154 of 187 calls.
+  The appended guideline now names the anti-pattern ("never `cd DIR &&`; pass
+  `workdir`"), and a call that still opens with `cd <plain-token> && <rest>` runs
+  `<rest>` in the token's directory — resolved against the requested `workdir`,
+  or the session directory when none — and appends one line to the result naming
+  that directory and the input. The shape is the only thing rewritten: one
+  unquoted, unexpanded token that resolves to an existing directory. A quote, a
+  `$`, a glob, a `;` or a missing directory goes to the shell untouched, so
+  bash's own error is what the model sees.
 - **Build and load.** `bin/multica-pi-sbx image build` builds the image, tags
   `sbx-pi:<pi>-<n>`, saves it as a tar, runs `sbx template load <tar>`, resolves
   the digest, records `pi --version`, `pi --list-models` and Pi's model catalog
