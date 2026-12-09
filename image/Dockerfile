@@ -69,6 +69,8 @@ ARG TERRAFORM_SHA256_AMD64
 ARG TERRAFORM_URL_ARM64
 ARG TERRAFORM_SHA256_ARM64
 ARG WRANGLER_VERSION
+ARG WRANGLER_URL
+ARG WRANGLER_SHA256
 ARG HCLOUD_VERSION
 ARG HCLOUD_URL_AMD64
 ARG HCLOUD_SHA256_AMD64
@@ -107,6 +109,15 @@ RUN set -eux; \
     test -x /usr/bin/tini; \
     command -v socat >/dev/null; \
     test -x /usr/local/go/bin/go
+
+# The base the digest names is the base the manifest describes. `base_os` is
+# not a label the build repeats unread: `/etc/os-release`'s `ID` and `VERSION_ID`
+# joined by `-` is the value, and a template that reports another one fails here
+# rather than passing as a claim. `LABEL com.sbx.base_os` stays the statement
+# about the image; this is the statement about the base it was built on.
+RUN set -eux; \
+    os=$(. /etc/os-release; printf '%s-%s' "$ID" "$VERSION_ID"); \
+    test "$os" = "$BASE_OS"
 
 # asdf, the toolchain manager a run installs through, and `just`, a task
 # runner no repository pins. Each is the project's published release artifact,
@@ -196,6 +207,9 @@ RUN set -eux; \
     multica --version | grep -F "$MULTICA_VERSION"
 
 # The infrastructure CLIs, each a pinned release verified by checksum.
+# `wrangler` is the registry tarball, downloaded and verified before the install:
+# a version a package manager resolves is a claim, a tarball the build hashes is
+# a pin.
 RUN set -eux; \
     case "$TARGETARCH" in \
         amd64) \
@@ -228,7 +242,10 @@ RUN set -eux; \
     echo "$kubectl_sha  /tmp/kubectl" | sha256sum -c -; \
     install -m 0755 /tmp/kubectl /usr/local/bin/kubectl; \
     rm -f /tmp/kubectl; \
-    npm install -g --ignore-scripts --no-audit --no-fund "wrangler@${WRANGLER_VERSION}"; \
+    curl -fsSL "$WRANGLER_URL" -o /tmp/wrangler.tgz; \
+    echo "$WRANGLER_SHA256  /tmp/wrangler.tgz" | sha256sum -c -; \
+    npm install -g --ignore-scripts --no-audit --no-fund /tmp/wrangler.tgz; \
+    rm -f /tmp/wrangler.tgz; \
     rm -rf /root/.npm
 
 # The baseline agent dir and the role overlays. The entrypoint seeds the

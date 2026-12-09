@@ -2894,7 +2894,8 @@ validate_manifest() {
         docker_version compose_version pi_version \
         pi_subagents_version pi_subagents_url pi_subagents_sha256 \
         pi_web_access_version pi_web_access_url pi_web_access_sha256 \
-        multica_version terraform_version wrangler_version hcloud_version \
+        multica_version terraform_version wrangler_version \
+        wrangler_url wrangler_sha256 hcloud_version \
         scw_version kubectl_version probe_provider probe_api_key_env \
         probe_api_key; do
         [ -n "$(json_string "$file" "$key")" ] || die "$file: $key is missing"
@@ -2905,7 +2906,7 @@ validate_manifest() {
         *) die "$file: base '$value' is not pinned by digest" ;;
     esac
     digest_ok "$digest" || die "$file: base digest '$digest' is not sha256:<64 hex>"
-    for pkg in pi_subagents pi_web_access; do
+    for pkg in pi_subagents pi_web_access wrangler; do
         case "$(json_string "$file" "${pkg}_url")" in
             https://*) ;;
             *) die "$file: ${pkg}_url is not an https URL" ;;
@@ -3339,6 +3340,8 @@ image_build() {
         --build-arg "MULTICA_VERSION=$(json_string "$manifest" multica_version)" \
         --build-arg "TERRAFORM_VERSION=$(json_string "$manifest" terraform_version)" \
         --build-arg "WRANGLER_VERSION=$(json_string "$manifest" wrangler_version)" \
+        --build-arg "WRANGLER_URL=$(json_string "$manifest" wrangler_url)" \
+        --build-arg "WRANGLER_SHA256=$(json_string "$manifest" wrangler_sha256)" \
         --build-arg "HCLOUD_VERSION=$(json_string "$manifest" hcloud_version)" \
         --build-arg "SCW_VERSION=$(json_string "$manifest" scw_version)" \
         --build-arg "KUBECTL_VERSION=$(json_string "$manifest" kubectl_version)"
