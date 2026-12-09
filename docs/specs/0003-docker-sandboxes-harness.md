@@ -493,7 +493,8 @@ One locally built image for every repository, pinned by digest.
   terraform, wrangler, hcloud, scw, kubectl; Docker CLI and Compose; `sudo`;
   asdf pinned, `just` pinned, and `/home/agent/.tool-versions` naming `nodejs`,
   `golang` and `python` as `system` with no version; the entrypoint; the
-  baseline agent dir and role overlays. It carries no toolchain of its own: Go,
+  baseline agent dir — the settings, the handoff prompt and the one extension
+  the image ships — and the role overlays. It carries no toolchain of its own: Go,
   Node and Python are the base template's, asserted and labelled as the
   template's, and a repository that declares a version gets that one through
   asdf instead.
@@ -507,6 +508,23 @@ One locally built image for every repository, pinned by digest.
   dir keeps its old settings across an image change; a release that changes the
   baseline re-seeds a stale dir (the role overlay is reapplied on every run and
   the session history stays), and a fresh dir seeds from the new image.
+- **Bash workdir.** The shipped extension
+  `image/agent/baseline/agent/extensions/bash-workdir/index.ts` registers `bash`
+  under the built-in name — the replacement path Pi documents for a built-in
+  tool — and adds one optional input: `workdir`, absolute or relative to the
+  session's working directory and defaulting to it. It spreads
+  `createBashToolDefinition(process.cwd())` for the description, output schema,
+  constrained-sampling declaration and renderers, and delegates each call to
+  `createBashTool(ctx.cwd, { spawnHook })` with Pi's context passed through, so
+  the `PI_*` session environment, truncation, `details` and `structuredContent`
+  are the built-in's. One guideline is appended to the built-in's set: every
+  call starts in the session working directory, so pass `workdir` instead of
+  prefixing the command with `cd`. The directory is per call, not session state;
+  a call without it runs at the session working directory again. Pi's built-in
+  `bash` takes only `command` and `timeout` through 1.8.0, so without this input
+  a run can only name a directory with a `cd` prefix — which 87% of the
+  sandboxed bash calls recorded on this host did, 33–37% of them to the
+  directory the shell already started in.
 - **Build and load.** `bin/multica-pi-sbx image build` builds the image, tags
   `sbx-pi:<pi>-<n>`, saves it as a tar, runs `sbx template load <tar>`, resolves
   the digest, records `pi --version`, `pi --list-models` and Pi's model catalog

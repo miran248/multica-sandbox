@@ -83,6 +83,37 @@ decision: [ADR 0007](docs/adr/0007-the-task-local-checkout.md).
   Git satisfies both, so no image or manifest change is involved in the
   contract.
 
+## The shell a run gets
+
+Pi's built-in `bash` tool takes `command` and `timeout` — through 1.8.0 — and
+starts a fresh shell at the session's working directory, so before this image a
+run could only name a directory with a `cd` prefix: 87% of the sandboxed bash
+calls recorded on this host start with one, and 33–37% cd to the directory the
+shell was already in. The image ships one extension,
+`image/agent/baseline/agent/extensions/bash-workdir/index.ts`, that registers
+`bash` under the built-in name and adds one input, `workdir` — absolute, or
+relative to the session working directory, defaulting to it. It delegates to
+`createBashTool` with that directory, so the built-in result shape, renderers,
+`PI_*` session environment and truncation are the built-in's: it reimplements no
+renderer and no output handling, and it keeps `createBashToolDefinition`'s
+description, output schema and constrained-sampling declaration.
+
+- **`workdir` is per call, not session state.** A later call without it runs at
+  the session working directory again, and a missing directory is the built-in's
+  "Working directory does not exist" error, never a silent fall back.
+- **One guideline is added, not a prompt file changed.** "Every bash call starts
+  in the session working directory; pass `workdir` instead of prefixing the
+  command with `cd`" rides the tool's own `promptGuidelines`, so it reaches
+  every seat and subagent that can call `bash` without touching a role overlay.
+- **The seed owns the tree.** A digest change clears `agent/extensions` and
+  re-copies the baseline, so a seat cannot keep an extension the image stopped
+  shipping, and a second extension is a spec change plus a Dockerfile
+  assertion — not a file dropped into an agent dir. `tests/image.sh` names the
+  baseline file list whole; a change that adds, moves or retires a file there
+  edits that list or fails CI.
+- **The host seat differs.** `dsh`'s bash tool takes `workdir` itself; this
+  extension is what gives the sandboxed lanes the same lever.
+
 ## The credentials a run borrows
 
 Five scopes, merged `global → workspace → project → repo → run`, all outside
