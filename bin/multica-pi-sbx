@@ -2894,7 +2894,8 @@ validate_manifest() {
         docker_version compose_version pi_version \
         pi_subagents_version pi_subagents_url pi_subagents_sha256 \
         pi_web_access_version pi_web_access_url pi_web_access_sha256 \
-        multica_version terraform_version wrangler_version hcloud_version \
+        multica_version terraform_version wrangler_version \
+        wrangler_url wrangler_sha256 hcloud_version \
         scw_version kubectl_version probe_provider probe_api_key_env \
         probe_api_key; do
         [ -n "$(json_string "$file" "$key")" ] || die "$file: $key is missing"
@@ -2905,7 +2906,7 @@ validate_manifest() {
         *) die "$file: base '$value' is not pinned by digest" ;;
     esac
     digest_ok "$digest" || die "$file: base digest '$digest' is not sha256:<64 hex>"
-    for pkg in pi_subagents pi_web_access; do
+    for pkg in pi_subagents pi_web_access wrangler; do
         case "$(json_string "$file" "${pkg}_url")" in
             https://*) ;;
             *) die "$file: ${pkg}_url is not an https URL" ;;
@@ -2960,42 +2961,52 @@ image_arch() {
     esac
 }
 
-# next_image_tag counts local tags, the current pin and the last build, so a
-# tag a pin knows is never reused.
-next_image_tag() {
-    pi=$1
-    prefix="sbx-pi:$pi-"
-    highest=0
-    if command -v docker >/dev/null 2>&1; then
-        tags=$(make_temp) || die "cannot create a temporary file"
-        docker image ls --format '{{.Repository}}:{{.Tag}}' >"$tags" 2>/dev/null || true
-        while IFS= read -r line; do
-            case "$line" in
-                "$prefix"*)
-                    counter=${line#"$prefix"}
-                    case "$counter" in
-                        ''|*[!0-9]*) ;;
-                        *) if [ "$counter" -gt "$highest" ]; then highest=$counter; fi ;;
-                    esac
-                    ;;
-            esac
-        done < "$tags"
-        rm -f "$tags"
-    fi
-    pin_file=$(state_root)/image.json
-    if [ -f "$pin_file" ]; then
-        image=$(json_string "$pin_file" image)
-        case "$image" in
-            "$prefix"*)
-                counter=${image#"$prefix"}
-                case "$counter" in
-                    ''|*[!0-9]*) ;;
-                    *) if [ "$counter" -gt "$highest" ]; then highest=$counter; fi ;;
-                esac
-                ;;
+# semver_ok accepts MAJOR.MINOR.PATCH with an optional -prerelease, as long as
+# the value is also a usable image tag: a docker tag is at most 128 characters
+# of [A-Za-z0-9._-] starting with a word character. A `+build` suffix is valid
+# semver and not a valid tag, so it is refused here rather than by `buildx`
+# after the version has been read. Nothing here orders or compares versions.
+semver_ok() {
+    so_core=${1%%[-+]*}
+    case "$so_core" in
+        *.*.*) ;;
+        *) return 1 ;;
+    esac
+    so_rest=${so_core#*.}
+    for so_part in "${so_core%%.*}" "${so_rest%%.*}" "${so_rest#*.}"; do
+        case "$so_part" in
+            ''|*[!0-9]*) return 1 ;;
         esac
-    fi
-    printf '%s%s' "$prefix" $((highest + 1))
+    done
+    case "$1" in
+        ''|*[!0-9A-Za-z._-]*) return 1 ;;
+    esac
+    [ "${#1}" -le 128 ] || return 1
+    case "$1" in
+        [A-Za-z0-9_]*) ;;
+        *) return 1 ;;
+    esac
+}
+
+# repository_version prints the version release-please maintains for the
+# repository root: the "." key of .release-please-manifest.json, a file every
+# checkout carries identically. It is the image tag's only input -- not a git
+# ref, not the pin and not a local docker listing -- so two hosts building the
+# same commit tag the same image without comparing notes (spec 0007, D5).
+# `image check` does not read it: that command is manifest-only, and its
+# SBX_IMAGE_DIR seam points at a directory with no repository around it.
+repository_version() {
+    rv_dir=$(cd "$1" 2>/dev/null && pwd -P) \
+        || die "no image directory at $1 for .release-please-manifest.json to sit beside"
+    rv_file=$rv_dir/.release-please-manifest.json
+    [ -f "$rv_file" ] \
+        || die "no release-please manifest at $rv_file; the image tag is the repository version, and release-please maintains that file"
+    rv_version=$(sed -n 's/^[[:space:]]*"\."[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$rv_file" | head -n 1)
+    [ -n "$rv_version" ] \
+        || die "$rv_file: no version for the repository root, the \".\" key"
+    semver_ok "$rv_version" \
+        || die "$rv_file: \"$rv_version\" is not a semver version this build can tag; release-please writes MAJOR.MINOR.PATCH, and a docker tag is [A-Za-z0-9._-]"
+    printf '%s' "$rv_version"
 }
 
 # template_lookup prints the digest of the runtime template whose repository
@@ -3284,6 +3295,9 @@ image_build() {
     dir=$(image_source_dir)
     manifest=$dir/manifest.json
     validate_manifest "$manifest" >/dev/null
+    # The version is read before the build starts, so a missing or wrong value
+    # stops here rather than after a fifteen-minute `buildx` run.
+    tag=sbx-pi:$(repository_version "$(dirname "$dir")")
     require_sbx
     require_docker
     if [ -z "$platform" ]; then
@@ -3295,7 +3309,6 @@ image_build() {
     probe_key_env=$(json_string "$manifest" probe_api_key_env)
     probe_key=$(json_string "$manifest" probe_api_key)
     probe_provider=$(json_string "$manifest" probe_provider)
-    tag=$(next_image_tag "$pi_version")
     built_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
     buildx_dir=$(state_root)/buildx
     mkdir -p "$buildx_dir"
@@ -3339,6 +3352,8 @@ image_build() {
         --build-arg "MULTICA_VERSION=$(json_string "$manifest" multica_version)" \
         --build-arg "TERRAFORM_VERSION=$(json_string "$manifest" terraform_version)" \
         --build-arg "WRANGLER_VERSION=$(json_string "$manifest" wrangler_version)" \
+        --build-arg "WRANGLER_URL=$(json_string "$manifest" wrangler_url)" \
+        --build-arg "WRANGLER_SHA256=$(json_string "$manifest" wrangler_sha256)" \
         --build-arg "HCLOUD_VERSION=$(json_string "$manifest" hcloud_version)" \
         --build-arg "SCW_VERSION=$(json_string "$manifest" scw_version)" \
         --build-arg "KUBECTL_VERSION=$(json_string "$manifest" kubectl_version)"

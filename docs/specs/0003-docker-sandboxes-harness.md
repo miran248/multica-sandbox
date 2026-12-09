@@ -46,9 +46,10 @@ integration: MIR-470; branch MIR-470. Fifth amendment integration: MIR-474;
 branch MIR-474. Sixth amendment integration: MIR-477; branch MIR-477. Seventh
 amendment integration: MIR-483; branch MIR-483. Eighth amendment integration:
 MIR-504; branch MIR-504.
-Supersedes [ADR 0001](../adr/0001-per-epic-sandbox.md), ADR 0002 (recorded on
-the never-released MIR-270 integration branch) and
-[spec 0001](0001-per-epic-sandbox.md).
+Supersedes [ADR 0001](../adr/0001-per-epic-sandbox.md) and ADR 0002 (recorded on
+the never-released MIR-270 integration branch). Spec 0001's contract for the
+`msbx` box is retired with that machinery, as
+[spec 0007](0007-the-image-version-story.md) records.
 [ADR 0003](../adr/0003-docker-sandboxes-harness.md) records the decision and
 the rejected alternatives.
 
@@ -543,13 +544,18 @@ One locally built image for every repository, pinned by digest.
   directory goes to the shell untouched, so bash's own error is what the model
   sees.
 - **Build and load.** `bin/multica-pi-sbx image build` builds the image, tags
-  `sbx-pi:<pi>-<n>`, saves it as a tar, runs `sbx template load <tar>`, resolves
+  `sbx-pi:<version>`, saves it as a tar, runs `sbx template load <tar>`, resolves
   the digest, records `pi --version`, `pi --list-models` and Pi's model catalog
   once in a throwaway sandbox at build time, and writes
   `$XDG_STATE_HOME/sbx/image.json` with `{image, digest, pi_version, models,
   rpc_state, rpc_models, built_at, platform}`. The catalog is the two RPC
   answers the platform's model discovery asks for; it is the only record that
   carries a per-model level map. The pin is the digest.
+
+  > **Amended by [spec 0007](0007-the-image-version-story.md).** The tag is the
+  > repository version, `sbx-pi:<version>`, read from the release-please
+  > manifest; `next_image_tag`'s `sbx-pi:<pi>-<n>` counter is deleted. The pin
+  > is still the digest, and this bullet's other behaviour is unchanged.
 - **Pin.** The run overlay names the digest with `pullPolicy: never`. A tag is
   never used at run time. A moved tag cannot change a run:
   `multica-pi-sbx image build` refuses to replace a pin with a different digest

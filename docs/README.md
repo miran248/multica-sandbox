@@ -7,7 +7,10 @@
   Nothing is injected into a run's prompt from outside the repository.
 - Decisions: [docs/adr/](adr/); approved specs: [docs/specs/](specs/)
 - Contract: [specs/0003-docker-sandboxes-harness.md](specs/0003-docker-sandboxes-harness.md);
-  decision: [adr/0003-docker-sandboxes-harness.md](adr/0003-docker-sandboxes-harness.md)
+  decision: [adr/0003-docker-sandboxes-harness.md](adr/0003-docker-sandboxes-harness.md).
+  The image's version story — the three classes of pin, the base template's
+  values, and the tag as the repository version release-please owns — is
+  [spec 0007](specs/0007-the-image-version-story.md).
 - Launcher: `bin/multica-pi-sbx` — the overlay merge, the mount set, the
   preflight, the probes and the orphan sweep. It is the runtime profile's
   command. The overlay exports the ticket it resolved as `MULTICA_TICKET`, in
@@ -18,7 +21,9 @@
   and `image/manifest.json`, its only version source.
   `multica-pi-sbx image build` builds, `sbx template load`s and pins it by
   digest; `image check` validates the manifest and `image verify` re-runs Pi
-  from the pin. The entrypoint seeds the mounted agent dir from the image's
+  from the pin. The tag is `sbx-pi:<version>` — the repository version
+  [spec 0007](specs/0007-the-image-version-story.md) defines — and a tag is
+  never the pin. The entrypoint seeds the mounted agent dir from the image's
   baseline whenever `SBX_IMAGE_DIGEST` differs from the digest recorded in
   `.sbx-seed`, so an image change reaches an agent dir that already exists. A
   re-seed replaces the two trees the image owns: it clears `agent/extensions`
@@ -54,7 +59,8 @@
   against a fake `sbx`, `multica` and `docker`; [tests/image.sh](../tests/image.sh)
   — the manifest and Dockerfile checks and the seed rule driven through the real
   entrypoint; no Docker, no microVM and no network.
-- Previous records: [adr/0001](adr/0001-per-epic-sandbox.md) and
-  [specs/0001](specs/0001-per-epic-sandbox.md) are superseded by 0003. ADR 0002
-  and spec 0002 live on the never-released MIR-270 integration branch and
-  are superseded wholesale; they are not on `main`.
+- Previous records: [adr/0001](adr/0001-per-epic-sandbox.md) is superseded by
+  0003 and stays as the decision it was; the `msbx` contract it decided for is
+  retired with that machinery, as [ADR 0005](adr/0005-repository-docs-as-memory.md)
+  provides. ADR 0002 and spec 0002 live on the never-released MIR-270
+  integration branch and are superseded wholesale; they are not on `main`.

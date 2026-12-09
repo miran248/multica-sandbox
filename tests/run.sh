@@ -3704,10 +3704,26 @@ MODELS_TABLE="provider  model             context  max-out  thinking  images
 deepseek  deepseek-flash    1M       384K     yes       yes
 deepseek  deepseek-v4-pro   1M       384K     yes       no"
 
+# The fake probe reports the manifest's Pi version, because `image build`
+# refuses a probe that disagrees with it, and the fixture's tags carry the same
+# value. Read from the manifest rather than restated, so a pin move is one file's
+# change and not a sweep through this suite. `wrangler`'s checksum is read the
+# same way: the build must pass the manifest's own value as its build arg.
+PI_VERSION=$(sed -n 's/^  "pi_version": *"\([^"]*\)".*/\1/p' "$HERE/../image/manifest.json")
+WRANGLER_SHA256=$(sed -n 's/^  "wrangler_sha256": *"\([^"]*\)".*/\1/p' "$HERE/../image/manifest.json")
+# The image tag is the repository version release-please maintains, read from
+# the tree rather than restated here, so a release bumps no test.
+RELEASE_VERSION=$(sed -n 's/^[[:space:]]*"\."[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' \
+    "$HERE/../.release-please-manifest.json")
+if [ -z "$PI_VERSION" ] || [ -z "$WRANGLER_SHA256" ] || [ -z "$RELEASE_VERSION" ]; then
+    printf 'not ok - image - the manifest carries no pi_version or wrangler_sha256, or the tree carries no release-please version\n'
+    exit 1
+fi
+
 write_image_pin() {
     mkdir -p "$HOME/.local/state/sbx"
     printf '{"image":"%s","digest":"%s","pi_version":"%s","models":["deepseek/deepseek-flash","deepseek/deepseek-v4-pro"],"rpc_state":"%s","rpc_models":"%s","built_at":"2026-11-30T00:00:00Z","platform":"linux/arm64","probe_provider":"deepseek","probe_api_key_env":"DEEPSEEK_API_KEY","probe_api_key":"image-probe"}\n' \
-        "$1" "$2" "${3:-1.6.0}" "$PIN_RPC_STATE" "$PIN_RPC_MODELS" > "$HOME/.local/state/sbx/image.json"
+        "$1" "$2" "${3:-$PI_VERSION}" "$PIN_RPC_STATE" "$PIN_RPC_MODELS" > "$HOME/.local/state/sbx/image.json"
 }
 
 case_image_check() {
@@ -3728,32 +3744,75 @@ case_image_check() {
     SBX_IMAGE_DIR=$CASE/bad-image run_in "$HOME" image check
     assert_status 1
     assert_err_contains "engine-enabled shell-docker"
+
+    # The manifest's three classes of pin, each refused when it is incomplete:
+    # the base without its digest above, an artifact without one arch's
+    # checksum, an artifact whose URL is not https, and a package a manager
+    # resolves without its tarball checksum or without its tarball URL. The
+    # refusals are the manifest read alone, so each is one edit to a fixture
+    # rather than a build.
+    sed 's#"hcloud_sha256_amd64": *"[^"]*"#"hcloud_sha256_amd64": ""#' \
+        "$HERE/../image/manifest.json" > "$CASE/bad-image/manifest.json"
+    SBX_IMAGE_DIR=$CASE/bad-image run_in "$HOME" image check
+    assert_status 1
+    assert_err_contains "hcloud_sha256_amd64 is not a sha256 checksum"
+
+    sed 's#"kubectl_url_arm64": *"[^"]*"#"kubectl_url_arm64": "kubectl"#' \
+        "$HERE/../image/manifest.json" > "$CASE/bad-image/manifest.json"
+    SBX_IMAGE_DIR=$CASE/bad-image run_in "$HOME" image check
+    assert_status 1
+    assert_err_contains "kubectl_url_arm64 is not an https URL"
+
+    sed 's#"wrangler_sha256": *"[^"]*"#"wrangler_sha256": "not-a-checksum"#' \
+        "$HERE/../image/manifest.json" > "$CASE/bad-image/manifest.json"
+    SBX_IMAGE_DIR=$CASE/bad-image run_in "$HOME" image check
+    assert_status 1
+    assert_err_contains "wrangler_sha256 is not a sha256 checksum"
+
+    sed '/"wrangler_url":/d' \
+        "$HERE/../image/manifest.json" > "$CASE/bad-image/manifest.json"
+    SBX_IMAGE_DIR=$CASE/bad-image run_in "$HOME" image check
+    assert_status 1
+    assert_err_contains "wrangler_url is missing"
 }
 
 case_image_build() {
     new_case image_build
-    printf 'sbx-pi:1.6.0-3\n' > "$CASE/docker-images.list"
-    SBX_TEMPLATE_TAG=sbx-pi:1.6.0-4 \
+    # The old tag shape in the fake docker's listing is exactly what the deleted
+    # counter read: with `next_image_tag` present this fixture would build
+    # `sbx-pi:$PI_VERSION-43`, and the tag below is the repository version.
+    printf 'sbx-pi:%s-42\n' "$PI_VERSION" > "$CASE/docker-images.list"
+    SBX_TEMPLATE_TAG=sbx-pi:$RELEASE_VERSION \
     SBX_TEMPLATE_DIGEST=$DIGEST_A \
-    SBX_PI_VERSION=1.6.0 \
+    SBX_PI_VERSION=$PI_VERSION \
     SBX_PI_MODELS="$MODELS_TABLE" \
         run_in "$HOME" image build
     assert_status 0
     assert_out_eq "$DIGEST_A"
     assert_file_exists "$HOME/.local/state/sbx/image.json"
     assert_file_contains "$HOME/.local/state/sbx/image.json" "$DIGEST_A"
-    assert_file_contains "$HOME/.local/state/sbx/image.json" '"pi_version": "1.6.0"'
+    assert_file_contains "$HOME/.local/state/sbx/image.json" "\"image\": \"sbx-pi:$RELEASE_VERSION\""
+    assert_file_contains "$HOME/.local/state/sbx/image.json" "\"pi_version\": \"$PI_VERSION\""
     assert_file_contains "$HOME/.local/state/sbx/image.json" '"deepseek/deepseek-flash"'
     assert_file_contains "$HOME/.local/state/sbx/image.json" '"probe_api_key_env": "DEEPSEEK_API_KEY"'
     assert_file_contains "$HOME/.local/state/sbx/image.json" '"platform": "linux/arm64"'
     assert_mode "$HOME/.local/state/sbx/image.json" 600
-    assert_file_contains "$CASE/build-tag" "sbx-pi:1.6.0-4"
+    assert_file_contains "$CASE/build-tag" "sbx-pi:$RELEASE_VERSION"
     assert_file_contains "$CASE/docker.log" "buildx build --load --platform linux/arm64"
     assert_file_contains "$CASE/docker.log" "--build-arg BASE_IMAGE=docker/sandbox-templates:shell-docker@sha256:b178ca62"
     assert_file_contains "$CASE/docker.log" "--build-arg NODE_VERSION=22.22.1"
-    assert_file_contains "$CASE/docker.log" "--build-arg PI_VERSION=1.6.0"
-    assert_file_contains "$CASE/docker.log" "--tag sbx-pi:1.6.0-4"
-    assert_file_contains "$CASE/docker.log" "image save sbx-pi:1.6.0-4 -o"
+    assert_file_contains "$CASE/docker.log" "--build-arg PI_VERSION=$PI_VERSION"
+    assert_file_contains "$CASE/docker.log" "--build-arg WRANGLER_URL=https://registry.npmjs.org/wrangler/-/wrangler-"
+    assert_file_contains "$CASE/docker.log" "--build-arg WRANGLER_SHA256=$WRANGLER_SHA256"
+    assert_file_contains "$CASE/docker.log" "--tag sbx-pi:$RELEASE_VERSION"
+    assert_file_contains "$CASE/docker.log" "image save sbx-pi:$RELEASE_VERSION -o"
+    # The deletion's proof: the local listing is never read, so a tag of the old
+    # shape sitting on the host changes nothing about the tag that is built.
+    if grep -Fq 'image ls' "$CASE/docker.log"; then
+        not_ok "the build reads no local image listing"
+    else
+        ok "the build reads no local image listing"
+    fi
     if grep -Fq 'NODE_IMAGE' "$CASE/docker.log"; then
         not_ok "the build still passes a separate Node image"
     else
@@ -3785,9 +3844,63 @@ case_image_build() {
     fi
 }
 
+case_image_version_refused() {
+    new_case image_version_refused
+    # The tag's one input is the release-please manifest beside the image
+    # directory. A missing, wrong or non-string value stops the build before
+    # Docker runs, rather than after a fifteen-minute buildx run.
+    mkdir -p "$CASE/checkout/image"
+    cp "$HERE/../image/manifest.json" "$CASE/checkout/image/manifest.json"
+    SBX_IMAGE_DIR=$CASE/checkout/image \
+    SBX_PI_VERSION=$PI_VERSION \
+    SBX_PI_MODELS="$MODELS_TABLE" \
+        run_in "$HOME" image build
+    assert_status 1
+    assert_err_contains "no release-please manifest"
+    assert_file_empty "$CASE/docker.log"
+
+    printf '{\n  ".": "1.0"\n}\n' > "$CASE/checkout/.release-please-manifest.json"
+    SBX_IMAGE_DIR=$CASE/checkout/image \
+    SBX_PI_VERSION=$PI_VERSION \
+    SBX_PI_MODELS="$MODELS_TABLE" \
+        run_in "$HOME" image build
+    assert_status 1
+    assert_err_contains "is not a semver version"
+    assert_file_empty "$CASE/docker.log"
+
+    printf '{\n  ".": 1\n}\n' > "$CASE/checkout/.release-please-manifest.json"
+    SBX_IMAGE_DIR=$CASE/checkout/image \
+    SBX_PI_VERSION=$PI_VERSION \
+    SBX_PI_MODELS="$MODELS_TABLE" \
+        run_in "$HOME" image build
+    assert_status 1
+    assert_err_contains "no version for the repository root"
+    assert_file_empty "$CASE/docker.log"
+
+    # A `+build` suffix is valid semver and not a valid docker tag, and a fourth
+    # dot-group is not semver at all: both are refused here, not by `buildx`.
+    printf '{\n  ".": "1.2.3+build"\n}\n' > "$CASE/checkout/.release-please-manifest.json"
+    SBX_IMAGE_DIR=$CASE/checkout/image \
+    SBX_PI_VERSION=$PI_VERSION \
+    SBX_PI_MODELS="$MODELS_TABLE" \
+        run_in "$HOME" image build
+    assert_status 1
+    assert_err_contains "is not a semver version"
+    assert_file_empty "$CASE/docker.log"
+
+    printf '{\n  ".": "1.2.3.4"\n}\n' > "$CASE/checkout/.release-please-manifest.json"
+    SBX_IMAGE_DIR=$CASE/checkout/image \
+    SBX_PI_VERSION=$PI_VERSION \
+    SBX_PI_MODELS="$MODELS_TABLE" \
+        run_in "$HOME" image build
+    assert_status 1
+    assert_err_contains "is not a semver version"
+    assert_file_empty "$CASE/docker.log"
+}
+
 case_image_no_models() {
     new_case image_no_models
-    SBX_PI_VERSION=1.6.0 \
+    SBX_PI_VERSION=$PI_VERSION \
     SBX_PI_MODELS="No models available. Use /login to log into a provider via OAuth or API key." \
         run_in "$HOME" image build
     assert_status 1
@@ -3797,11 +3910,12 @@ case_image_no_models() {
 
 case_image_moved_tag() {
     new_case image_moved_tag
-    write_image_pin sbx-pi:1.6.0-1 "$DIGEST_A"
-    printf 'sbx-pi:1.6.0-1\n' > "$CASE/docker-images.list"
-    SBX_TEMPLATE_TAG=sbx-pi:1.6.0-2 \
+    # A previous build at the same version: the tag is reused and the digest
+    # moves, which is the rebuild D6 bounds with the pin and --force.
+    write_image_pin "sbx-pi:$RELEASE_VERSION" "$DIGEST_A"
+    SBX_TEMPLATE_TAG=sbx-pi:$RELEASE_VERSION \
     SBX_TEMPLATE_DIGEST=$DIGEST_B \
-    SBX_PI_VERSION=1.6.0 \
+    SBX_PI_VERSION=$PI_VERSION \
     SBX_PI_MODELS="$MODELS_TABLE" \
         run_in "$HOME" image build
     assert_status 1
@@ -3811,9 +3925,9 @@ case_image_moved_tag() {
     assert_file_contains "$HOME/.local/state/sbx/image.json" "$DIGEST_A"
     assert_sbx_contains "template load"
 
-    SBX_TEMPLATE_TAG=sbx-pi:1.6.0-2 \
+    SBX_TEMPLATE_TAG=sbx-pi:$RELEASE_VERSION \
     SBX_TEMPLATE_DIGEST=$DIGEST_B \
-    SBX_PI_VERSION=1.6.0 \
+    SBX_PI_VERSION=$PI_VERSION \
     SBX_PI_MODELS="$MODELS_TABLE" \
         run_in "$HOME" image build --force
     assert_status 0
@@ -3825,12 +3939,12 @@ case_image_moved_tag() {
 case_image_load() {
     new_case image_load
     mkdir -p "$CASE/tar"
-    printf '[{"Config":"config.json","RepoTags":["sbx-pi:1.6.0-9"],"Layers":[]}]\n' \
+    printf '[{"Config":"config.json","RepoTags":["sbx-pi:%s"],"Layers":[]}]\n' "$RELEASE_VERSION" \
         > "$CASE/tar/manifest.json"
     tar -cf "$CASE/template.tar" -C "$CASE/tar" manifest.json
-    SBX_TEMPLATE_TAG=sbx-pi:1.6.0-9 \
+    SBX_TEMPLATE_TAG=sbx-pi:$RELEASE_VERSION \
     SBX_TEMPLATE_DIGEST=$DIGEST_A \
-    SBX_PI_VERSION=1.6.0 \
+    SBX_PI_VERSION=$PI_VERSION \
     SBX_PI_MODELS="$MODELS_TABLE" \
         run_in "$HOME" image load "$CASE/template.tar"
     assert_status 0
@@ -3844,16 +3958,16 @@ case_image_load() {
     printf '[{"Config":"config.json","RepoTags":[],"Layers":[]}]\n' \
         > "$CASE/untagged/manifest.json"
     tar -cf "$CASE/untagged.tar" -C "$CASE/untagged" manifest.json
-    SBX_PI_VERSION=1.6.0 \
+    SBX_PI_VERSION=$PI_VERSION \
     SBX_PI_MODELS="$MODELS_TABLE" \
         run_in "$HOME" image load "$CASE/untagged.tar"
     assert_status 1
     assert_err_contains "cannot read an image tag"
     assert_sbx_not_contains "template load"
 
-    SBX_TEMPLATE_TAG=sbx-pi:1.6.0-9 \
+    SBX_TEMPLATE_TAG=sbx-pi:$RELEASE_VERSION \
     SBX_TEMPLATE_DIGEST=$DIGEST_B \
-    SBX_PI_VERSION=1.6.0 \
+    SBX_PI_VERSION=$PI_VERSION \
     SBX_PI_MODELS="$MODELS_TABLE" \
         run_in "$HOME" image load "$CASE/template.tar"
     assert_status 1
@@ -3861,9 +3975,9 @@ case_image_load() {
     assert_sbx_not_contains "template load"
     assert_file_contains "$HOME/.local/state/sbx/image.json" "$DIGEST_A"
 
-    SBX_TEMPLATE_TAG=sbx-pi:1.6.0-9 \
+    SBX_TEMPLATE_TAG=sbx-pi:$RELEASE_VERSION \
     SBX_TEMPLATE_DIGEST=$DIGEST_B \
-    SBX_PI_VERSION=1.6.0 \
+    SBX_PI_VERSION=$PI_VERSION \
     SBX_PI_MODELS="$MODELS_TABLE" \
         run_in "$HOME" image load "$CASE/template.tar" --force
     assert_status 0
@@ -3874,8 +3988,8 @@ case_image_load() {
 
 case_image_verify() {
     new_case image_verify
-    write_image_pin sbx-pi:1.6.0-1 "$DIGEST_A"
-    SBX_PI_VERSION=1.6.0 \
+    write_image_pin "sbx-pi:$PI_VERSION-1" "$DIGEST_A"
+    SBX_PI_VERSION=$PI_VERSION \
     SBX_PI_MODELS="$MODELS_TABLE" \
         run_in "$HOME" image verify
     assert_status 0
@@ -3889,7 +4003,7 @@ case_image_verify() {
     assert_status 1
     assert_err_contains "pin records"
 
-    SBX_PI_VERSION=1.6.0 \
+    SBX_PI_VERSION=$PI_VERSION \
     SBX_PI_MODELS="provider  model       context  max-out  thinking  images
 deepseek  other-model  1M       384K     yes       no" \
         run_in "$HOME" image verify
@@ -3902,7 +4016,7 @@ deepseek  other-model  1M       384K     yes       no" \
 # answered by --force.
 case_image_probe_quiet() {
     new_case image_probe_quiet
-    write_image_pin sbx-pi:1.6.0-1 "$DIGEST_A"
+    write_image_pin "sbx-pi:$PI_VERSION-1" "$DIGEST_A"
     cat > "$CASE/plan" <<'EOF'
 ✓ image — ready
 · shell — now ships as a kit
@@ -3912,20 +4026,20 @@ Name:  probe
 EOF
 
     SBX_CREATE_PLAN=$CASE/plan \
-    SBX_PI_VERSION=1.6.0 \
+    SBX_PI_VERSION=$PI_VERSION \
     SBX_PI_MODELS="$MODELS_TABLE" \
         run_in "$HOME" image verify
     assert_status 0
-    assert_out_eq "image verify ok: $DIGEST_A pi 1.6.0 (2 models)"
+    assert_out_eq "image verify ok: $DIGEST_A pi $PI_VERSION (2 models)"
     assert_output_ascii
     assert_out_not_contains "needs your approval"
     assert_err_not_contains "needs your approval"
     assert_err_not_contains "now ships as a kit"
 
     SBX_CREATE_PLAN=$CASE/plan \
-    SBX_TEMPLATE_TAG=sbx-pi:1.6.0-2 \
+    SBX_TEMPLATE_TAG=sbx-pi:$RELEASE_VERSION \
     SBX_TEMPLATE_DIGEST=$DIGEST_A \
-    SBX_PI_VERSION=1.6.0 \
+    SBX_PI_VERSION=$PI_VERSION \
     SBX_PI_MODELS="$MODELS_TABLE" \
         run_in "$HOME" image build
     assert_status 0
@@ -3937,7 +4051,7 @@ EOF
     # A failed probe still fails the command; its output is still the launcher's.
     SBX_CREATE_PLAN=$CASE/plan \
     SBX_CREATE_FAIL=1 \
-    SBX_PI_VERSION=1.6.0 \
+    SBX_PI_VERSION=$PI_VERSION \
     SBX_PI_MODELS="$MODELS_TABLE" \
         run_in "$HOME" image verify
     assert_status 1
@@ -3949,7 +4063,7 @@ EOF
 case_image_no_catalog() {
     new_case image_no_catalog
     SBX_PI_RPC_STATUS=1 \
-    SBX_PI_VERSION=1.6.0 \
+    SBX_PI_VERSION=$PI_VERSION \
     SBX_PI_MODELS="$MODELS_TABLE" \
         run_in "$HOME" image build
     assert_status 1
@@ -3957,7 +4071,7 @@ case_image_no_catalog() {
     assert_file_absent "$HOME/.local/state/sbx/image.json"
 
     SBX_PI_RPC_MODELS="not a response" \
-    SBX_PI_VERSION=1.6.0 \
+    SBX_PI_VERSION=$PI_VERSION \
     SBX_PI_MODELS="$MODELS_TABLE" \
         run_in "$HOME" image build
     assert_status 1
@@ -3977,7 +4091,7 @@ case_discovery() {
     assert_err_contains "records no model catalog"
     assert_sbx_not_contains "env create"
 
-    write_image_pin sbx-pi:1.6.0-1 "$DIGEST_A"
+    write_image_pin "sbx-pi:$PI_VERSION-1" "$DIGEST_A"
     printf '%s\n' \
         '{"id":"multica-state","type":"get_state"}' \
         '{"id":"multica-models","type":"get_available_models"}' > "$CASE/requests"
@@ -4053,6 +4167,7 @@ case_checkout_probe
 case_toolchains
 case_image_check
 case_image_build
+case_image_version_refused
 case_image_no_models
 case_image_moved_tag
 case_image_load
