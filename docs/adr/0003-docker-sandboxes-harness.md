@@ -1,6 +1,11 @@
 # 0003 — One Docker Sandbox per run, Pi inside, and the `msbx` box retired
 
-Status: accepted. Revision 5 (2026-12-07) makes the config surface five
+Status: accepted. Revision 6 (2026-12-09) makes the sbx settings a run never
+uses host state `bootstrap` declares: four settings, each with a declared value
+and a restart class, read one key at a time, written only on a difference — as
+"Host state revision" records. It rides
+[MIR-504](https://multica.ai/miran248/issues/MIR-504) and the contract is spec
+0003's eighth amendment. Revision 5 (2026-12-07) makes the config surface five
 scopes with one surface set: the project layer joins the chain, the workspace
 and project scopes gain the credential directories the repository always had,
 and the order becomes one list, as "Scope revision" records. It rides
@@ -435,3 +440,73 @@ collision the glossary rename removes is exactly that placeholder: "project"
 there has always meant the repository key, never the platform project. The run
 record names the resolved platform project beside its workspace: one reader
 wants it, one place to read it.
+
+## Host state revision
+
+Revision 6, from [MIR-504](https://multica.ai/miran248/issues/MIR-504), where
+spec 0003's eighth amendment carries the contract. It adds one host-state step
+and changes no decision's substance: one sandbox per run, the mount set, the
+five scopes and their merge order, the egress rule, the image and the pin, the
+preflight, the probes and the orphan sweep are unchanged.
+
+**Four sbx capabilities no run reaches become declared state.** The model server
+(llmman, serving `sbx run --model`), a host browser, SSH agent forwarding, and
+`sbx`'s own telemetry. The launcher's whole `sbx` surface is `login`,
+`env create|exec`, `template load`, `secret`, `policy`, `ls`, `rm` and `prune`
+— `sbx daemon start` appears only in an error hint, never as an invocation —
+and no `run`, no browser URL, no SSH verb and no telemetry read exists in it.
+Decision 12's list of host facts gains them: `bootstrap` now asserts four
+settings and `--check` reports them, on the same terms as the egress rule and
+the file modes — bootstrap writes, `--check` reports, a repeat run writes
+nothing.
+
+| Setting | Declared value | Takes effect |
+| --- | --- | --- |
+| `model.server.enabled` | `false` | next daemon start |
+| `browser.enabled` | `false` | immediately |
+| `ssh.agentForwardingEnabled` | `false` | next daemon start |
+| `telemetry.disabled` | `true` | next daemon start |
+
+**One table, one reader, one report.** The four keys, their values and their
+restart class are data in the launcher, walked in order, so a fifth key is a row.
+Each is read with `sbx settings get <key>` and compared with its declared value;
+`set` is issued only for a difference, which is what makes the step idempotent.
+The lines print in table order beside the egress line as `ok`, `added`, or —
+under `--check` — `missing` with the observed value and the bootstrap command,
+setting the failing exit the other host checks share.
+
+**A restart is never a code path.** Three of the four take effect at the next
+daemon start, and a restart kills every live sandbox on the host, so nothing in
+the repository issues one. The step prints one `[human]` line when it wrote a
+restart-class key and the operator picks the moment. `--check` stays green
+through a pending restart, because `settings get` reads the stored state and the
+running daemon is not observable through it: the check's promise is that the
+host's declared state matches, and whether the daemon has picked it up is the
+restart.
+
+### Rejected alternative — a report-only step
+
+Printing a drifted value for an operator to act on leaves a fresh host, and a
+host after `sbx reset`, debloated only until someone remembers, which is the
+defect the step exists to close. `sbx reset` deletes the config directory and
+takes hand-applied values with it, so a report would be red exactly when nobody
+is reading it. Enforcement is idempotent, so it never fights itself; a
+deliberate re-enable is drift, undone at the next bootstrap, and an operator who
+wants a capability changes the row in a reviewed diff or runs that sandbox on a
+host this bootstrap does not manage.
+
+### Rejected alternative — `sbx settings ls --json` as the reader
+
+One call for four values is cheaper than four calls, and it is wrong:
+`sbx settings ls --json` is an array of every setting, and the launcher's
+`json_string` answers with the first match in the file. A reader built on it
+would answer all four keys with one setting's value — a check that prints
+`[ok]` four times over a host running the model server and forwarding the agent.
+Four attributable answers are worth four invocations.
+
+### Rejected alternative — a `justfile` step beside the launcher
+
+A recipe would sit outside `shellcheck` and outside `tests/run.sh`, where the
+fake `sbx` is, so a renamed setting would pass the check and fail on a live
+host. The fake `sbx` seam is where a renamed key must fail, and it is the reason
+the step lives in the launcher rather than beside it.
