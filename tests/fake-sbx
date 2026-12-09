@@ -25,6 +25,13 @@
 #   SBX_PI_RPC_STATE / SBX_PI_RPC_MODELS   answers to `pi --mode rpc`
 #   SBX_PI_RPC_STATUS if set, `pi --mode rpc` exits with this status
 #   SBX_RPC_REQUESTS  file the `pi --mode rpc` stdin is copied to
+#   SBX_SETTINGS      `settings get` answers: one `key value` line per setting.
+#                     A key the file does not declare answers sbx's own default,
+#                     and a key sbx does not know fails.
+#   SBX_SETTINGS_LOG  `sbx settings set` invocations, one `key value` per line
+#   SBX_SETTINGS_LAST the last `settings set` the run issued
+#   SBX_SETTINGS_ERROR if set, `sbx settings get` fails with this stderr
+#   SBX_SETTINGS_SET_FAIL if 1, `sbx settings set` fails
 #   SBX_POLICY_RULES      one `decision|scope|resource|action|type|status` line
 #                         per rule (`status` defaults to `active`)
 #   SBX_POLICY_LOG        `sbx policy allow` invocations
@@ -68,6 +75,32 @@ policy_json() {
         done < "$SBX_POLICY_RULES"
     fi
     printf '\n  ]\n}\n'
+}
+
+# settings_value prints the value the fixture declares for KEY, or sbx's own
+# default when the fixture does not carry that key. A key sbx does not know is an
+# error rather than a value, so a renamed setting in the launcher fails at this
+# seam instead of passing a check and failing on a live host. `settings set`
+# writes the fixture, so a repeat read observes what the step wrote -- which is
+# what makes "a repeat bootstrap writes nothing" an assertion rather than a
+# hope.
+settings_value() {
+    sv_key=$1
+    sv_value=
+    if [ -f "${SBX_SETTINGS:-/dev/null}" ]; then
+        sv_value=$(awk -v key="$sv_key" '$1 == key { print $2; exit }' "$SBX_SETTINGS")
+    fi
+    if [ -z "$sv_value" ]; then
+        case "$sv_key" in
+            model.server.enabled|browser.enabled|ssh.agentForwardingEnabled) sv_value=true ;;
+            telemetry.disabled) sv_value=false ;;
+            *)
+                printf 'unknown setting: %s\n' "$sv_key" >&2
+                exit 1
+                ;;
+        esac
+    fi
+    printf '%s\n' "$sv_value"
 }
 
 verb=${1:-}
@@ -278,6 +311,42 @@ case "$verb" in
                 printf 'allow|global|**|net:connect:tcp|network\n' \
                     >> "${SBX_POLICY_RULES:-/dev/null}"
                 printf 'network rule added\n'
+                ;;
+        esac
+        ;;
+    settings)
+        sub=${1:-}
+        shift || true
+        case "$sub" in
+            get)
+                if [ -n "${SBX_SETTINGS_ERROR:-}" ]; then
+                    printf '%s\n' "$SBX_SETTINGS_ERROR" >&2
+                    exit 1
+                fi
+                # A daemon that answers nothing with a success status: the
+                # launcher must treat that as an unreadable key, not as a value.
+                if [ -n "${SBX_SETTINGS_EMPTY:-}" ]; then
+                    exit 0
+                fi
+                settings_value "${1:-}"
+                ;;
+            set)
+                key=${1:-}
+                value=${2:-}
+                printf '%s %s\n' "$key" "$value" >> "${SBX_SETTINGS_LOG:-/dev/null}"
+                printf '%s %s\n' "$key" "$value" > "${SBX_SETTINGS_LAST:-/dev/null}"
+                if [ "${SBX_SETTINGS_SET_FAIL:-0}" = "1" ] \
+                    || { [ -n "${SBX_SETTINGS_SET_FAIL_KEY:-}" ] && [ "$key" = "$SBX_SETTINGS_SET_FAIL_KEY" ]; }; then
+                    printf 'the daemon refused the setting\n' >&2
+                    exit 1
+                fi
+                if [ -n "${SBX_SETTINGS:-}" ]; then
+                    if [ -f "$SBX_SETTINGS" ]; then
+                        awk -v key="$key" '$1 != key' "$SBX_SETTINGS" > "$SBX_SETTINGS.tmp"
+                        mv "$SBX_SETTINGS.tmp" "$SBX_SETTINGS"
+                    fi
+                    printf '%s %s\n' "$key" "$value" >> "$SBX_SETTINGS"
+                fi
                 ;;
         esac
         ;;
