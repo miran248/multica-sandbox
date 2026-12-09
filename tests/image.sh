@@ -227,6 +227,11 @@ check "the release-please manifest seeds 1.0.0" contains '".": "1.0.0"' "$VERSIO
 check "the release-please config is committed" test -f "$REPO/release-please-config.json"
 check "the release-please workflow is committed" test -f "$REPO/.github/workflows/release-please.yml"
 check "the release workflow runs on main" contains 'branches: [main]' "$REPO/.github/workflows/release-please.yml"
+# The release pull request is labelled through the issues API, and the repository
+# does not carry that label yet, so the token has to create it; without the
+# permission the release pull request never gets the label the manifest releaser
+# finds it by, and no v<version> tag is ever written.
+check "the release workflow can label its release pull request" contains 'issues: write' "$REPO/.github/workflows/release-please.yml"
 check "the changelog is committed" test -f "$REPO/CHANGELOG.md"
 check "the build reads the release-please manifest" contains '.release-please-manifest.json' "$LAUNCHER"
 check "the build has no tag counter" lacks 'next_image_tag' "$LAUNCHER"

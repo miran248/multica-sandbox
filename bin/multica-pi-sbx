@@ -2961,9 +2961,11 @@ image_arch() {
     esac
 }
 
-# semver_ok accepts MAJOR.MINOR.PATCH with an optional -prerelease and +build
-# suffix, which is what release-please writes. The build only needs a version it
-# can name as a tag, so nothing here orders or compares two versions.
+# semver_ok accepts MAJOR.MINOR.PATCH with an optional -prerelease, as long as
+# the value is also a usable image tag: a docker tag is at most 128 characters
+# of [A-Za-z0-9._-] starting with a word character. A `+build` suffix is valid
+# semver and not a valid tag, so it is refused here rather than by `buildx`
+# after the version has been read. Nothing here orders or compares versions.
 semver_ok() {
     so_core=${1%%[-+]*}
     case "$so_core" in
@@ -2977,7 +2979,12 @@ semver_ok() {
         esac
     done
     case "$1" in
-        ''|*[!0-9A-Za-z.+-]*) return 1 ;;
+        ''|*[!0-9A-Za-z._-]*) return 1 ;;
+    esac
+    [ "${#1}" -le 128 ] || return 1
+    case "$1" in
+        [A-Za-z0-9_]*) ;;
+        *) return 1 ;;
     esac
 }
 
@@ -2998,7 +3005,7 @@ repository_version() {
     [ -n "$rv_version" ] \
         || die "$rv_file: no version for the repository root, the \".\" key"
     semver_ok "$rv_version" \
-        || die "$rv_file: \"$rv_version\" is not a semver version; the image tag is the semver version release-please writes"
+        || die "$rv_file: \"$rv_version\" is not a semver version this build can tag; release-please writes MAJOR.MINOR.PATCH, and a docker tag is [A-Za-z0-9._-]"
     printf '%s' "$rv_version"
 }
 

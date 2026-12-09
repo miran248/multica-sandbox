@@ -16,6 +16,12 @@ on:
 
 permissions:
   contents: write
+  # The release pull request is labelled `autorelease: pending` through the
+  # issues API, and this repository does not carry that label yet, so the token
+  # has to create it. Without `issues: write` release-please stops there and the
+  # release pull request merges unlabelled, which the manifest releaser then
+  # never finds again: no v<version> tag and no GitHub release.
+  issues: write
   pull-requests: write
 
 jobs:

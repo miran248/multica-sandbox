@@ -3876,6 +3876,26 @@ case_image_version_refused() {
     assert_status 1
     assert_err_contains "no version for the repository root"
     assert_file_empty "$CASE/docker.log"
+
+    # A `+build` suffix is valid semver and not a valid docker tag, and a fourth
+    # dot-group is not semver at all: both are refused here, not by `buildx`.
+    printf '{\n  ".": "1.2.3+build"\n}\n' > "$CASE/checkout/.release-please-manifest.json"
+    SBX_IMAGE_DIR=$CASE/checkout/image \
+    SBX_PI_VERSION=$PI_VERSION \
+    SBX_PI_MODELS="$MODELS_TABLE" \
+        run_in "$HOME" image build
+    assert_status 1
+    assert_err_contains "is not a semver version"
+    assert_file_empty "$CASE/docker.log"
+
+    printf '{\n  ".": "1.2.3.4"\n}\n' > "$CASE/checkout/.release-please-manifest.json"
+    SBX_IMAGE_DIR=$CASE/checkout/image \
+    SBX_PI_VERSION=$PI_VERSION \
+    SBX_PI_MODELS="$MODELS_TABLE" \
+        run_in "$HOME" image build
+    assert_status 1
+    assert_err_contains "is not a semver version"
+    assert_file_empty "$CASE/docker.log"
 }
 
 case_image_no_models() {
