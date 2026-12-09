@@ -304,6 +304,16 @@ a probe variant.
 - Only `MULTICA_*` host variables reach the run overlay, plus `MULTICA_CLI_PATH`
   pointing at the in-image CLI. A host variable named anything else is absent
   inside the sandbox, so a value that has to cross is a launcher change.
+- Nothing restarts the `sbx` daemon — not `bootstrap`, not a test, not the
+  launcher — because a restart kills every live sandbox on the host. Three of
+  the four declared settings (`model.server.enabled`,
+  `ssh.agentForwardingEnabled`, `telemetry.disabled`) take effect only at the
+  next daemon start, so `bootstrap` reports the pending restart as the
+  operator's step instead of taking it; only `browser.enabled` applies
+  immediately. `--check`'s green is the stored state, not the running daemon's:
+  `sbx settings get` reads what the config directory holds, so a green check on
+  a host that has not restarted yet is correct and must stay green — do not
+  turn a pending restart into a check failure.
 
 ## Review classes
 

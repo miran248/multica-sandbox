@@ -32,8 +32,12 @@
 - Bootstrap: `multica-pi-sbx bootstrap [--check] [--workspace <uuid>]
   [--project <uuid>] [--repo <owner>/<repo>]...` — installs `sbx` when it is
   missing, verifies `sbx login` (the one interactive host step), adds the one
-  global `**` TCP egress rule, and creates the credential layout: the global
-  layer, the per-repository layers with their `kube/`, `aws/` and `gcloud/`
+  global `**` TCP egress rule, declares the four `sbx` settings a run never uses
+  — `model.server.enabled=false`, `browser.enabled=false`,
+  `ssh.agentForwardingEnabled=false` and `telemetry.disabled=true`, written only
+  when they differ and reported by `--check`, with their restart classes in
+  [README.md](../README.md#host-setup) — and creates the credential layout: the
+  global layer, the per-repository layers with their `kube/`, `aws/` and `gcloud/`
   directories and the built-in `github` proxy source, and `workspaces/` and
   `projects/` beside them. Given a workspace id — from `--workspace` or
   `MULTICA_WORKSPACE_ID` — it also scaffolds that workspace's layer and its
