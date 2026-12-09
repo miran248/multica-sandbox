@@ -323,6 +323,11 @@ case "$verb" in
                     printf '%s\n' "$SBX_SETTINGS_ERROR" >&2
                     exit 1
                 fi
+                # A daemon that answers nothing with a success status: the
+                # launcher must treat that as an unreadable key, not as a value.
+                if [ -n "${SBX_SETTINGS_EMPTY:-}" ]; then
+                    exit 0
+                fi
                 settings_value "${1:-}"
                 ;;
             set)
@@ -330,7 +335,8 @@ case "$verb" in
                 value=${2:-}
                 printf '%s %s\n' "$key" "$value" >> "${SBX_SETTINGS_LOG:-/dev/null}"
                 printf '%s %s\n' "$key" "$value" > "${SBX_SETTINGS_LAST:-/dev/null}"
-                if [ "${SBX_SETTINGS_SET_FAIL:-0}" = "1" ]; then
+                if [ "${SBX_SETTINGS_SET_FAIL:-0}" = "1" ] \
+                    || { [ -n "${SBX_SETTINGS_SET_FAIL_KEY:-}" ] && [ "$key" = "$SBX_SETTINGS_SET_FAIL_KEY" ]; }; then
                     printf 'the daemon refused the setting\n' >&2
                     exit 1
                 fi

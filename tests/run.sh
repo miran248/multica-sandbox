@@ -90,7 +90,7 @@ new_case() {
     unset SBX_PI_RPC_STATE SBX_PI_RPC_MODELS SBX_PI_RPC_STATUS SBX_RPC_REQUESTS
     unset SBX_BUILD_DIGEST SBX_BUILD_FAIL
     unset SBX_POLICY_ALLOW_FAIL SBX_POLICY_ERROR
-    unset SBX_SETTINGS_ERROR SBX_SETTINGS_SET_FAIL
+    unset SBX_SETTINGS_ERROR SBX_SETTINGS_SET_FAIL SBX_SETTINGS_SET_FAIL_KEY SBX_SETTINGS_EMPTY
     unset SBX_LOGIN_ERROR SBX_LOGIN_MARKER SBX_LOGIN_STDIN
     unset FAKE_KEYCHAIN_ACCOUNT FAKE_KEYCHAIN_TOKEN FAKE_KEYCHAIN_LOG
     unset MULTICA_PI_SBX_KEYCHAIN_SERVICE MULTICA_PI_SBX_KEYCHAIN_ACCOUNT
@@ -406,7 +406,9 @@ run_in() {
         SBX_SETTINGS_LOG="$CASE/settings.log" \
         SBX_SETTINGS_LAST="$CASE/settings.last" \
         SBX_SETTINGS_ERROR="${SBX_SETTINGS_ERROR:-}" \
+        SBX_SETTINGS_EMPTY="${SBX_SETTINGS_EMPTY:-}" \
         SBX_SETTINGS_SET_FAIL="${SBX_SETTINGS_SET_FAIL:-0}" \
+        SBX_SETTINGS_SET_FAIL_KEY="${SBX_SETTINGS_SET_FAIL_KEY:-}" \
         SBX_LS_ERROR="${SBX_LS_ERROR:-}" \
         SBX_CREATE_FAIL="${SBX_CREATE_FAIL:-0}" \
         SBX_SECRET_FAIL="${SBX_SECRET_FAIL:-0}" \
@@ -489,6 +491,26 @@ assert_err_contains() {
         ok "stderr contains $1"
     else
         not_ok "stderr missing [$1]: $(cat "$CASE/err")"
+    fi
+}
+
+# assert_report asserts one report line by its tag and its payload, without
+# pinning report()'s `%-7s` padding: the tag is the text between the brackets
+# with its spaces removed, so widening the column is not a test failure.
+assert_report() {
+    if TAG="$1" PAYLOAD="$2" awk '
+        $0 ~ /^\[/ {
+            i = index($0, "] ")
+            if (i == 0) next
+            tag = substr($0, 2, i - 2)
+            gsub(/ /, "", tag)
+            if (tag == ENVIRON["TAG"] && substr($0, i + 2) == ENVIRON["PAYLOAD"]) found = 1
+        }
+        END { exit found ? 0 : 1 }
+    ' "$CASE/out"; then
+        ok "report [$1] $2"
+    else
+        not_ok "report missing [$1] $2: $(cat "$CASE/out")"
     fi
 }
 
@@ -1338,6 +1360,30 @@ case_bootstrap() {
 
     # The four declared sbx settings (spec 0003's eighth amendment): one table
     # walked in order, `settings get` per key, `set` only where the host differs.
+    # sbx's own defaults -- a fresh host, or a host after `sbx reset` -- are the
+    # four-difference case: `--check` names every key with its observed value,
+    # fails and writes nothing; bootstrap then writes one `set` per difference.
+    new_case bootstrap_settings_defaults
+    printf 'allow|global|**|net:connect:tcp|network\n' > "$CASE/policy.rules"
+    run_in "$HOME" bootstrap --check
+    assert_status 1
+    assert_report missing "settings: model.server.enabled is true; run \`multica-pi-sbx bootstrap\`"
+    assert_report missing "settings: browser.enabled is true; run \`multica-pi-sbx bootstrap\`"
+    assert_report missing "settings: ssh.agentForwardingEnabled is true; run \`multica-pi-sbx bootstrap\`"
+    assert_report missing "settings: telemetry.disabled is false; run \`multica-pi-sbx bootstrap\`"
+    assert_file_empty "$CASE/settings.log"
+    assert_out_not_contains "apply at the next"
+    run_in "$HOME" bootstrap
+    assert_status 0
+    assert_file_contains "$CASE/settings.last" "telemetry.disabled true"
+    sets=$(wc -l < "$CASE/settings.log" | tr -d ' ')
+    if [ "$sets" = "4" ]; then
+        ok "four settings sets, one per difference"
+    else
+        not_ok "settings set count (want 4, got $sets)"
+    fi
+    assert_sbx_not_contains "daemon restart"
+
     # A host that already carries all four is four `ok` lines and no write.
     new_case bootstrap_settings_ok
     printf 'allow|global|**|net:connect:tcp|network\n' > "$CASE/policy.rules"
@@ -1351,7 +1397,7 @@ EOF
     assert_status 0
     for declared in model.server.enabled=false browser.enabled=false \
         ssh.agentForwardingEnabled=false telemetry.disabled=true; do
-        assert_out_contains "[ok     ] settings: $declared"
+        assert_report ok "settings: $declared"
     done
     assert_out_order "egress:" \
         "settings: model.server.enabled=false" \
@@ -1378,8 +1424,8 @@ telemetry.disabled true
 EOF
     run_in "$HOME" bootstrap
     assert_status 0
-    assert_out_contains "[added  ] settings: browser.enabled=false"
-    assert_out_contains "[ok     ] settings: model.server.enabled=false"
+    assert_report added "settings: browser.enabled=false"
+    assert_report ok "settings: model.server.enabled=false"
     assert_file_contains "$CASE/settings.last" "browser.enabled false"
     assert_out_not_contains "apply at the next"
     assert_sbx_not_contains "daemon restart"
@@ -1391,8 +1437,33 @@ EOF
     fi
     run_in "$HOME" bootstrap
     assert_status 0
-    assert_out_contains "[ok     ] settings: browser.enabled=false"
+    assert_report ok "settings: browser.enabled=false"
     assert_file_empty "$CASE/settings.log"
+
+    # More than one difference: one `set` each, and the pending-restart line
+    # names the restart-class keys written -- in table order, and only those.
+    new_case bootstrap_settings_many
+    printf 'allow|global|**|net:connect:tcp|network\n' > "$CASE/policy.rules"
+    cat > "$CASE/settings.list" <<'EOF'
+model.server.enabled true
+browser.enabled true
+ssh.agentForwardingEnabled false
+telemetry.disabled false
+EOF
+    run_in "$HOME" bootstrap
+    assert_status 0
+    assert_report added "settings: model.server.enabled=false"
+    assert_report added "settings: browser.enabled=false"
+    assert_report ok "settings: ssh.agentForwardingEnabled=false"
+    assert_report added "settings: telemetry.disabled=true"
+    assert_report human "settings: model.server.enabled, telemetry.disabled apply at the next \`sbx daemon start\`; a restart stops every live sandbox, so the moment is yours to pick"
+    sets=$(wc -l < "$CASE/settings.log" | tr -d ' ')
+    if [ "$sets" = "3" ]; then
+        ok "three settings sets, one per difference"
+    else
+        not_ok "settings set count (want 3, got $sets)"
+    fi
+    assert_sbx_not_contains "daemon restart"
 
     # A restart-class key: one `[human]` line naming the keys written, and no
     # restart from any code path -- a restart kills every live sandbox.
@@ -1406,13 +1477,14 @@ telemetry.disabled true
 EOF
     run_in "$HOME" bootstrap
     assert_status 0
-    assert_out_contains "[added  ] settings: model.server.enabled=false"
-    want="[human  ] settings: model.server.enabled apply at the next \`sbx daemon start\`; a restart stops every live sandbox, so the moment is yours to pick"
-    got=$(grep -F '[human  ] settings:' "$CASE/out")
-    if [ "$got" = "$want" ]; then
+    assert_report added "settings: model.server.enabled=false"
+    want="settings: model.server.enabled apply at the next \`sbx daemon start\`; a restart stops every live sandbox, so the moment is yours to pick"
+    assert_report human "$want"
+    pending=$(grep -c 'apply at the next' "$CASE/out")
+    if [ "$pending" = "1" ]; then
         ok "one pending-restart line, naming only the key written"
     else
-        not_ok "pending restart (want [$want], got [$got])"
+        not_ok "pending-restart line count (want 1, got $pending)"
     fi
     assert_sbx_not_contains "daemon restart"
     run_in "$HOME" bootstrap
@@ -1436,8 +1508,8 @@ EOF
         > "$CASE/settings.list"
     run_in "$HOME" bootstrap --check
     assert_status 1
-    assert_out_contains "[missing] settings: browser.enabled is true; run \`multica-pi-sbx bootstrap\`"
-    assert_out_contains "[ok     ] settings: model.server.enabled=false"
+    assert_report missing "settings: browser.enabled is true; run \`multica-pi-sbx bootstrap\`"
+    assert_report ok "settings: model.server.enabled=false"
     assert_file_empty "$CASE/settings.log"
     assert_out_not_contains "apply at the next"
     assert_sbx_not_contains "daemon restart"
@@ -1446,7 +1518,7 @@ EOF
         > "$CASE/settings.list"
     run_in "$HOME" bootstrap --check
     assert_status 0
-    assert_out_contains "[ok     ] settings: browser.enabled=false"
+    assert_report ok "settings: browser.enabled=false"
 
     # A key the host cannot answer is a failure, not a setting declared over
     # nothing -- and a renamed key fails here, at the fake sbx seam.
@@ -1458,12 +1530,43 @@ EOF
     assert_err_contains "the daemon is not answering"
     assert_file_empty "$CASE/settings.log"
 
+    # An empty answer on a success status is the same unreadable key, not a
+    # setting reported as `is ;`.
+    new_case bootstrap_settings_empty
+    printf 'allow|global|**|net:connect:tcp|network\n' > "$CASE/policy.rules"
+    SBX_SETTINGS_EMPTY=1 run_in "$HOME" bootstrap --check
+    assert_status 1
+    assert_err_contains "cannot read the sbx setting model.server.enabled"
+    assert_err_contains "answered nothing"
+    assert_out_not_contains "is ;"
+    assert_file_empty "$CASE/settings.log"
+
     new_case bootstrap_settings_set_fail
     printf 'allow|global|**|net:connect:tcp|network\n' > "$CASE/policy.rules"
     SBX_SETTINGS_SET_FAIL=1 run_in "$HOME" bootstrap
     assert_status 1
     assert_err_contains "could not set sbx model.server.enabled=false"
     assert_err_contains "the daemon refused the setting"
+    assert_out_not_contains "apply at the next"
+
+    # A `set` that fails part-way through the table still names the
+    # restart-class keys written before it, so the operator learns of the
+    # pending restart from the run that caused it -- and nothing restarts the
+    # daemon for them.
+    new_case bootstrap_settings_set_fail_mid
+    printf 'allow|global|**|net:connect:tcp|network\n' > "$CASE/policy.rules"
+    cat > "$CASE/settings.list" <<'EOF'
+model.server.enabled true
+browser.enabled false
+ssh.agentForwardingEnabled true
+telemetry.disabled true
+EOF
+    SBX_SETTINGS_SET_FAIL_KEY=ssh.agentForwardingEnabled run_in "$HOME" bootstrap
+    assert_status 1
+    assert_err_contains "could not set sbx ssh.agentForwardingEnabled=false"
+    assert_report added "settings: model.server.enabled=false"
+    assert_report human "settings: model.server.enabled apply at the next \`sbx daemon start\`; a restart stops every live sandbox, so the moment is yours to pick"
+    assert_sbx_not_contains "daemon restart"
 
     new_case bootstrap_mode
     mkdir -p "$HOME/.config/sbx"

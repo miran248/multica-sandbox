@@ -2290,7 +2290,10 @@ it exists to report, printed as `[ok]` four times.
 
 One call per key is four invocations where one array read would do, and that is
 the price of a reader whose answer is attributable to the key it was asked
-about.
+about. A key the host cannot answer is a failure rather than a value: a `get`
+that errors and a `get` that exits 0 with an empty answer both stop the step with
+the key named, so a renamed setting fails here instead of being declared over
+nothing, and no report line reads `is ;`.
 
 ### What enforcement means, and what it costs
 
@@ -2326,7 +2329,10 @@ The step therefore reports the pending restart as a host step and the operator
 picks the moment. One `[human]` line, printed when and only when this run wrote a
 key of the restart class: which keys are waiting, that they apply at the next
 daemon start, and that restarting kills every live sandbox. A repeat `bootstrap`
-writes nothing and prints no line, because nothing is waiting on it.
+writes nothing and prints no line, because nothing is waiting on it. A `set` that
+fails part-way through the table prints the line for the keys it had already
+written before the step exits, so a failed run never hides the restart it
+caused.
 
 `--check` never fails on a pending restart, and the limit is written here because
 it is the honest boundary of the check. `sbx settings get` reads the stored

@@ -100,10 +100,13 @@ project is optional: MULTICA_PROJECT_ID, else the marker issue's project, else
 carries no project layer.
 
 bootstrap installs sbx when it is missing, verifies the login, installs the one
-global ** TCP egress rule and creates the global, workspace, project and
+global ** TCP egress rule, declares the four sbx settings a run never uses --
+model.server.enabled, browser.enabled, ssh.agentForwardingEnabled and
+telemetry.disabled -- and creates the global, workspace, project and
 per-repository credential layout. --check reports the same host state without
 changing it. The only interactive step is `sbx login`; every other host step is
-scriptable.
+scriptable. Three of the four settings apply at the next `sbx daemon start` and
+bootstrap reports that rather than restarting a daemon that runs live sandboxes.
 EOF
 }
 
@@ -2673,10 +2676,18 @@ telemetry.disabled true restart'
 # reads the stored state and the running daemon is not observable through it.
 # A key the host cannot answer is not a value to report: the step dies, the way
 # the policy step does when it cannot read the rules, so a renamed key is a
-# failure here rather than a setting silently declared over nothing.
+# failure here rather than a setting silently declared over nothing, and an
+# empty answer is that same failure rather than a value reported as `is ;`.
 # Nothing here restarts the daemon: a restart kills every live sandbox, so the
 # one `[human]` line names the keys waiting for it and the moment stays the
-# operator's.
+# operator's. `settings_pending_report` prints that line, here and on a `set`
+# that fails part-way through the table, so a restart-class key written before
+# the failure is still named instead of waiting for the operator to guess.
+settings_pending_report() {
+    [ -n "$bs_pending" ] || return 0
+    report human "settings: $bs_pending apply at the next \`sbx daemon start\`; a restart stops every live sandbox, so the moment is yours to pick"
+}
+
 bootstrap_settings() {
     bs_pending=
     bs_err=$(make_temp) || die "cannot create a temporary file"
@@ -2688,6 +2699,10 @@ bootstrap_settings() {
             die "cannot read the sbx setting $bs_key; run \`sbx daemon start\` and \`sbx login\`: $bs_message"
         fi
         bs_observed=$(printf '%s' "$bs_observed" | tr -d '[:space:]')
+        if [ -z "$bs_observed" ]; then
+            rm -f "$bs_err"
+            die "cannot read the sbx setting $bs_key: \`sbx settings get\` answered nothing; run \`sbx daemon start\` and \`sbx login\`"
+        fi
         if [ "$bs_observed" = "$bs_value" ]; then
             report ok "settings: $bs_key=$bs_value"
             continue
@@ -2700,6 +2715,7 @@ bootstrap_settings() {
         if ! sbx settings set "$bs_key" "$bs_value" >/dev/null 2>"$bs_err" </dev/null; then
             bs_message=$(cat "$bs_err")
             rm -f "$bs_err"
+            settings_pending_report
             die "could not set sbx $bs_key=$bs_value: $bs_message"
         fi
         report added "settings: $bs_key=$bs_value"
@@ -2710,9 +2726,7 @@ bootstrap_settings() {
 $BOOT_SETTINGS
 EOF
     rm -f "$bs_err"
-    if [ -n "$bs_pending" ]; then
-        report human "settings: $bs_pending apply at the next \`sbx daemon start\`; a restart stops every live sandbox, so the moment is yours to pick"
-    fi
+    settings_pending_report
 }
 
 cmd_bootstrap() {
