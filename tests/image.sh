@@ -264,7 +264,9 @@ check "the build refuses a writer under the baseline" \
 # What the extension exists to change: the tool keeps the built-in name and
 # delegates, so the result shape, renderers and PI_* environment are the
 # built-in's, and `workdir` is resolved against the session cwd while one
-# guideline tells the model to use it instead of a `cd` prefix.
+# guideline tells the model to use it instead of a `cd` prefix. The guideline
+# alone did not change the habit, so a plain leading `cd DIR && CMD` is applied
+# as the spawn directory and the result names it.
 check "the extension delegates to the built-in bash factory" \
     contains 'createBashTool(ctx.cwd' "$EXTENSION"
 check "the extension takes a workdir" \
@@ -273,10 +275,21 @@ check "the extension resolves the workdir against the session cwd" \
     contains 'resolve(ctx.cwd, workdir)' "$EXTENSION"
 check "the extension passes Pi's context through to the built-in execute" \
     contains 'signal, onUpdate, ctx)' "$EXTENSION"
-check "the extension tells the model not to prefix cd" \
-    contains 'instead of prefixing the command with `cd`' "$EXTENSION"
+check "the extension names the cd anti-pattern for the model" \
+    contains 'NEVER prefix a bash command with `cd DIR &&`' "$EXTENSION"
 check "the extension keeps the built-in description and schema" \
     contains 'createBashToolDefinition(process.cwd())' "$EXTENSION"
+# The rewrite is what makes the input stick even when the model ignores the
+# rule: the leading cd becomes the spawn directory, a token that does not
+# resolve is left to the shell, and the result says where it ran.
+check "the extension matches only a plain leading cd" \
+    contains 'const LEADING_CD = ' "$EXTENSION"
+check "the extension resolves the leading cd against the requested base" \
+    contains 'applyLeadingCd(command, base)' "$EXTENSION"
+check "the extension runs only the command after the leading cd" \
+    contains 'applied?.rest ?? command' "$EXTENSION"
+check "the extension tells the model where the rewritten call ran" \
+    contains 'appliedNote(applied.cwd)' "$EXTENSION"
 check "the extension does not restate the built-in description" \
     lacks '${definition.description}' "$EXTENSION"
 check "the entrypoint gates the seed on the image digest" \

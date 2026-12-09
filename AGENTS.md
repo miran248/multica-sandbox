@@ -101,10 +101,20 @@ description, output schema and constrained-sampling declaration.
 - **`workdir` is per call, not session state.** A later call without it runs at
   the session working directory again, and a missing directory is the built-in's
   "Working directory does not exist" error, never a silent fall back.
-- **One guideline is added, not a prompt file changed.** "Every bash call starts
-  in the session working directory; pass `workdir` instead of prefixing the
-  command with `cd`" rides the tool's own `promptGuidelines`, so it reaches
-  every seat and subagent that can call `bash` without touching a role overlay.
+- **One guideline is added, not a prompt file changed.** "NEVER prefix a bash
+  command with `cd DIR &&`. Every call starts fresh in the session working
+  directory; pass `workdir` (relative is fine) and put only the command in
+  `command`" rides the tool's own `promptGuidelines`, so it reaches every seat
+  and subagent that can call `bash` without touching a role overlay.
+- **The input alone did not change the habit; the rewrite does.** On the first
+  pin the model filled `workdir` with the run workdir — a no-op — and kept
+  `cd`-ing into the checkout, 154 of 187 calls. A call that still opens with
+  `cd <plain-token> && <rest>` now runs `<rest>` in that token's directory,
+  resolved against the requested `workdir` or the session directory, and the
+  result gains one line naming the directory and the input. Only that shape is
+  rewritten: one unquoted, unexpanded token that resolves to an existing
+  directory. A quote, a `$`, a glob, a `;` or a missing directory goes to the
+  shell untouched, so bash's own error stands.
 - **The seed owns the tree.** A digest change clears `agent/extensions` and
   re-copies the baseline, so a seat cannot keep an extension the image stopped
   shipping, and a second extension is a spec change plus a Dockerfile
