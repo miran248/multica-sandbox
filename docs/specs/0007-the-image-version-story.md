@@ -14,21 +14,24 @@ The repository states a rule it does not keep, and the image has no name a
 reader can regenerate.
 
 `image/manifest.json` says of itself that "every version, image and checksum the
-build uses lives here", and `image/Dockerfile` ends with an assertion block that
-walks them one by one against what the installed tools report. Two declarations
-escape it. `base_os` is a `LABEL` — `com.sbx.base_os="$BASE_OS"`
-— and no line compares it with the base the build actually runs. `wrangler_version`
-reaches the build as a bare version handed to `npm install -g`, with no URL and
-no checksum, while the two npm packages installed eleven lines earlier are
-downloaded by URL and verified against a sha256 before they are installed. So
-the manifest has three kinds of key — a base the digest pins, an artifact the
-build downloads, a package a manager resolves — and nothing in the file or the
-build says which key is which kind, or what each kind must carry to count as
-pinned. That is the gap a version can drift through: a key is added, the line
-that would have asserted it is not, and the build stays green over a claim.
+build uses lives here", and `image/Dockerfile` asserts them — most in the block
+that closes the build, `multica --version` (`:196`) beside its install. Two
+declarations still stand as claims. `base_os` is a `LABEL` —
+`com.sbx.base_os="$BASE_OS"` — and no line compares it with the base the build
+actually runs. And `wrangler_version`'s *pin* is bare: its version is asserted
+(`:268`) while `image/Dockerfile:231` installs it as
+`npm install -g "wrangler@${WRANGLER_VERSION}"` — a registry lookup with no URL
+and no checksum, where the two Pi packages are downloaded by URL and verified
+against a sha256 before they are installed (`:169-180`). So the manifest has
+three kinds of key — a base the digest pins, an artifact the build downloads, a
+package a manager resolves — and nothing in the file or the build says which key
+is which kind, or what each kind must carry to count as pinned. That is the gap
+a version can drift through: a key is added, the line that would have asserted
+it is not, and the build stays green over a claim — or an artifact arrives with
+no checksum while its version reads right.
 
 The tag is a counter. `next_image_tag`
-(`bin/multica-pi-sbx:2963-2995`) derives `sbx-pi:<pi>-<n>` from three local
+(`bin/multica-pi-sbx:2963-2999`) derives `sbx-pi:<pi>-<n>` from three local
 facts: the docker tags on the machine, the digest in the pin file, and the last
 build. Two hosts count differently, the number is not derivable from the
 repository, and it says nothing about what changed — `1.6.0-11` and `1.6.0-12`
@@ -124,12 +127,13 @@ checks can see different things. `image check` (`validate_manifest`) is offline
 and reads the manifest alone: it proves each key is complete for its class — a
 digest for the base, an https URL and a sha256 for an artifact, an https tarball
 URL and a sha256 for a package — and refuses an incomplete one before Docker is
-involved. `image/Dockerfile`'s assertion block proves each *value*: the version
+involved. `image/Dockerfile` proves each *value* — the version
 the base reports, the version the installed binary reports, the version the
-installed package reports. A key present in neither half is deleted rather than
-left as a claim. `tests/image.sh` closes the loop by keeping one assertion line
-per manifest key, so a key added without its Dockerfile line is a failing check
-rather than a gap a reviewer has to notice.
+installed package reports — in the block that closes the build and in the
+assertions beside each install, `multica --version` among them. A key present in
+neither half is deleted rather than left as a claim. `tests/image.sh` closes the
+loop by keeping one assertion line per manifest key, so a key added without its
+Dockerfile line is a failing check rather than a gap a reviewer has to notice.
 
 The one gap this closes today is `base_os`: it gains the assertion it lacks,
 `/etc/os-release`'s `ID` and `VERSION_ID` joined by `-` against `$BASE_OS`. If
@@ -403,8 +407,8 @@ table — it is the readback D7 owes, and it is recorded on the pins child.
 
 | Stage | Ticket | Blocked by | Delivers |
 | --- | --- | --- | --- |
-| 1 | [MIR-512](https://multica.ai/miran248/issues/MIR-512) | — | This specification, [ADR 0003](../adr/0003-docker-sandboxes-harness.md)'s revision 7, spec 0003's pointer at its `Build and load` clause, and the routes in `docs/specs/README.md` and `docs/README.md`; approved by its pull request merging into `MIR-511`. |
-| 2 | [MIR-515](https://multica.ai/miran248/issues/MIR-515) | — | Every manifest pin at its newest release with its class's pin — the base digest and `base_os` among them, `wrangler`'s tarball URL and checksum among them; the Dockerfile's assertion block covering every key; `image check`'s per-class completeness; `tests/image.sh`'s one line per key; and the operator's readback, its table recorded on this ticket. |
+| 1 | [MIR-512](https://multica.ai/miran248/issues/MIR-512) | — | This specification, [ADR 0003](../adr/0003-docker-sandboxes-harness.md)'s revision 7, spec 0003's pointer at its `Build and load` clause, and the routes to this spec in `docs/specs/README.md` and `docs/README.md`; approved by its pull request merging into `MIR-511`. |
+| 2 | [MIR-515](https://multica.ai/miran248/issues/MIR-515) | — | Every manifest pin at its newest release with its class's pin — the base digest and `base_os` among them, `wrangler`'s tarball URL and checksum among them; the Dockerfile asserting every key; `image check`'s per-class completeness; `tests/image.sh`'s one line per key; and the operator's readback, its table recorded on this ticket. |
 | 3 | [MIR-516](https://multica.ai/miran248/issues/MIR-516) | — | release-please's four files and the seeded version; `next_image_tag` deleted and `image build` tagging `sbx-pi:<version>` from the manifest file; `tests/run.sh`'s tag-shape case; `docs/specs/0001-per-epic-sandbox.md` deleted with the three routes corrected; `image/README.md`'s tag sentence; and `docs/adr/README.md`'s 0003 entry naming the revisions ADR 0003's own status line records, which it has lagged by three. |
 | 4 | [MIR-517](https://multica.ai/miran248/issues/MIR-517) | — | `MIR-511` squashed to `main` with a promotion commit whose type is the version's lever, the integration branch deleted, the checks green at the released head, and both delivery children cited with their merged pull requests. |
 
@@ -422,9 +426,12 @@ The evidence, so the next reader does not re-derive it. `image/manifest.json`
 carries fifty-nine pinned keys across the three classes above — twelve values the
 base template carries, eight downloaded artifacts at five keys each, three
 packages — plus `schema`, `description`, `platforms` and the three probe values,
-which are not pins. `image/Dockerfile`'s assertion block covers every one except
-`base_os` and the `wrangler` artifact — which is why the rule is stated as a
-class rather than as two line fixes.
+which are not pins. The build asserts every one except `base_os`, which is a
+`LABEL` and nothing more, and the `wrangler` artifact, whose version is asserted
+at `:268` while its install at `:231` binds no URL and no checksum — which is
+why the rule is stated as a class rather than as two line fixes. Some assertions
+sit in the closing block and `multica --version` beside its install at `:196`,
+so "asserted" is a property of the build and not of one `RUN`.
 
 `next_image_tag`'s three inputs are visible in its twenty-odd lines: a
 `docker image ls` scrape, the pin file's `image` field, and the highest counter

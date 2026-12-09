@@ -578,12 +578,13 @@ silent hold on the old digest.
 **The build, the load and the pin stay a person's step.** Decision 12's
 host-step list already says so; this revision adds only what that step owes. It
 owes one readback — a live sandbox's toolchain table, diffed against the
-manifest at the commit that was built — in the shape revision 6's operator-state
-record fixed ([spec 0006](../specs/0006-operator-state.md)): dated, attributable,
-one record per read, and a record rather than a check. It lives on the ticket
-that moved the pin, because that ticket survives the integration branch, and it
-is not a file in the tree and not a row of `AGENTS.md`'s operator-state table,
-which is `main`'s GitHub state.
+manifest at the commit that was built — in the shape
+[ADR 0006](0006-the-operator-state-record-lives-in-the-repository.md)
+fixes, whose contract is [spec 0006](../specs/0006-operator-state.md): dated,
+attributable, one record per read, and a record rather than a check. It lives on
+the ticket that moved the pin, because that ticket survives the integration
+branch, and it is not a file in the tree and not a row of `AGENTS.md`'s
+operator-state table, which is `main`'s GitHub state.
 
 **The contract for the retired box leaves the tree.** `docs/specs/0001-per-epic-sandbox.md`
 contracts for `msbx up`, the loopback port block and `msbx dns` — machinery
