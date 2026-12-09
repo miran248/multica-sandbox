@@ -268,7 +268,10 @@ writes nothing.
 and `--check` reports a mismatch as `[missing]` with the observed value and
 exits 1. A value you re-enable is drift: the next `bootstrap` undoes it. To keep
 a capability, change the row in `bin/multica-pi-sbx` in a reviewed diff, or run
-that sandbox on a host this bootstrap does not manage.
+that sandbox on a host this bootstrap does not manage. The `telemetry.disabled`
+row is the one with a cost outside this repository: `sbx` stops sending its
+diagnostics to Docker, so restore that row when you are chasing a support
+thread.
 
 Three of the four take effect at the next daemon start, so the run that writes
 one prints a `[human]` line naming them. Nothing here restarts the daemon — a

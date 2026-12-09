@@ -452,9 +452,10 @@ preflight, the probes and the orphan sweep are unchanged.
 **Four sbx capabilities no run reaches become declared state.** The model server
 (llmman, serving `sbx run --model`), a host browser, SSH agent forwarding, and
 `sbx`'s own telemetry. The launcher's whole `sbx` surface is `login`,
-`env create|exec`, `template load`, `secret`, `policy`, `ls`, `rm`, `prune` and
-`daemon`; no `run`, no browser URL, no SSH verb and no telemetry read exists in
-it. Decision 12's list of host facts gains them: `bootstrap` now asserts four
+`env create|exec`, `template load`, `secret`, `policy`, `ls`, `rm` and `prune`
+— `sbx daemon start` appears only in an error hint, never as an invocation —
+and no `run`, no browser URL, no SSH verb and no telemetry read exists in it.
+Decision 12's list of host facts gains them: `bootstrap` now asserts four
 settings and `--check` reports them, on the same terms as the egress rule and
 the file modes — bootstrap writes, `--check` reports, a repeat run writes
 nothing.

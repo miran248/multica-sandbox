@@ -1,9 +1,6 @@
 # 0003 — Sandbox-native harness: Pi per run in Docker Sandboxes
 
 Status: approved; merged into MIR-332 and released to `main` as `95c9fc9`.
-The eighth amendment ([MIR-504](https://multica.ai/miran248/issues/MIR-504))
-makes the sbx settings a run never uses host state `bootstrap` declares — see
-[Amendment](#amendment--bootstrap-declares-the-sbx-settings-a-run-never-uses).
 The first amendment ([MIR-340](https://multica.ai/miran248/issues/MIR-340))
 renamed the launcher to `multica-pi-sbx` — see
 [Amendment](#amendment--the-launcher-is-multica-pi-sbx); it is approved and
@@ -29,6 +26,9 @@ The seventh amendment ([MIR-483](https://multica.ai/miran248/issues/MIR-483))
 makes the config surface five scopes with one surface set and adds the project
 level — see
 [Amendment](#amendment--the-config-surface-is-five-scopes-with-one-surface-set).
+The eighth amendment ([MIR-504](https://multica.ai/miran248/issues/MIR-504))
+makes the sbx settings a run never uses host state `bootstrap` declares — see
+[Amendment](#amendment--bootstrap-declares-the-sbx-settings-a-run-never-uses).
 Epic: [MIR-332](https://multica.ai/miran248/issues/MIR-332); the first
 amendment's epic is [MIR-340](https://multica.ai/miran248/issues/MIR-340); the
 second amendment's epic is [MIR-357](https://multica.ai/miran248/issues/MIR-357);
@@ -2245,8 +2245,9 @@ writes nothing.
 
 What makes the four worth declaring is that the evidence is not a preference but
 the launcher's own surface. The whole `sbx` surface the launcher uses is
-`login`, `env create|exec`, `template load`, `secret`, `policy`, `ls`, `rm`,
-`prune` and `daemon`. No `run` verb, no browser URL, no SSH verb and no
+`login`, `env create|exec`, `template load`, `secret`, `policy`, `ls`, `rm` and
+`prune`; `sbx daemon start` appears only inside an error hint and is never
+invoked. No `run` verb, no browser URL, no SSH verb and no
 telemetry read appears anywhere in the launcher, and the `--model` in the test
 suite is Pi's flag passed inside the sandbox, not `sbx run --model`. A run
 reaches the model provider through the sandbox's egress proxy with a custom
@@ -2408,7 +2409,7 @@ not.
   is rebuilt or re-pinned.
 - **The sandbox's lifetime and name.** One sandbox per run, a name used once,
   `MULTICA_PI_SBX_KEEP` and the orphan sweep's own rules are untouched.
-- **The daemon's configuration beyond these five values.** This amendment
+- **The daemon's configuration beyond these four values.** This amendment
   declares four settings and reads them back; it changes no other `sbx`
   behaviour and observes no live daemon state.
 - **`bootstrap`'s refusal to rewrite an operator file.** The settings are state
@@ -2481,7 +2482,7 @@ so this is the epic's host ticket and never a lane's acceptance:
 
 | Stage | Ticket | Blocked by | Delivers |
 | --- | --- | --- | --- |
-| 1 | [MIR-505](https://multica.ai/miran248/issues/MIR-505) | — | This amendment, [ADR 0003](../adr/0003-docker-sandboxes-harness.md)'s revision 6, the README's host-setup step and four-key table, and `AGENTS.md`'s restart trap; approved by its pull request merging into `MIR-504`. |
+| 1 | [MIR-505](https://multica.ai/miran248/issues/MIR-505) | — | This amendment, [ADR 0003](../adr/0003-docker-sandboxes-harness.md)'s revision 6, the README's host-setup step and four-key table, `AGENTS.md`'s restart trap, and `docs/README.md`'s bootstrap entry; approved by its pull request merging into `MIR-504`. |
 | 2 | [MIR-506](https://multica.ai/miran248/issues/MIR-506) | — | The launcher: the four settings as one table with their declared values and restart class, `sbx settings get` per key, `set` only on a difference, the `ok`/`added`/`missing` lines in table order, the single `[human]` pending-restart line, `--check`'s failing exit; `tests/fake-sbx`'s `settings` verb with its invocation log and last-set record, and the `tests/run.sh` cases. |
 | 3 | [MIR-507](https://multica.ai/miran248/issues/MIR-507) | — | Host lane `general`: the four values read back on this host, `bootstrap` and `--check` output at the head they ran against, the pending-restart line observed, no llmman listener on `127.0.0.1`, and a real run with forwarding off that fetches and pushes over HTTPS. |
 | 4 | [MIR-508](https://multica.ai/miran248/issues/MIR-508) | — | The release: `MIR-504` squashed to `main`, the integration branch deleted, the check green at the released head, and both delivery children cited with their merged pull requests. |
