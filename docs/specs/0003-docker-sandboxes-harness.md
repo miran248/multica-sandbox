@@ -1,6 +1,9 @@
 # 0003 — Sandbox-native harness: Pi per run in Docker Sandboxes
 
 Status: approved; merged into MIR-332 and released to `main` as `95c9fc9`.
+The eighth amendment ([MIR-504](https://multica.ai/miran248/issues/MIR-504))
+makes the sbx settings a run never uses host state `bootstrap` declares — see
+[Amendment](#amendment--bootstrap-declares-the-sbx-settings-a-run-never-uses).
 The first amendment ([MIR-340](https://multica.ai/miran248/issues/MIR-340))
 renamed the launcher to `multica-pi-sbx` — see
 [Amendment](#amendment--the-launcher-is-multica-pi-sbx); it is approved and
@@ -34,13 +37,15 @@ the third amendment's epic is
 epic is [MIR-470](https://multica.ai/miran248/issues/MIR-470); the fifth and
 sixth amendments' epics are [MIR-470](https://multica.ai/miran248/issues/MIR-470)
 and [MIR-477](https://multica.ai/miran248/issues/MIR-477); the seventh
-amendment's epic is [MIR-483](https://multica.ai/miran248/issues/MIR-483).
+amendment's epic is [MIR-483](https://multica.ai/miran248/issues/MIR-483); the
+eighth amendment's epic is [MIR-504](https://multica.ai/miran248/issues/MIR-504).
 integration: MIR-332. Integration branch: MIR-332. First amendment integration:
 MIR-340; branch MIR-340. Second amendment integration: MIR-357; branch MIR-357.
 Third amendment integration: MIR-409; branch MIR-409. Fourth amendment
 integration: MIR-470; branch MIR-470. Fifth amendment integration: MIR-474;
 branch MIR-474. Sixth amendment integration: MIR-477; branch MIR-477. Seventh
-amendment integration: MIR-483; branch MIR-483.
+amendment integration: MIR-483; branch MIR-483. Eighth amendment integration:
+MIR-504; branch MIR-504.
 Supersedes [ADR 0001](../adr/0001-per-epic-sandbox.md), ADR 0002 (recorded on
 the never-released MIR-270 integration branch) and
 [spec 0001](0001-per-epic-sandbox.md).
@@ -2207,3 +2212,286 @@ release is the final stage and the host readback precedes it, because the
 readback observes the slice at `MIR-483`'s head and the release then promotes
 what was observed. The published set is final before this pull request leaves
 `spec_progress`; nothing is created after the merge that approves it.
+
+## Amendment — bootstrap declares the sbx settings a run never uses
+
+integration: MIR-504; integration branch: MIR-504. Approved when this
+amendment's pull request merges into `MIR-504`. Epic:
+[MIR-504](https://multica.ai/miran248/issues/MIR-504). Decision:
+[ADR 0003](../adr/0003-docker-sandboxes-harness.md), revision 6.
+
+The host carries four `sbx` capabilities no Multica run reaches, and nothing
+declares them off. Two of them are not idle capacity but working processes: the
+model server is llmman — a 443 MB llama.cpp runtime under
+`~/.local/share/llmman`, listening on `127.0.0.1` — and agent forwarding pushes
+the host's SSH agent into every sandbox whether or not a run has a key to use.
+A host browser and `sbx`'s own telemetry are the other two.
+
+All four are config-directory state, so they are hand-applied and nothing
+reports them. `sbx reset` deletes the config directory, which takes the four
+values with it; a fresh host never had them. `bootstrap --check` calls that host
+healthy — the egress rule is in place, the modes are right, the pin is set —
+while `sbx` runs the model server and forwards the agent. That is the defect:
+the host's state is the launcher's to declare, and it is currently the
+operator's to remember.
+
+### Declared host state, not advice
+
+`bootstrap` asserts the four values and `--check` reports them; a mismatch is a
+failed check, not a line an operator may read past. This is the stance the
+egress rule and the file modes already take, and it is the reason the step
+belongs in the launcher: `bootstrap` writes, `--check` reports, and a repeat run
+writes nothing.
+
+What makes the four worth declaring is that the evidence is not a preference but
+the launcher's own surface. The whole `sbx` surface the launcher uses is
+`login`, `env create|exec`, `template load`, `secret`, `policy`, `ls`, `rm`,
+`prune` and `daemon`. No `run` verb, no browser URL, no SSH verb and no
+telemetry read appears anywhere in the launcher, and the `--model` in the test
+suite is Pi's flag passed inside the sandbox, not `sbx run --model`. A run
+reaches the model provider through the sandbox's egress proxy with a custom
+secret, so llmman serves nothing a seat asks for. The four are therefore host
+capacity that exists for a shape of use this workspace does not have — and
+capacity nothing reaches is capacity nobody watches.
+
+### The table
+
+Four rows, one per setting. The declared value is what the host must carry; the
+restart class is when the declared value becomes the daemon's behaviour.
+
+| Setting | Declared value | Takes effect | Why a run does not need it |
+| --- | --- | --- | --- |
+| `model.server.enabled` | `false` | next daemon start | llmman serves `sbx run --model`; the launcher never calls `sbx run` |
+| `browser.enabled` | `false` | immediately | no run opens a host browser URL; the seats are headless |
+| `ssh.agentForwardingEnabled` | `false` | next daemon start | the mount set carries no SSH key and no agent socket |
+| `telemetry.disabled` | `true` | next daemon start | no harness function reads sbx telemetry |
+
+One table in the launcher, iterated: the key, its declared value and its restart
+class are data, and the step walks the list. A fifth key is a row. Four
+hand-written branches is how this becomes the second host entry point the owner
+rejected — four chances to spell one key wrong, four places to edit when the
+surface moves, and nothing a reader can consult to answer "what does this host
+declare".
+
+The one row whose cost is paid outside this repository is `telemetry.disabled`:
+`sbx` stops sending its diagnostics to Docker, so an operator chasing a support
+thread restores that row rather than discovering the change in a thread.
+
+### The reader
+
+The step reads each key with `sbx settings get <key>`, one call per key, and
+compares that answer with the declared value. `sbx settings ls --json` is
+rejected as the reader, with its reason: it is an array of every setting, and
+the launcher's `json_string` helper answers with the first match in the file, so
+an `ls`-based read answers all four keys with one setting's value. The check
+would be green over a host running llmman and forwarding the agent — the defect
+it exists to report, printed as `[ok]` four times.
+
+One call per key is four invocations where one array read would do, and that is
+the price of a reader whose answer is attributable to the key it was asked
+about.
+
+### What enforcement means, and what it costs
+
+Only a difference is written. The step compares the observed value with the
+declared one and issues `sbx settings set` for that key alone, so the step is
+idempotent: a repeat `bootstrap` writes nothing and never toggles a value back
+and forth.
+
+The cost is stated rather than hoped away. A deliberate re-enable is drift, and
+the next `bootstrap` undoes it. An operator who wants a capability has two roads,
+both ordinary: change the row in the launcher in a reviewed diff, which is how a
+declaration moves; or run that sandbox on a host this bootstrap does not manage,
+where the host's state is not this host's declaration. What is not available is
+turning a capability on for one run and having `--check` accept it, because a
+declaration a host may override is not a declaration.
+
+The report-only alternative is rejected with the reason the enforcement is
+chosen: a fresh host, and a host after `sbx reset`, would be debloated only until
+someone remembers, and nothing remembers. That is the bug this closes. A step
+whose output a person must act on is advice, and this report already asserts
+every other host fact rather than printing it for a reader to act on.
+
+### The restart rule
+
+`model.server.enabled`, `ssh.agentForwardingEnabled` and `telemetry.disabled`
+take effect at the next daemon start; `browser.enabled` immediately. No code path
+runs `sbx daemon restart` — not the launcher's, not `bootstrap`'s, not a test's —
+and the reason is the operation rather than the convenience: a restart kills
+every live sandbox, and the host running `bootstrap` is the host running the
+seats. Three sandboxes were live on this host when the slice was filed.
+
+The step therefore reports the pending restart as a host step and the operator
+picks the moment. One `[human]` line, printed when and only when this run wrote a
+key of the restart class: which keys are waiting, that they apply at the next
+daemon start, and that restarting kills every live sandbox. A repeat `bootstrap`
+writes nothing and prints no line, because nothing is waiting on it.
+
+`--check` never fails on a pending restart, and the limit is written here because
+it is the honest boundary of the check. `sbx settings get` reads the stored
+state; the running daemon's values are not observable through it. A red check on
+a host whose declared state is correct is exactly the signal `--check` exists to
+keep — every other row of its report would become suspect — so a green `--check`
+means the host's declared `sbx` state matches, and whether the running daemon has
+picked it up is the operator's restart. The README says the same where the host
+steps live, and `AGENTS.md` carries the trap.
+
+### The report vocabulary
+
+The four lines use tags `report` already emits, in table order, in the bootstrap
+report beside the egress line:
+
+- `[ok]` — the observed value already equals the declared one.
+- `[added]` — this run wrote it.
+- `[missing]` — under `--check`, the observed value differs: the line names the
+  key, the observed value and `` `multica-pi-sbx bootstrap` ``, and sets the
+  failing exit the other host checks share.
+
+They print after the egress line and before the image-pin line, so the four sit
+together under one grep next to every other host fact `bootstrap` owns: the
+credential layout, the egress rule, the four settings, the pin. No line carries a
+credential value — a declared value is `true` or `false`, and so is the observed
+one.
+
+### What stays closed
+
+The four capabilities stay outside a run's surface. Nothing here adds `sbx run`
+to the launcher, opens a host browser from a run, forwards an SSH agent or reads
+`sbx` telemetry: the settings are declared off because nothing asks for them,
+and declaring them is the alternative to growing a feature no seat uses.
+
+No `justfile` and no second host entry point appears beside the launcher. A
+recipe would sit outside `shellcheck` and outside `tests/run.sh`, where the fake
+`sbx` is, so a renamed setting would pass the check and fail on a live host —
+the opposite of what declaring host state buys. The fake `sbx` seam in
+`tests/run.sh` is where a renamed key must fail, and a recipe outside it would
+not.
+
+### User stories
+
+1. As a host operator, I want `bootstrap` to declare the `sbx` settings a run
+   never uses, so that a fresh host is debloated without my remembering a
+   hand-applied override.
+2. As a host operator whose config directory `sbx reset` deleted, I want the next
+   `bootstrap` to restore the declared state, so that a reset costs me no
+   capability declaration I was not told about.
+3. As an operator running `--check` before a run, I want a host running llmman or
+   forwarding an agent to fail the check, so that the report answers "is this
+   host as declared" rather than "has anyone touched anything".
+4. As an operator who re-enabled the browser on purpose, I want the next
+   `bootstrap` to undo it, so that the declaration cannot be silently overridden
+   one host at a time.
+5. As an operator who genuinely wants a capability, I want a reviewed row to be
+   the way to get it, so that enabling it everywhere is a decision.
+6. As an operator bootstrapping a busy host, I want the pending restart reported
+   as my step, so that the launcher never kills the sandboxes my seats are using.
+7. As an operator reading a green `--check`, I want its limit stated where I
+   read it, so that I know the check answers for the stored state and the restart
+   is mine.
+8. As a maintainer, I want the four keys as one table, so that a fifth key is a
+   row and not four branches.
+9. As a maintainer, I want the fake `sbx` to record its `settings` calls, so that
+   "a repeat run writes nothing" is an assertion rather than a reading of the
+   source.
+10. As a reader of the bootstrap report, I want the four lines beside the egress
+    line under one grep, so that every host fact `bootstrap` owns is found in
+    one place.
+
+### What this amendment does not change
+
+- **The egress rule.** One global `**` TCP allow, installed by the same
+  `bootstrap` and reported by the same `--check`; the settings step sits beside
+  it and changes nothing about it.
+- **The mount set, the five scopes and the merge order.** No layer, sidecar or
+  credential directory moves; no path is mounted or unmounted.
+- **The image and the pin.** The image does not carry the launcher, so nothing
+  is rebuilt or re-pinned.
+- **The sandbox's lifetime and name.** One sandbox per run, a name used once,
+  `MULTICA_PI_SBX_KEEP` and the orphan sweep's own rules are untouched.
+- **The daemon's configuration beyond these five values.** This amendment
+  declares four settings and reads them back; it changes no other `sbx`
+  behaviour and observes no live daemon state.
+- **`bootstrap`'s refusal to rewrite an operator file.** The settings are state
+  `sbx` owns, reached through `sbx settings set`; no layer, sidecar or
+  credential directory is written by this step.
+- **`AGENTS.md`'s operator-state section.** Repository and project settings stay
+  operator state a person applies and no run writes. The four here are host
+  state the launcher's own `bootstrap` declares, which is the distinction the
+  two sections exist to keep apart.
+
+### Testing this amendment
+
+The seams are the ones the repository already has: the launcher's process
+boundary, where `tests/fake-sbx` answers every `sbx` invocation, and the
+filesystem. No new seam is added — `tests/fake-sbx` gains a verb, not a level.
+
+That verb is `settings`: `get <key>` answers with the value the fixture declares,
+every `set` is appended to an invocation log, and the last set value is recorded,
+so "wrote it once" and "wrote nothing" are different assertions over the same
+files. The suite then asserts:
+
+- a host whose four values already match prints four `ok` lines in table order
+  and invokes no `settings set`;
+- a host with one differing value prints `added` for that key alone, invokes
+  exactly one `set`, and a second `bootstrap` invokes none;
+- under `--check` a differing value prints `missing` naming the observed value
+  and the bootstrap command, and the run exits 1; a matching host exits 0;
+- the four lines sit between the egress line and the image-pin line, in table
+  order;
+- one `[human]` line follows a write to a restart-class key and names only the
+  keys that were written; no line appears on a repeat run, and `--check` neither
+  prints it nor fails on it;
+- no bootstrap case hands `daemon restart` to `sbx`, proved from the fake's
+  invocation log rather than by grepping the source.
+
+`shellcheck` runs over the CI file list and no new shell file joins it: the
+launcher stays the only linted shell that grows, and `tests/fake-sbx` was always
+in the list. `tests/image.sh` is unchanged, because the image does not carry the
+launcher.
+
+### What only the host can confirm
+
+A sandboxed lane can neither create a nested sandbox nor reach the host's `sbx`,
+so this is the epic's host ticket and never a lane's acceptance:
+
+- **Stage 3, lane `host: general`** — the four values read back with
+  `sbx settings get` on this host; `bootstrap` and `bootstrap --check` at the
+  head they ran against; the `[human]` pending-restart line observed on the run
+  that writes a restart-class key, and the post-restart effect recorded if the
+  operator has started the daemon by then; no listener for llmman on
+  `127.0.0.1`; and a real run with forwarding off whose `origin` is an HTTPS URL
+  and whose fetch and push both work — the observation the SSH row rests on,
+  which is an argument from the mount set until it is read back.
+
+### Out of scope
+
+- Any `sbx` setting beyond the four. A fifth row is a decision with its own
+  evidence, not this slice's.
+- Observing the running daemon's live values. `settings get` reads the stored
+  state; a live-value probe is not in this slice, and the restart rule states the
+  limit instead of guessing at one.
+- `sbx reset`'s behaviour. `bootstrap` restores the declared state after a reset;
+  it does not prevent one.
+- A `justfile`, a `host/` script or any second host entry point.
+- Anything the launcher does with `sbx run`, a browser URL, an SSH socket or
+  telemetry — none of them exist in a run, and this slice keeps it that way
+  rather than growing a feature no seat uses.
+
+### Proposed breakdown (MIR-504)
+
+| Stage | Ticket | Blocked by | Delivers |
+| --- | --- | --- | --- |
+| 1 | [MIR-505](https://multica.ai/miran248/issues/MIR-505) | — | This amendment, [ADR 0003](../adr/0003-docker-sandboxes-harness.md)'s revision 6, the README's host-setup step and four-key table, and `AGENTS.md`'s restart trap; approved by its pull request merging into `MIR-504`. |
+| 2 | [MIR-506](https://multica.ai/miran248/issues/MIR-506) | — | The launcher: the four settings as one table with their declared values and restart class, `sbx settings get` per key, `set` only on a difference, the `ok`/`added`/`missing` lines in table order, the single `[human]` pending-restart line, `--check`'s failing exit; `tests/fake-sbx`'s `settings` verb with its invocation log and last-set record, and the `tests/run.sh` cases. |
+| 3 | [MIR-507](https://multica.ai/miran248/issues/MIR-507) | — | Host lane `general`: the four values read back on this host, `bootstrap` and `--check` output at the head they ran against, the pending-restart line observed, no llmman listener on `127.0.0.1`, and a real run with forwarding off that fetches and pushes over HTTPS. |
+| 4 | [MIR-508](https://multica.ai/miran248/issues/MIR-508) | — | The release: `MIR-504` squashed to `main`, the integration branch deleted, the check green at the released head, and both delivery children cited with their merged pull requests. |
+
+The stage barrier is the platform's; no child carries a manual blocker. The host
+readback precedes the release because it observes the slice at `MIR-504`'s head
+and the release then promotes what was observed.
+
+There is no image child. The image does not carry the launcher, so a slice that
+changes `bin/multica-pi-sbx` and its tests rebuilds and re-pins nothing; if the
+readback finds the image must move, stage 3 records it and stage 4 carries it.
+The published set is final before this pull request leaves `spec_progress`;
+nothing is created after the merge that approves it.

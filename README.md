@@ -231,9 +231,10 @@ On a fresh host:
    credential in the host keychain. Add a read-scoped access token as the
    keychain item so the launcher renews the session (see
    [Session renewal](#session-renewal)).
-3. `multica-pi-sbx bootstrap` again — verify the login and add the one global
-   `**` TCP egress rule. A repeat run reads the existing active rule and adds no
-   duplicate. `--check` reports the same host state without changing anything.
+3. `multica-pi-sbx bootstrap` again — verify the login, add the one global
+   `**` TCP egress rule, and declare the four sbx settings a run never uses. A
+   repeat run reads the existing active rule and adds no duplicate. `--check`
+   reports the same host state without changing anything.
    Without `--repo` it lays out the checkout it runs from; pass `--repo
    <owner>/<repo>` (repeatable) for another repository. `workspaces/` and
    `projects/` are created either way; pass `--workspace <uuid>` (or set
@@ -251,6 +252,30 @@ On a fresh host:
    move is one call, `multica runtime profile update <profile-id>` with
    `--command-name "$HOME/bin/multica-pi-sbx"`; the id, type, enabled state and
    the agent bindings are unchanged, so the seats stay online.
+
+The four settings sit beside the credential layout, on the same terms: they are
+host state, `bootstrap` writes them, `--check` reports them, and a repeat run
+writes nothing.
+
+| Setting | Declared value | Takes effect | Why a run does not need it |
+| --- | --- | --- | --- |
+| `model.server.enabled` | `false` | next daemon start | llmman serves `sbx run --model`; the launcher never calls `sbx run` |
+| `browser.enabled` | `false` | immediately | no run opens a host browser URL; the seats are headless |
+| `ssh.agentForwardingEnabled` | `false` | next daemon start | the mount set carries no SSH key and no agent socket |
+| `telemetry.disabled` | `true` | next daemon start | no harness function reads sbx telemetry |
+
+`bootstrap` writes only a value that differs, so a repeat run changes nothing,
+and `--check` reports a mismatch as `[missing]` with the observed value and
+exits 1. A value you re-enable is drift: the next `bootstrap` undoes it. To keep
+a capability, change the row in `bin/multica-pi-sbx` in a reviewed diff, or run
+that sandbox on a host this bootstrap does not manage.
+
+Three of the four take effect at the next daemon start, so the run that writes
+one prints a `[human]` line naming them. Nothing here restarts the daemon — a
+restart kills every live sandbox — so the moment is yours. `--check` stays green
+through it: `sbx settings get` reads the stored state, so a green check means the
+host's declared sbx state matches, and whether the running daemon has picked it
+up is the restart you have not taken yet.
 
 `bootstrap` performs the `sbx` install non-interactively (`brew` on macOS,
 `sudo -n` for the Ubuntu script); it prints the command only when that is not
