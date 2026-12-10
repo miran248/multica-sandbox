@@ -144,10 +144,11 @@ service's environment, which is a stated limit.
 
 The group is readable without creating a sandbox. `multica-pi-sbx env --print
 --json` names every `env:` key and the four tool configuration paths with the
-credential scope that supplied each, prints a proxied name's declared placeholder
-— or, for a built-in source, the name alone — marked `proxied` instead of its
-value, and answers with the `sbx` daemon stopped: it reads files and calls no
-`sbx` verb. The host seat's shell gets the values from
+credential scope that supplied each, prints a sidecar name's declared placeholder
+or names a built-in service by its service name with `proxied` instead of a value,
+and answers with the `sbx` daemon stopped: it reads files and calls no `sbx`
+verb. `--print` names the default rendering, so `env --print --json` is
+`env --json`. The host seat's shell gets the values from
 `~/bin/multica-dsh`, which exports the paths and the layer `env:` values and no
 proxied name at all — there is no proxy on the host to substitute a placeholder.
 
@@ -226,7 +227,7 @@ multica-pi-sbx --mode rpc --no-session ...  # model discovery, answered from the
 multica-pi-sbx image build|load|pin|show  # build, load, pin, print the pin
 multica-pi-sbx bootstrap [--check] [--workspace <uuid>] [--project <uuid>] [--repo <owner>/<repo>]...
                                           # host setup and the credential layout
-multica-pi-sbx env [--print|--json|--export] [--workspace <uuid>] [--project <uuid>] \
+multica-pi-sbx env [--print] [--json|--export] [--workspace <uuid>] [--project <uuid>] \
                    [--repo <owner>/<repo>] [--role kube|aws|gcloud]
                                           # the group a run of this scope would carry, with no sandbox and no sbx call
 multica-dsh [harness args...]             # the Dsh seat's command: export the group, exec the harness

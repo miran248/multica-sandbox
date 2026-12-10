@@ -2555,7 +2555,7 @@ any secret.
 ### The readback verb
 
 ```
-multica-pi-sbx env [--print|--json|--export]
+multica-pi-sbx env [--print] [--json|--export]
                    [--workspace <uuid>] [--project <uuid>] [--repo <owner>/<repo>]
                    [--role kube|aws|gcloud]
 ```
@@ -2585,16 +2585,25 @@ ordinary answer, and a typo'd id stays `bootstrap --check`'s job, which reports
 every scope path it resolved. A verb that refused would be run inside command
 substitutions, where a refusal reads as "no names" and hides the typo anyway.
 
-The three output modes are one resolution and three renderings:
+The three renderings are one resolution, and the grammar says which one applies:
 
-- `--print` is the default: one `NAME=VALUE` line per name, name-sorted, with a
-  value as the layer declares it. It is what a person reads.
-- `--json` is what the parity read compares: an object naming the resolved scope
-  and one entry per name, each carrying its value and the credential scope that
-  supplied it.
+- `--print` is the default rendering: one `NAME=VALUE` line per name,
+  name-sorted, with a value as the layer declares it, and one
+  `service <name> (proxied)` line per built-in service after them. It is what a
+  person reads.
+- `--json` is what the parity read compares: an object naming the resolved scope,
+  one entry in `names` per name, each carrying its value and the credential scope
+  that supplied it, and one entry in `services` per built-in service.
 - `--export` prints `export NAME=<shell-quoted value>` for the names that carry a
   value, so `eval "$(multica-pi-sbx env --export)"` composes a shell without a
   second reader.
+
+`--print` names the default and composes with a machine mode, so
+`env --print --json` is `env --json`: the machine mode selects the rendering and
+naming the default changes nothing. `--json` and `--export` are the two machine
+modes and are mutually exclusive — one resolution, one rendering — so naming both
+is refused with the usage line and a failing exit. Every read of the group, human
+or machine, is therefore one invocation of one verb.
 
 ```json
 {
@@ -2606,6 +2615,9 @@ The three output modes are one resolution and three renderings:
   "names": [
     { "name": "KUBECONFIG", "value": "<absolute path>", "scope": "repo", "proxied": false },
     { "name": "CLOUDFLARE_API_TOKEN", "value": "<declared placeholder>", "scope": "workspace", "proxied": true }
+  ],
+  "services": [
+    { "service": "github", "scope": "repo", "proxied": true }
   ]
 }
 ```
@@ -2614,21 +2626,29 @@ The four path names are the launcher's own: `KUBECONFIG`, `AWS_CONFIG_FILE`,
 `AWS_SHARED_CREDENTIALS_FILE` and `CLOUDSDK_CONFIG`, each for the most specific
 scope that carries its directory and for no other, exactly as the run overlay
 emits them. `--role kube|aws|gcloud` narrows the answer to one role's names and
-the scope that supplied its directory; a role with no directory contributes
-nothing and is named on stderr like any other absent scope.
+the scope that supplied its directory; it also suppresses the service list, which
+belongs to no role. A role with no directory contributes nothing and is named on
+stderr like any other absent scope.
 
-**A proxied name prints its placeholder and never its value.** A name a
-`.secrets.yaml` sidecar declares is rendered with the `placeholder:` that entry
-declares and `"proxied": true`, because that placeholder is exactly what the
-sandbox holds. A name the built-in `github` source injects is rendered with
-`"proxied": true` and no placeholder: the layer declares the source and the
-binding domains, the platform's kit supplies the variable name and the sentinel,
-so the readback names the variable and does not invent a value for it —
-`--print` writes that name alone, `--json` carries it with no value, and
-`--export` omits both classes, because a placeholder exported into a host shell
-is a value that fails at the far end. The readback never opens a sidecar's source
-at all: it reads the entry's `env:` name and its `placeholder:`, so a value that
-is not read cannot be printed on any flag or any error path. That is a property of
+**A proxied credential is reported, never resolved**, and it comes in two
+classes because the host carries two different declarations.
+
+- **A sidecar's name** appears in `names` with the `placeholder:` that entry
+  declares and `"proxied": true`, because that placeholder is exactly what the
+  sandbox holds. `--print` renders it `NAME=<placeholder>`.
+- **A built-in service** appears in `services` by its service name, with the
+  credential scope that declares it and `"proxied": true`. The layer `bootstrap`
+  writes declares `secrets: github: command: …` and
+  `bindings: github: apiKey: domains:` and no `env:`/`placeholder:` pair, and the
+  sandbox's variable name and sentinel are the platform kit's; the readback
+  invokes no `sbx` verb, so it cannot read them and does not invent them. It
+  reports the service, which is what the layer does declare. `--print` writes one
+  `service github (proxied)` line.
+
+`--export` omits both classes, because a placeholder exported into a host shell is
+a value that fails at the far end. The readback never opens a sidecar's source at
+all: it reads the entry's `env:` name and its `placeholder:`, so a value that is
+not read cannot be printed on any flag or any error path. That is a property of
 the code rather than a promise in the document, and the suite asserts it as a
 negative.
 
@@ -2651,12 +2671,13 @@ daemon's transcript is the harness's own.
 
 Two rules bound what it exports:
 
-- **A proxied name is not exported**, not even as a placeholder. Inside a sandbox
+- **A proxied credential is not exported**, not even as a placeholder, and a
+  built-in service contributes nothing to the child environment. Inside a sandbox
   the placeholder is substituted by the proxy at the far end; on the host there is
   no proxy, so an exported placeholder is a token that authenticates nothing and
   is indistinguishable from a real one until the request fails. `env --print`
-  names it with `"proxied": true` and the seat reports the name and the scope that
-  supplies it instead of carrying a value.
+  reports the sidecar name or the service with `"proxied": true`, and the seat
+  records the name and the scope that supplies it instead of carrying a value.
 - **The four path names are exported for the roles that have a directory**, on
   the same most-specific-scope rule as the readback and the run overlay, so a
   repository `kube/` beneath a project `kube/` is neither exported nor reachable
@@ -2667,8 +2688,8 @@ A missing scope does not stop the seat. Where `env` names it on stderr and exits
 predates the credential layer, and a wrapper that refused to start would take the
 workspace's triage and host lane offline over a layer it could not read. A
 missing `~/bin/dsh` is the one refusal — one line on stderr naming the path and
-the bootstrap command, exit 1 — because a harness that is not there must never
-look like a run that did nothing.
+the host's DSH install, which this amendment does not own, exit 1 — because a
+harness that is not there must never look like a run that did nothing.
 
 ### `bootstrap` owns the install
 
@@ -2751,8 +2772,8 @@ credential does this scope carry".
 3. As the host seat, I want the four tool configuration paths exported, so that
    `kubectl`, `aws` and `gcloud` answer from the scope that owns them without
    flags.
-4. As the host seat, I want a proxied name marked rather than injected, so that I
-   never spend a call on a placeholder that cannot authenticate.
+4. As the host seat, I want a proxied credential marked rather than injected, so
+   that I never spend a call on a placeholder that cannot authenticate.
 5. As the host seat, I want the wrapper to be my profile's command and to end as
    my harness ends, so that the seat behaves as it always did, with the group.
 6. As an operator, I want `bootstrap` to install the wrapper and `--check` to
@@ -2791,9 +2812,10 @@ environment it received.
 - A value a fixture sidecar declares appears in no output: not in `--print`, not
   in `--json`, not in `--export`, and not in the stderr of a failing case. This
   is a negative assertion over a literal the fixture owns.
-- `--json` names the credential scope that supplied each name, and marks a
-  proxied name `"proxied": true` with its declared placeholder; `--export` omits
-  every proxied name.
+- `--json` names the credential scope that supplied each name, marks a sidecar
+  name `"proxied": true` with its declared placeholder, and reports a built-in
+  service in `services` by its service name; `--export` omits every proxied name
+  and every service, and `--print --json` gives the same answer as `--json`.
 - A missing workspace id, project id, checkout or role directory contributes
   nothing to stdout, is named on stderr and exits 0; `--role` narrows the answer
   to one role's names.
@@ -2801,8 +2823,9 @@ environment it received.
   not by reading the source — which is the same assertion that a stopped daemon
   is not the verb's problem.
 - `multica-dsh` gives the child the layer names and the four path names, gives it
-  no proxied name, and leaves the wrapper's status and signal equal to the
-  child's: a harness exiting 3 and a harness killed by `SIGTERM` are two cases.
+  no proxied credential of either class, and leaves the wrapper's status and
+  signal equal to the child's: a harness exiting 3 and a harness killed by
+  `SIGTERM` are two cases.
 - `bootstrap` writes the wrapper when it is absent or differs, writes nothing on a
   repeat run, and `--check` reports `[ok]` for a match and `[missing]` for an
   absent or stale file with a failing exit.
@@ -2847,7 +2870,7 @@ or its `~/bin`, so this is the epic's host ticket and never a lane's acceptance:
 | Stage | Ticket | Blocked by | Delivers |
 | --- | --- | --- | --- |
 | 1 | [MIR-524](https://multica.ai/miran248/issues/MIR-524) | — | This amendment, [ADR 0008](../adr/0008-the-credential-group-is-readable-outside-a-sandbox.md) and its index row, the two glossary terms, the README *Commands* and *Host setup* rows, `AGENTS.md`'s trap for the injected set, the catalog paragraph stated; approved by its pull request merging into `MIR-523`. |
-| 2 | [MIR-525](https://multica.ai/miran248/issues/MIR-525) | — | The launcher's `env` verb: the three modes, the lenient scope rule, the placeholder-only rule for proxied names, the four path names, and the suite's cases over `tests/fake-sbx`. |
+| 2 | [MIR-525](https://multica.ai/miran248/issues/MIR-525) | — | The launcher's `env` verb: the three renderings and their grammar, the lenient scope rule, the two proxied classes (`names` and `services`), the four path names, and the suite's cases over `tests/fake-sbx`. |
 | 3 | [MIR-526](https://multica.ai/miran248/issues/MIR-526) | — | `bin/multica-dsh`, `bootstrap`'s install and `--check` line, the CI `shellcheck` list, and the propagation and refusal cases. |
 | 4 | [MIR-527](https://multica.ai/miran248/issues/MIR-527) | — | The two lines in the catalog's `general` role, and the catalog page that cites them. |
 | 5 | [MIR-528](https://multica.ai/miran248/issues/MIR-528) | — | The sandbox release: `MIR-523` squashed to `main`, integration branch deleted, the check green at the released head, stages 2 and 3 cited. |

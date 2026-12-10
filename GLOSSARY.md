@@ -23,11 +23,13 @@ per-run **sandbox**, and the `msbx` service box is retired.
   creates a sandbox; the wrapper delegates the merge and creates none.
 - **env readback** — `multica-pi-sbx env --print`: the credential group resolved
   for one scope — the global → workspace → project → repository merge, the four
-  tool configuration paths, and a proxied name's declared placeholder or, for a
-  built-in source, the name alone — printed with no sandbox and no `sbx` call, so
-  it answers with the daemon stopped. A
+  tool configuration paths, and a proxied credential reported rather than
+  resolved — a sidecar name with its declared placeholder, a built-in service by
+  its service name — printed with no sandbox and no `sbx` call, so it answers with
+  the daemon stopped. A
   missing scope is silent on stdout, named on stderr, and exits 0. `--json`
-  carries the supplying scope beside each name; `--export` omits proxied names.
+  carries the supplying scope beside each name; `--export` omits proxied names
+  and services, and `--print` names the default rendering rather than a mode.
 - **Run overlay** — the `sbxenv.yaml` the launcher generates for one run,
   outside every checkout: the sandbox name, the mount set, the image pin and
   the run's environment. It is the last layer of the global → workspace →
