@@ -13,15 +13,16 @@ This file is the repository's memory of executable facts, traps and routes; agen
 
 ## How to check a change
 
-The check is `shellcheck` over the file list in `.github/workflows/ci.yml` plus
-`tests/run.sh` and `tests/image.sh`. None of the three needs Docker, `sbx` or a
-sandbox, so a change is verifiable wherever it is written. A new shell file is
-unlinted until that list names it. `shellcheck` is this repository's own
+The check is `shellcheck` over the shell files this repository owns —
+`bin/multica-pi-sbx`, `bin/multica-dsh`, `image/entrypoint.sh`, `tests/run.sh`,
+`tests/image.sh`, `tests/fake-sbx`, `tests/fake-multica` and `tests/fake-docker`
+— plus `tests/run.sh` and `tests/image.sh`. None of the three needs Docker, `sbx`
+or a sandbox, so a change is verifiable wherever it is written. A new shell file
+is unlinted until this list names it. `shellcheck` is this repository's own
 declaration: it is `.tool-versions`' `shellcheck 0.10.0`, and a run installs it
-before the agent starts, so a local check installs nothing. `ci` installs that
-declared version too, rather than taking the runner's: the runner's is not the
-pin, and a check that passes on one version and fails on the other proves
-nothing.
+before the agent starts, so a local check installs nothing. There is no CI
+workflow to repeat the run ([ADR 0009](docs/adr/0009-the-repository-runs-no-ci.md)):
+the local run, on the pin, is the check.
 `bin/multica-pi-sbx --probe` and a real sandbox from the pinned image are the
 delivery and release steps, not the check.
 
@@ -123,7 +124,7 @@ description, output schema and constrained-sampling declaration.
   shipping, and a second extension is a spec change plus a Dockerfile
   assertion — not a file dropped into an agent dir. `tests/image.sh` names the
   baseline file list whole; a change that adds, moves or retires a file there
-  edits that list or fails CI.
+  edits that list or fails `tests/image.sh`.
 - **The host seat differs.** `dsh`'s bash tool takes `workdir` itself; this
   extension is what gives the sandboxed lanes the same lever.
 
@@ -203,7 +204,7 @@ section that fixes it:
 | --- | --- | --- |
 | **Allow auto-merge** | off | *Repository prerequisites*; *Edge cases* — "Auto-merge stays off" |
 | **Automatically delete head branches** | on | *Repository prerequisites*; *Edge cases* — "Branch cleanup" |
-| **Require branches to be up to date** on `main` | on, inside a carrier that also requires `launcher` | *Repository prerequisites*; *Requiring an up-to-date head on `main`*; *Release order*; *Live acceptance* — "no serialization" |
+| **Require branches to be up to date** on `main` | on, inside a carrier that also selects the check — this repository ships no workflow to select one from since [ADR 0009](docs/adr/0009-the-repository-runs-no-ci.md) | *Repository prerequisites*; *Requiring an up-to-date head on `main`*; *Release order*; *Live acceptance* — "no serialization" |
 | this repository bound to its Factory project | a `github_repo` resource whose URL is this repository | *Promotion and the exit rule* — a ticket's `Repo:` resolves against the project's resource repository; *Live acceptance* — a project with a repository resource |
 
 The guide's other prerequisite is the integration branch, and it is
@@ -218,16 +219,22 @@ On `main` alone, with the operator's own credentials:
 - **Carrier** — a branch protection rule on `main`, or a branch ruleset
 targeting `main` with its enforcement active. Either satisfies the requirement;
 use the one the repository already carries rather than converting it.
-- **Required check** — `launcher`, the single job of this repository's workflow
-`ci` (`.github/workflows/ci.yml`) and the check run GitHub reports for a pull
-request into `main`. Requiring the workflow's *name*, `ci`, matches no check run
-and leaves every pull request into `main` waiting for a status that never
-arrives.
-- **Switch** — *Require branches to be up to date before merging*, on:
-`required_status_checks.strict` on a protection rule,
-`strict_required_status_checks_policy` on a ruleset. A carrier that requires the
-check without it leaves a behind branch mergeable, and *Release order* loses its
-carrier for "behind".
+- **Required check** — none. This repository ships no workflow ([ADR
+0009](docs/adr/0009-the-repository-runs-no-ci.md)); the check is the local run,
+and GitHub has no check run to select. A carrier that requires a context no
+check run reports leaves every pull request into `main` waiting for a status
+that never arrives.
+- **Retire the carrier that names one** — ruleset `28832674`
+(`main-required-checks`) still requires the `launcher` context the deleted
+workflow reported, so it blocks every pull request into `main`. The same person
+removes it: `gh api -X DELETE
+repos/miran248/multica-sandbox/rulesets/28832674`.
+- **Switch** — *Require branches to be up to date before merging* lives inside
+*Require status checks to pass*: `required_status_checks.strict` on a protection
+rule, `strict_required_status_checks_policy` on a ruleset. A carrier with no
+check selected enforces nothing, so with no check to select the switch cannot be
+set, and *Release order* has no carrier for "behind". The last read records that
+as an operator delta, not as a step waiting to be applied.
 - **Scope and lane** — `main` alone, as above; lane `host: human`.
 
 The step is account-level, so no run writes a repository or organization setting
@@ -261,17 +268,20 @@ requirement is absent.
 
 | Read at (UTC) | Repository | Allow auto-merge | Delete head branches | Up-to-date on `main` | Applied by | Project binding | Read by |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| `2026-12-05T20:23:16Z` | `miran248/multica-sandbox` | off | on | absent — protection `404 Branch not protected`, `rules/branches/main` `[]`, `rulesets` `[]` | — | present — `91e0e1f6-ae63-49b8-be57-0f93e45bfa07`, labelled `multica-sandbox` | `MIR-464`'s Implementer run |
+| `2026-12-10T19:49:20Z` | `miran248/multica-sandbox` | off | on | present — protection `404 Branch not protected`; `rules/branches/main` carries ruleset `28832674` requiring `launcher` with `strict_required_status_checks_policy: true`; retired by [ADR 0009](docs/adr/0009-the-repository-runs-no-ci.md), and the next read is taken after its removal | not recorded — ruleset created `2026-12-05T21:43:31+01:00`, after `MIR-464`'s read; the API names no setter | present — `91e0e1f6-ae63-49b8-be57-0f93e45bfa07`, labelled `multica-sandbox` | `general`, `MIR-569` |
 
-The up-to-date requirement is absent on the read above, so it is an **operator
-delta**: the setting is named, both endpoints were read, the lane is
-`host: human`, and it is reported with the read. It is never a park, never a hold
-on a green merge, and never a write a run attempts.
+The read above still finds the carrier the deleted workflow needed; the step
+above removes it, and the read that replaces this row is taken after that
+removal. That next read reports the up-to-date requirement **absent**, so it is
+an **operator delta**: the setting is named, both endpoints were read, the lane
+is `host: human`, and it is reported with the read. It is never a park, never a
+hold on a green merge, and never a write a run attempts.
 
 ### What this repository never does about it
 
-- **No settings check in `ci`** — a workflow reading repository or organization
-settings needs an administrative credential, and the guide verifies nothing.
+- **No settings check in a workflow** — a workflow reading repository or
+organization settings needs an administrative credential, and the guide
+verifies nothing.
 - **No read at sync or launch time** — nothing in `bin/`, `tests/` or `image/`
 reads a repository setting, and the check stays offline.
 - **No simulated branch protection in a test or a test double** — it would assert
@@ -346,7 +356,8 @@ a probe variant.
   that a seed happened, never which image produced it, so a corrected file
   never reaches the seats that have run longest.
 - Check extension code against the pinned package's own types, not a stub: a
-  stub accepts a field or a hook the API never sends, and the defect passes CI.
+  stub accepts a field or a hook the API never sends, and the defect passes the
+  check.
 - Name every consumer of a value a change retires: survey the whole
   repository, not only the files the change edits, and prove the removal on the
   real check — a retired manifest key stayed required by the launcher's own
