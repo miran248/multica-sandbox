@@ -2408,10 +2408,26 @@ ensure_file() {
 # every seat's harness names, so replacing it stays the operator's cutover step,
 # while this file is inert without a harness and must be the version that matches
 # the launcher beside it (spec 0003's ninth amendment).
+#
+# Run from `~/bin/multica-pi-sbx`, the launcher's own install, the source and the
+# destination are one file: there is no second copy to compare content against
+# and nothing to copy from. Identity is then the whole report -- present with
+# mode 0755 is `[ok]`, absent is `[missing]` naming the checkout whose `bin/`
+# carries the companion -- and bootstrap never copies a file onto itself.
 bootstrap_wrapper() {
     bw_src=$(dirname "$0")/multica-dsh
     bw_dst=$HOME/bin/multica-dsh
-    if [ -f "$bw_dst" ] && cmp -s "$bw_src" "$bw_dst" 2>/dev/null; then
+    bw_same=0
+    if [ "$bw_src" = "$bw_dst" ] || { [ -f "$bw_src" ] && [ "$bw_src" -ef "$bw_dst" ]; }; then
+        bw_same=1
+    fi
+    bw_match=0
+    if [ -f "$bw_dst" ]; then
+        if [ "$bw_same" = 1 ] || cmp -s "$bw_src" "$bw_dst" 2>/dev/null; then
+            bw_match=1
+        fi
+    fi
+    if [ "$bw_match" = 1 ]; then
         bw_mode=$(portable_mode "$bw_dst" 2>/dev/null) || bw_mode=
         if [ "$bw_mode" = "755" ]; then
             report ok "$bw_dst 0755"
@@ -2425,6 +2441,14 @@ bootstrap_wrapper() {
         fi
         chmod 755 "$bw_dst" || die "cannot set mode 0755 on $bw_dst"
         report fixed "$bw_dst 0755"
+        return 0
+    fi
+    # Nothing that is not the destination itself: this run cannot install the
+    # companion, so it is named and the run fails at the end rather than aborting
+    # here, where the egress, settings and pin reports have not printed yet.
+    if [ "$bw_same" = 1 ]; then
+        report missing "$bw_dst; run \`$NAME bootstrap\` from the checkout carrying \`bin/multica-dsh\`"
+        BOOTSTRAP_FAIL=1
         return 0
     fi
     if [ "$CHECK" = 1 ]; then
@@ -2915,7 +2939,10 @@ cmd_bootstrap() {
     if [ "$SBX_READY" != 1 ]; then
         exit 1
     fi
-    if [ "$CHECK" = 1 ] && [ "$BOOTSTRAP_FAIL" = 1 ]; then
+    # A difference --check found is a failing run, and so is the one step
+    # bootstrap cannot perform at all: the wrapper with no copy to install from.
+    # The reports above have printed either way.
+    if [ "$BOOTSTRAP_FAIL" = 1 ]; then
         exit 1
     fi
     exit 0

@@ -93,7 +93,7 @@ new_case() {
     unset SBX_POLICY_ALLOW_FAIL SBX_POLICY_ERROR
     unset SBX_SETTINGS_ERROR SBX_SETTINGS_SET_FAIL SBX_SETTINGS_SET_FAIL_KEY SBX_SETTINGS_EMPTY
     unset SBX_LOGIN_ERROR SBX_LOGIN_MARKER SBX_LOGIN_STDIN
-    unset DSH_MODE DSH_STATUS
+    unset DSH_MODE DSH_STATUS RUN_BIN
     unset FAKE_KEYCHAIN_ACCOUNT FAKE_KEYCHAIN_TOKEN FAKE_KEYCHAIN_LOG
     unset MULTICA_PI_SBX_KEYCHAIN_SERVICE MULTICA_PI_SBX_KEYCHAIN_ACCOUNT
     FAKE_KEYCHAIN_LOG=$CASE/keychain.log
@@ -455,7 +455,7 @@ run_in() {
         SBX_DOCKER_PLATFORM="${SBX_DOCKER_PLATFORM:-}" \
         SBX_BUILD_DIGEST="${SBX_BUILD_DIGEST:-}" \
         SBX_BUILD_FAIL="${SBX_BUILD_FAIL:-0}" \
-            "$LAUNCHER" "$@" > "$CASE/out" 2> "$CASE/err" < "$RUN_STDIN"
+            "${RUN_BIN:-$LAUNCHER}" "$@" > "$CASE/out" 2> "$CASE/err" < "$RUN_STDIN"
     )
     printf '%s' "$?" > "$CASE/status"
 }
@@ -3248,13 +3248,23 @@ EOF
 # received, so what the assertions read is the child's view.
 
 case_wrapper_install() {
-    # Absent: --check names the path and the command that writes it, and writes
-    # nothing itself.
+    # Absent: --check names the path and the command that writes it, writes
+    # nothing itself, and is the only check that fails -- so the failing exit is
+    # the wrapper's rather than the fixture host's.
     new_case wrapper_check_absent
+    run_in "$HOME" bootstrap
+    assert_status 0
+    rm -f "$HOME/bin/multica-dsh"
     run_in "$HOME" bootstrap --check
     assert_status 1
     assert_report missing "$HOME/bin/multica-dsh; run \`multica-pi-sbx bootstrap\`"
     assert_file_absent "$HOME/bin/multica-dsh"
+    others=$(grep -F '[missing]' "$CASE/out" | grep -vcF "$HOME/bin/multica-dsh")
+    if [ "$others" = 0 ]; then
+        ok "the wrapper is the only failed check"
+    else
+        not_ok "the failing exit is not the wrapper's: $(cat "$CASE/out")"
+    fi
 
     # bootstrap writes the launcher's companion, mode 0755, and a repeat run
     # writes nothing: the install is the content, not the act.
@@ -3304,6 +3314,40 @@ case_wrapper_install() {
     assert_status 0
     assert_report fixed "$HOME/bin/multica-dsh 0755"
     assert_mode "$HOME/bin/multica-dsh" 755
+
+    # Run from the launcher's own install -- README's host setup step 4, and the
+    # invocation stage 7's drill makes. The companion's source and destination are
+    # then one file: nothing can be compared or copied, so an absent wrapper is
+    # named with the checkout carrying it, the reports after it still print, and
+    # the run fails at the end instead of aborting on a copy onto itself.
+    new_case wrapper_installed_launcher
+    mkdir -p "$HOME/bin"
+    cp "$LAUNCHER" "$HOME/bin/multica-pi-sbx"
+    chmod 755 "$HOME/bin/multica-pi-sbx"
+    RUN_BIN=$HOME/bin/multica-pi-sbx
+    run_in "$HOME" bootstrap
+    unset RUN_BIN
+    assert_status 1
+    assert_report missing "$HOME/bin/multica-dsh; run \`multica-pi-sbx bootstrap\` from the checkout carrying \`bin/multica-dsh\`"
+    assert_file_absent "$HOME/bin/multica-dsh"
+    assert_report added "egress: global network allow ** over tcp"
+    assert_report added "settings: telemetry.disabled=true"
+    assert_report next "no image pin; run \`multica-pi-sbx image build\` before a run"
+
+    # Present and executable is the whole report from here: there is no second
+    # copy to differ from, and no bootstrap run rewrites it.
+    cp "$WRAPPER" "$HOME/bin/multica-dsh"
+    chmod 755 "$HOME/bin/multica-dsh"
+    RUN_BIN=$HOME/bin/multica-pi-sbx
+    run_in "$HOME" bootstrap --check
+    unset RUN_BIN
+    assert_status 0
+    assert_report ok "$HOME/bin/multica-dsh 0755"
+    RUN_BIN=$HOME/bin/multica-pi-sbx
+    run_in "$HOME" bootstrap
+    unset RUN_BIN
+    assert_status 0
+    assert_report ok "$HOME/bin/multica-dsh 0755"
 }
 
 case_wrapper() {
@@ -3360,6 +3404,23 @@ case_wrapper() {
     run_wrapper "$HOME/work/repo"
     unset DSH_MODE
     assert_status 143
+
+    # A launcher that is there and fails is named, and the seat still starts: an
+    # older launcher without the verb, or a read that died, would otherwise leave
+    # the seat with an empty group and no lead.
+    mv "$HOME/bin/multica-pi-sbx" "$CASE/launcher-link"
+    cat > "$HOME/bin/multica-pi-sbx" <<'EOF'
+#!/bin/sh
+exit 1
+EOF
+    chmod 755 "$HOME/bin/multica-pi-sbx"
+    run_wrapper "$HOME/work/repo"
+    assert_status 0
+    assert_err_contains "env --export\` failed"
+    assert_err_contains "no credential name reached this run"
+    assert_file_exists "$CASE/dsh.env"
+    rm -f "$HOME/bin/multica-pi-sbx"
+    mv "$CASE/launcher-link" "$HOME/bin/multica-pi-sbx"
 
     # A missing harness is the one refusal: one stderr line naming the path, exit
     # 1, and nothing started.

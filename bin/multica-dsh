@@ -43,7 +43,14 @@ HARNESS=$HOME/bin/dsh
 launcher=$(dirname "$0")/multica-pi-sbx
 
 if [ -x "$launcher" ]; then
-    names=$("$launcher" env --export) || names=
+    if ! names=$("$launcher" env --export); then
+        # The launcher is there and its read failed: an older launcher without
+        # the verb, or a read that died. Named, because a seat that starts with
+        # an empty group and no line is a search with no lead in it.
+        printf "%s: \`%s env --export\` failed, so no credential name reached this run\n" \
+            "$NAME" "$launcher" >&2
+        names=
+    fi
     eval "$names"
 else
     printf "%s: no launcher at %s, so no credential name reached this run; install the launcher beside this file, as \`multica-pi-sbx bootstrap\` wrote this one\n" \
