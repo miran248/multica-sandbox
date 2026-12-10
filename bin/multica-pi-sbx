@@ -23,7 +23,9 @@
 # (`--mode rpc --no-session`, run from a probe directory with no run context)
 # answers from the same pin, so the thinking level a run declares is checked
 # against the catalog the image actually ships. `gc [--dry-run]` sweeps the
-# sandboxes a crashed launcher left behind.
+# sandboxes a crashed launcher left behind, and `env` prints the credential group
+# one scope resolves -- with no sandbox, no pin and no `sbx` verb (spec 0003's
+# ninth amendment).
 #
 # The contract is docs/specs/0003-docker-sandboxes-harness.md; the vocabulary is
 # GLOSSARY.md.
@@ -84,6 +86,8 @@ usage: multica-pi-sbx [--workspace <uuid>] [--project <uuid>] [harness args...]
        multica-pi-sbx image check | verify | show | pin
        multica-pi-sbx bootstrap [--check] [--workspace <uuid>] [--project <uuid>]
               [--repo <owner>/<repo>]...
+       multica-pi-sbx env [--print] [--json|--export] [--workspace <uuid>]
+              [--project <uuid>] [--repo <owner>/<repo>] [--role kube|aws|gcloud]
 
 A run resolves the workspace, the project, the ticket and the run, creates one
 Docker Sandbox named sbx-<project>-<ticket>-<run8>, registers the custom proxy
@@ -107,6 +111,19 @@ per-repository credential layout. --check reports the same host state without
 changing it. The only interactive step is `sbx login`; every other host step is
 scriptable. Three of the four settings apply at the next `sbx daemon start` and
 bootstrap reports that rather than restarting a daemon that runs live sandboxes.
+
+env prints the credential group one scope resolves -- the global, workspace,
+project and repository `env:` values, the four tool configuration paths at the
+most specific scope that carries each directory, and a proxied credential
+reported rather than resolved -- without creating a sandbox, reading the image
+pin or calling any sbx verb, so it answers with the daemon stopped. --print is
+the default rendering and names it, so `env --print --json` is `env --json`;
+--json and --export are the two machine modes and are mutually exclusive. A
+proxied name prints its declared placeholder (a built-in service prints
+`service <name> (proxied)`) and --export omits it: a sidecar's value is never
+printed. A missing workspace, project, checkout or role is named on stderr,
+contributes nothing to stdout and exits 0, because the verb is a reader and a
+typo'd id is `bootstrap --check`'s report.
 EOF
 }
 
@@ -2863,6 +2880,413 @@ cmd_bootstrap() {
     exit 0
 }
 
+# -------------------------------------------------------- the env readback ----
+#
+# `env` prints the credential group a run of one scope would be built from --
+# the global -> workspace -> project -> repository merge, the four tool
+# configuration paths, and a proxied credential reported rather than resolved --
+# without creating a sandbox, reading the image pin or calling any `sbx` verb, so
+# it answers with the daemon stopped and on a host that has never run one (spec
+# 0003's ninth amendment; ADR 0008).
+#
+# It resolves the scope with the launcher's own functions -- scope_reverse,
+# scope_dirs, credential_scope, origin_slug and normalize_repo_arg -- so the verb
+# and a run cannot answer differently about the same host.
+#
+# It is a reader, not a gate: a missing workspace, project, checkout or role is
+# named on stderr, contributes nothing to stdout and exits 0. A refusal would be
+# read as "no names" inside a command substitution, which hides the typo, and a
+# typo'd id is `bootstrap --check`'s report to make.
+#
+# The three renderings are one resolution. `--print` is the default and names the
+# default, so `env --print --json` is `env --json`; `--json` and `--export` are
+# the two machine modes and are mutually exclusive.
+#
+# A proxied credential -- a sidecar entry's `env:` name, or a built-in service a
+# layer declares under `secrets:` -- is reported, never resolved: the readback
+# reads an entry's `env:` and its `placeholder:` and never its source, so a value
+# it does not read cannot be printed on any flag or any error path. The declared
+# placeholder is what a sandbox holds; `--export` omits every proxied name,
+# because a placeholder exported into a host shell is a value that fails at the
+# far end.
+
+# env_workspace sets WORKSPACE_ID from --workspace or MULTICA_WORKSPACE_ID. An
+# absent or malformed id is a named non-answer rather than the refusal a run
+# makes: the workspace layer is keyed by it, so it is named on stderr and left
+# out of the merge.
+env_workspace() {
+    ew_raw=${ENV_WORKSPACE:-}
+    if [ -z "$ew_raw" ]; then
+        ew_raw=${MULTICA_WORKSPACE_ID:-}
+    fi
+    WORKSPACE_ID=
+    if [ -z "$ew_raw" ]; then
+        note "no workspace layer: MULTICA_WORKSPACE_ID is unset and no --workspace <uuid> was given"
+        return 0
+    fi
+    ew_id=$(printf '%s' "$ew_raw" | LC_ALL=C tr '[:upper:]' '[:lower:]')
+    if ! uuid_ok "$ew_id"; then
+        note "no workspace layer: the identity '$ew_raw' is not a UUID, and a typo'd id is \`$NAME bootstrap --check\`'s report"
+        return 0
+    fi
+    WORKSPACE_ID=$ew_id
+}
+
+# env_project sets PROJECT_ID on the workspace's terms: a project layer is
+# optional, so an absent or malformed id names the gap and merges nothing. A run
+# is silent about an absent project; the readback names it because the question
+# asked here is which scope supplied what.
+env_project() {
+    ep_raw=${ENV_PROJECT:-}
+    if [ -z "$ep_raw" ]; then
+        ep_raw=${MULTICA_PROJECT_ID:-}
+    fi
+    PROJECT_ID=
+    if [ -z "$ep_raw" ]; then
+        note "no project layer: MULTICA_PROJECT_ID is unset and no --project <uuid> was given"
+        return 0
+    fi
+    ep_id=$(printf '%s' "$ep_raw" | LC_ALL=C tr '[:upper:]' '[:lower:]')
+    if ! uuid_ok "$ep_id"; then
+        note "no project layer: the identity '$ep_raw' is not a UUID, and a typo'd id is \`$NAME bootstrap --check\`'s report"
+        return 0
+    fi
+    PROJECT_ID=$ep_id
+}
+
+# env_repo sets slug from --repo, or from the working directory's origin through
+# origin_slug's normalization -- the same key a run's repository layer resolves
+# from, so the verb reads the checkout it is run in without being told.
+env_repo() {
+    slug=
+    if [ -n "${ENV_REPO:-}" ]; then
+        slug=$(normalize_repo_arg "$ENV_REPO")
+        return 0
+    fi
+    er_origin=$(git -C "$workdir" config --get remote.origin.url 2>/dev/null) || er_origin=
+    if [ -z "$er_origin" ]; then
+        note "no checkout: $workdir has no origin remote and no --repo <owner>/<repo> was given, so no repository layer is read"
+        return 0
+    fi
+    slug=$(origin_slug "$er_origin")
+    if [ -z "$slug" ]; then
+        note "no repository layer: the checkout's origin '$er_origin' names no repository"
+    fi
+}
+
+# env_name records one name the answer carries once, with the scope that
+# supplied it and whether it is proxied. The first writer wins, and the writers
+# run in the run overlay's own order -- the four path names, then a sidecar's
+# placeholders, then the layers most specific scope first -- so a name appears
+# once and the merge never inverts.
+env_name() {
+    if grep -Fqx "$1" "$ENV_NAMES"; then
+        return 0
+    fi
+    printf '%s\n' "$1" >> "$ENV_NAMES"
+    printf '%s%s%s%s%s%s%s\n' "$1" "$SEP" "$2" "$SEP" "$3" "$SEP" "$4" >> "$ENV_ROWS"
+}
+
+# env_role_names records the four tool configuration paths, each for the most
+# specific scope that carries its directory and for no other: the same rule and
+# the same names the run overlay emits. A role no scope carries is named on
+# stderr -- it contributes no name, and the reason it contributes none is what a
+# seat asking "why is AWS_CONFIG_FILE missing" needs.
+env_role_names() {
+    for ern_role in kube aws gcloud; do
+        if [ -n "$ENV_ROLE" ] && [ "$ENV_ROLE" != "$ern_role" ]; then
+            continue
+        fi
+        ern_scope=$(credential_scope "$ern_role")
+        if [ -z "$ern_scope" ]; then
+            note "no $ern_role credential directory in any resolved scope, so no $ern_role path is named"
+            continue
+        fi
+        ern_root=$(scope_dirs "$ern_scope")
+        case "$ern_role" in
+            kube)
+                env_name KUBECONFIG "$ern_root/kube/config" "$ern_scope" 0
+                ;;
+            aws)
+                env_name AWS_CONFIG_FILE "$ern_root/aws/config" "$ern_scope" 0
+                env_name AWS_SHARED_CREDENTIALS_FILE "$ern_root/aws/credentials" "$ern_scope" 0
+                ;;
+            gcloud)
+                env_name CLOUDSDK_CONFIG "$ern_root/gcloud" "$ern_scope" 0
+                ;;
+        esac
+    done
+}
+
+# env_sidecar_names records the `env:` name each custom proxy service declares,
+# with its declared placeholder. The scopes are walked most specific first, so a
+# service two sidecars declare resolves to the more specific one, exactly as the
+# run's registration resolves it. Only `env:` and `placeholder:` are read: the
+# entry's source is never opened, so this function cannot print a value it does
+# not read.
+env_sidecar_names() {
+    esn_seen=$(make_temp) || die "cannot create a temporary file"
+    : > "$esn_seen"
+    for esn_scope in $(scope_reverse); do
+        esn_sidecar=$(scope_sidecar "$esn_scope")
+        [ -n "$esn_sidecar" ] || continue
+        esn_raw=$(make_temp) || die "cannot create a temporary file"
+        sidecar_entries "$esn_sidecar" > "$esn_raw"
+        esn_service=
+        esn_env=
+        esn_placeholder=
+        while IFS=$SEP read -r esn_line_service esn_key esn_value || [ -n "$esn_line_service" ]; do
+            [ -n "$esn_line_service" ] || continue
+            if [ "$esn_line_service" != "$esn_service" ]; then
+                env_sidecar_entry
+                esn_service=$esn_line_service
+                esn_env=
+                esn_placeholder=
+            fi
+            case "$esn_key" in
+                env) esn_env=$(unquote "$esn_value") ;;
+                placeholder) esn_placeholder=$(unquote "$esn_value") ;;
+            esac
+        done < "$esn_raw"
+        env_sidecar_entry
+        rm -f "$esn_raw"
+    done
+    rm -f "$esn_seen"
+}
+
+# env_sidecar_entry records the service the caller accumulated and marks it seen,
+# so the last entry a sidecar holds is flushed like the rest and a broader
+# sidecar's repeat of the name is ignored.
+env_sidecar_entry() {
+    [ -n "${esn_service:-}" ] || return 0
+    if grep -Fqx "$esn_service" "$esn_seen"; then
+        return 0
+    fi
+    printf '%s\n' "$esn_service" >> "$esn_seen"
+    [ -n "$esn_env" ] || return 0
+    env_name "$esn_env" "$esn_placeholder" "$esn_scope" 1
+}
+
+# env_layer_names records the `env:` values the layers declare, most specific
+# scope first and each name once, so the order a run merges in is the order here:
+# a name the repository layer declares carries the repository's value.
+env_layer_names() {
+    for eel_scope in $(scope_reverse); do
+        eel_layer=$(scope_layer "$eel_scope")
+        [ -n "$eel_layer" ] || continue
+        [ -f "$eel_layer" ] || continue
+        eel_env=$(make_temp) || die "cannot create a temporary file"
+        extract_block "$eel_layer" env > "$eel_env"
+        while IFS= read -r eel_row; do
+            eel_name=$(printf '%s' "$eel_row" \
+                | sed -n 's/^  \([A-Za-z_][A-Za-z0-9_]*\):.*/\1/p')
+            [ -n "$eel_name" ] || continue
+            eel_value=$(printf '%s' "$eel_row" \
+                | sed -e 's/^  [A-Za-z_][A-Za-z0-9_]*:[[:space:]]*//')
+            env_name "$eel_name" "$(unquote "$eel_value")" "$eel_scope" 0
+        done < "$eel_env"
+        rm -f "$eel_env"
+    done
+}
+
+# env_services records the built-in proxy services the layers declare, most
+# specific scope first. It reports the service the layer declares and invents
+# neither the sandbox's variable name nor its sentinel: those are the platform
+# kit's, and reading them would mean a verb this reader never calls.
+env_services() {
+    esrv_seen=$(make_temp) || die "cannot create a temporary file"
+    esrv_names=$(make_temp) || die "cannot create a temporary file"
+    : > "$esrv_seen"
+    for esrv_scope in $(scope_reverse); do
+        esrv_layer=$(scope_layer "$esrv_scope")
+        [ -n "$esrv_layer" ] || continue
+        collect_services "$esrv_layer" secrets > "$esrv_names"
+        while IFS= read -r esrv_name; do
+            [ -n "$esrv_name" ] || continue
+            if grep -Fqx "$esrv_name" "$esrv_seen"; then
+                continue
+            fi
+            printf '%s\n' "$esrv_name" >> "$esrv_seen"
+            printf '%s%s%s\n' "$esrv_name" "$SEP" "$esrv_scope" >> "$ENV_SERVICES"
+        done < "$esrv_names"
+    done
+    rm -f "$esrv_seen" "$esrv_names"
+}
+
+# env_shell_quote prints VALUE as one single-quoted shell word, so an eval of an
+# export line yields the layer's value rather than words split on its spaces.
+env_shell_quote() {
+    printf "'%s'" "$(printf '%s' "$1" | sed -e "s/'/'\\\\''/g")"
+}
+
+env_json_string() {
+    printf '"%s"' "$(json_escape "$1")"
+}
+
+# env_json_nullable prints a scope member: the id or slug when it resolved, and
+# an explicit null when it did not, so a machine read never mistakes absence for
+# an empty string.
+env_json_nullable() {
+    if [ -z "$1" ]; then
+        printf 'null'
+    else
+        env_json_string "$1"
+    fi
+}
+
+env_json_bool() {
+    if [ "$1" = 1 ]; then
+        printf 'true'
+    else
+        printf 'false'
+    fi
+}
+
+env_print() {
+    while IFS=$SEP read -r epr_name epr_value _ _; do
+        printf '%s=%s\n' "$epr_name" "$epr_value"
+    done < "$ENV_SORTED"
+    while IFS=$SEP read -r epr_service _; do
+        printf 'service %s (proxied)\n' "$epr_service"
+    done < "$ENV_SERVICES"
+}
+
+# env_export prints only the names that carry a value: a proxied name is left
+# out rather than exported as its placeholder, and a service contributes nothing
+# to a shell.
+env_export() {
+    while IFS=$SEP read -r eex_name eex_value _ eex_proxied; do
+        [ "$eex_proxied" = 0 ] || continue
+        printf 'export %s=%s\n' "$eex_name" "$(env_shell_quote "$eex_value")"
+    done < "$ENV_SORTED"
+}
+
+env_json() {
+    printf '{"scope":{"workspace":%s,"project":%s,"repo":%s},"names":[' \
+        "$(env_json_nullable "$WORKSPACE_ID")" \
+        "$(env_json_nullable "$PROJECT_ID")" \
+        "$(env_json_nullable "$slug")"
+    ej_sep=
+    while IFS=$SEP read -r ej_name ej_value ej_scope ej_proxied; do
+        printf '%s{"name":%s,"value":%s,"scope":%s,"proxied":%s}' \
+            "$ej_sep" "$(env_json_string "$ej_name")" "$(env_json_string "$ej_value")" \
+            "$(env_json_string "$ej_scope")" "$(env_json_bool "$ej_proxied")"
+        ej_sep=,
+    done < "$ENV_SORTED"
+    printf '],"services":['
+    ej_sep=
+    while IFS=$SEP read -r ej_service ej_scope; do
+        printf '%s{"service":%s,"scope":%s,"proxied":true}' \
+            "$ej_sep" "$(env_json_string "$ej_service")" "$(env_json_string "$ej_scope")"
+        ej_sep=,
+    done < "$ENV_SERVICES"
+    printf ']}\n'
+}
+
+cmd_env() {
+    ENV_JSON=0
+    ENV_EXPORT=0
+    ENV_ROLE=
+    # The launcher's leading flags are the fallbacks, so `--workspace <uuid> env`
+    # and `env --workspace <uuid>` agree, as they do for bootstrap.
+    ENV_WORKSPACE=${LAUNCHER_WORKSPACE:-}
+    ENV_PROJECT=${LAUNCHER_PROJECT:-}
+    ENV_REPO=
+    while [ "$#" -gt 0 ]; do
+        case "$1" in
+            # --print names the default rendering; the grammar lets it precede or
+            # follow a machine mode without changing the answer.
+            --print) : ;;
+            --json) ENV_JSON=1 ;;
+            --export) ENV_EXPORT=1 ;;
+            --role)
+                [ "$#" -ge 2 ] || { usage >&2; exit 2; }
+                ENV_ROLE=$2
+                shift
+                ;;
+            --role=*) ENV_ROLE=${1#--role=} ;;
+            --workspace)
+                [ "$#" -ge 2 ] || { usage >&2; exit 2; }
+                ENV_WORKSPACE=$2
+                shift
+                ;;
+            --workspace=*) ENV_WORKSPACE=${1#--workspace=} ;;
+            --project)
+                [ "$#" -ge 2 ] || { usage >&2; exit 2; }
+                ENV_PROJECT=$2
+                shift
+                ;;
+            --project=*) ENV_PROJECT=${1#--project=} ;;
+            --repo)
+                [ "$#" -ge 2 ] || { usage >&2; exit 2; }
+                ENV_REPO=$2
+                shift
+                ;;
+            --repo=*) ENV_REPO=${1#--repo=} ;;
+            -h|--help)
+                usage
+                return 0
+                ;;
+            *)
+                usage >&2
+                exit 2
+                ;;
+        esac
+        shift
+    done
+    # One resolution, one rendering: naming both machine modes is refused rather
+    # than resolved by an order the reader would have to know.
+    if [ "$ENV_JSON" = 1 ] && [ "$ENV_EXPORT" = 1 ]; then
+        usage >&2
+        exit 2
+    fi
+    case "$ENV_ROLE" in
+        ''|kube|aws|gcloud) ;;
+        *)
+            usage >&2
+            exit 2
+            ;;
+    esac
+
+    # The readback is run from the checkout it reads, and it reads no image pin
+    # and no run state: the working directory is the only input it takes from the
+    # host layout.
+    workdir=$(pwd -P)
+    env_workspace
+    env_project
+    env_repo
+
+    ENV_ROWS=$(make_temp) || die "cannot create a temporary file"
+    ENV_NAMES=$(make_temp) || die "cannot create a temporary file"
+    ENV_SERVICES=$(make_temp) || die "cannot create a temporary file"
+    ENV_SORTED=$(make_temp) || die "cannot create a temporary file"
+    trap 'rm -f "$ENV_ROWS" "$ENV_NAMES" "$ENV_SERVICES" "$ENV_SORTED"' EXIT
+    : > "$ENV_ROWS"
+    : > "$ENV_NAMES"
+    : > "$ENV_SERVICES"
+
+    env_role_names
+    # A role read is that role's names and nothing beside them: the layers' own
+    # values, the sidecars' names and the service list all belong to the whole
+    # group, which is what a question without --role asks for.
+    if [ -z "$ENV_ROLE" ]; then
+        env_sidecar_names
+        env_layer_names
+        env_services
+    fi
+
+    LC_ALL=C sort "$ENV_ROWS" > "$ENV_SORTED"
+    LC_ALL=C sort -o "$ENV_SERVICES" "$ENV_SERVICES"
+
+    if [ "$ENV_JSON" = 1 ]; then
+        env_json
+    elif [ "$ENV_EXPORT" = 1 ]; then
+        env_export
+    else
+        env_print
+    fi
+}
+
 # ---------------------------------------------------------------- image ----
 
 sha256_ok() {
@@ -3648,6 +4072,10 @@ case "${1:-}" in
     bootstrap)
         shift
         cmd_bootstrap "$@"
+        ;;
+    env)
+        shift
+        cmd_env "$@"
         ;;
     image)
         shift
