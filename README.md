@@ -310,6 +310,22 @@ through it: `sbx settings get` reads the stored state, so a green check means th
 host's declared sbx state matches, and whether the running daemon has picked it
 up is the restart you have not taken yet.
 
+Every `sbx` invocation the launcher makes runs under one durable temporary root,
+`$XDG_STATE_HOME/sbx/tmp` (`~/.local/state/sbx/tmp` by default), mode 0700.
+`bootstrap` creates it and `--check` reports it `[ok]`, `[missing]` or `[fix]`;
+every run reuses it and no run removes it, and a run that finds it absent stops
+before any `sbx` verb and names `multica-pi-sbx bootstrap`. It is the `TMPDIR`
+the launcher hands `sbx`, so a daemon auto-started from a run inherits a
+directory that outlives the task: `sbx` derives a `command:` credential's
+workdir from the resolving process's `$TMPDIR` and never creates it, so a
+per-task directory there breaks every `github` resolve once that task ends. The
+restart you take by hand inherits your shell's `TMPDIR`, so take it with the root
+exported (`TMPDIR="${XDG_STATE_HOME:-$HOME/.local/state}/sbx/tmp" sbx daemon
+restart`); nothing starts, stops or restarts the daemon for you. The launcher's
+own scratch files (`multica-pi-sbx.XXXXXX`) live under that root too and are
+still removed on exit and on a signal — the removal, not the location, is what
+keeps them temporary.
+
 `bootstrap` performs the `sbx` install non-interactively (`brew` on macOS,
 `sudo -n` for the Ubuntu script); it prints the command only when that is not
 available. `sbx login` is the only interactive step; every other host step is

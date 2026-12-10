@@ -6,6 +6,11 @@
 # failure without a microVM:
 #
 #   SBX_LOG, SBX_EXEC_LOG, SBX_RM_LOG, SBX_PRUNE_LOG   invocation logs
+#   SBX_ENV_LOG      one line per invocation recording the environment the
+#                    launcher handed sbx: `TMPDIR=<value> scratch=<path|->`, the
+#                    path being the launcher's own scratch file it left in
+#                    TMPDIR while this verb ran, so the durable root is read
+#                    from the process boundary rather than from the source
 #   SBX_SECRET_LOG    `sbx secret` invocations, registration and removal
 #   SBX_LIST          names printed by `sbx ls`
 #   SBX_LS_ERROR      if set, `sbx ls` fails with this stderr
@@ -46,6 +51,21 @@ set -u
 
 log=${SBX_LOG:?SBX_LOG is not set}
 printf '%s\n' "$*" >> "$log"
+
+# The launcher's TMPDIR and its own scratch file as this invocation sees them.
+# The first `sbx` verb a run makes is the `ls` that can auto-start the daemon,
+# and it runs while the launcher's stderr temp file exists, so the scratch path
+# is what proves the launcher's mktemp ran under the exported root.
+if [ -n "${SBX_ENV_LOG:-}" ]; then
+    scratch=-
+    for cand in "${TMPDIR:-/tmp}"/multica-pi-sbx.*; do
+        if [ -e "$cand" ]; then
+            scratch=$cand
+            break
+        fi
+    done
+    printf 'TMPDIR=%s scratch=%s\n' "${TMPDIR:-<unset>}" "$scratch" >> "$SBX_ENV_LOG"
+fi
 
 # The canned model catalog `pi --mode rpc` answers with: the two responses the
 # platform's discovery probe asks for, carrying the level map the table lacks.

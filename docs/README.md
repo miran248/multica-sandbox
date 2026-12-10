@@ -41,8 +41,11 @@
   — `model.server.enabled=false`, `browser.enabled=false`,
   `ssh.agentForwardingEnabled=false` and `telemetry.disabled=true`, written only
   when they differ and reported by `--check`, with their restart classes in
-  [README.md](../README.md#host-setup) — and creates the credential layout: the
-  global layer, the per-repository layers with their `kube/`, `aws/` and `gcloud/`
+  [README.md](../README.md#host-setup); creates the durable temp root
+  `$XDG_STATE_HOME/sbx/tmp` (0700) that every `sbx` call runs under, on the same
+  terms and reported by the same `--check`; and creates the credential layout:
+  the global layer, the per-repository layers with their `kube/`, `aws/` and
+  `gcloud/`
   directories and the built-in `github` proxy source, and `workspaces/` and
   `projects/` beside them. Given a workspace id — from `--workspace` or
   `MULTICA_WORKSPACE_ID` — it also scaffolds that workspace's layer and its
