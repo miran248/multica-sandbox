@@ -34,6 +34,11 @@ the credential group readable outside a sandbox: the launcher's `env` readback
 verb, the `multica-dsh` host wrapper `bootstrap` installs, and the seat text that
 answers a missing name — see
 [Amendment](#amendment--the-credential-group-is-readable-outside-a-sandbox).
+The tenth amendment ([MIR-509](https://multica.ai/miran248/issues/MIR-509)) gives
+the launcher's `sbx` invocations one durable temporary root, so a daemon
+auto-started from a run cannot inherit a directory that dies with the task that
+started it — see
+[Amendment](#amendment--the-launchers-sbx-calls-carry-a-durable-temp-root).
 Epic: [MIR-332](https://multica.ai/miran248/issues/MIR-332); the first
 amendment's epic is [MIR-340](https://multica.ai/miran248/issues/MIR-340); the
 second amendment's epic is [MIR-357](https://multica.ai/miran248/issues/MIR-357);
@@ -44,14 +49,16 @@ sixth amendments' epics are [MIR-470](https://multica.ai/miran248/issues/MIR-470
 and [MIR-477](https://multica.ai/miran248/issues/MIR-477); the seventh
 amendment's epic is [MIR-483](https://multica.ai/miran248/issues/MIR-483); the
 eighth amendment's epic is [MIR-504](https://multica.ai/miran248/issues/MIR-504);
-the ninth amendment's epic is [MIR-523](https://multica.ai/miran248/issues/MIR-523).
+the ninth amendment's epic is [MIR-523](https://multica.ai/miran248/issues/MIR-523);
+the tenth amendment's epic is [MIR-509](https://multica.ai/miran248/issues/MIR-509).
 integration: MIR-332. Integration branch: MIR-332. First amendment integration:
 MIR-340; branch MIR-340. Second amendment integration: MIR-357; branch MIR-357.
 Third amendment integration: MIR-409; branch MIR-409. Fourth amendment
 integration: MIR-470; branch MIR-470. Fifth amendment integration: MIR-474;
 branch MIR-474. Sixth amendment integration: MIR-477; branch MIR-477. Seventh
 amendment integration: MIR-483; branch MIR-483. Eighth amendment integration:
-MIR-504; branch MIR-504. Ninth amendment integration: MIR-523; branch MIR-523.
+MIR-504; branch MIR-504. Ninth amendment integration: MIR-523; branch MIR-523. Tenth
+amendment integration: MIR-509; branch MIR-509.
 Supersedes [ADR 0001](../adr/0001-per-epic-sandbox.md) and ADR 0002 (recorded on
 the never-released MIR-270 integration branch). Spec 0001's contract for the
 `msbx` box is retired with that machinery, as
@@ -2883,3 +2890,256 @@ install comes from the released head. It is a drill — platform evidence and no
 diff — so it completes on its timeline, not on a merge. The published set is final
 before this pull request leaves `spec_progress`; nothing is created after the
 merge that approves it.
+
+## Amendment — the launcher's `sbx` calls carry a durable temp root
+
+integration: MIR-509; integration branch: MIR-509. Approved when this
+amendment's pull request merges into `MIR-509`. Epic:
+[MIR-509](https://multica.ai/miran248/issues/MIR-509), whose D1–D5 are the
+decision this amendment states as the contract.
+
+A `github` command credential stopped resolving on this host, so every `git push`
+from every run failed with `could not read Username for 'https://github.com'`.
+The token was not the fault. `sbx` builds the working directory it runs a
+`command:` source in from the `$TMPDIR` of the process that resolves it, and
+requires that directory to exist without ever creating it. On this host the
+resolving process is the `sbx` daemon; the daemon was auto-started by an `sbx`
+call made inside a Multica task, so it inherited that task's per-task `TMPDIR`;
+the runtime deleted the directory when the task ended; and every resolve since
+has failed on the missing path. Nothing in this repository writes that path —
+the `github` source is the bare line `command: gh auth token` with no workdir,
+and the launcher's only `sbx secret` write, `set-custom`, carries none either.
+What the launcher owns is the environment it hands over with the call that can
+start the daemon.
+
+So the contract gains one host fact and one export: a durable temporary root
+under the host's own state, created by `bootstrap`, reported by `--check`, and
+exported as `TMPDIR` for every process the launcher runs `sbx` in. The half only
+`sbx` can fix is recorded here as this repository's request upstream, and no
+diff here attempts it.
+
+### The durable temp root
+
+One directory, `$XDG_STATE_HOME/sbx/tmp` (`~/.local/state/sbx/tmp` when
+`XDG_STATE_HOME` is unset), mode 0700, existing across runs and removed by
+nobody:
+
+- **It is the launcher's own state root, one path below it.** `runs/`,
+  `agents/` and `image.json` already live under `$XDG_STATE_HOME/sbx`; the root
+  is `tmp/` beside them. That is host state this repository already owns, so the
+  root inherits the state root's rules instead of adding a second host location.
+- **It is outside every checkout and outside the mount set.** The mount set is
+  closed and enumerates the agent dir, not `sbx/` whole, so `tmp/` reaches no
+  sandbox and no sandbox can write it.
+- **It is not the operating system's temporary directory.** `/tmp` is where a
+  per-task `TMPDIR` lands and where an age-based cleaner prunes; the host's own
+  state directory is neither. A directory a daemon must stat tomorrow cannot
+  live in the one directory the platform rotates.
+- **It is under `$HOME`, at the mode only its owner uses.** The `sbx` daemon is
+  a host process running as the operator, so it must be able to enter the
+  directory and read nothing else's: 0700 under the operator's own state is
+  exactly that. A root outside `$HOME`, or one shared between users, would need
+  a privilege the daemon does not have.
+
+`bootstrap` creates it as part of the host layout and `--check` reports it, on
+the terms the rest of the layout already uses: a repeat run writes nothing, and
+`--check` reports `[ok]` for the directory at 0700, `[missing]` when it is
+absent and `[fix]` with the observed mode when it is not 0700, with the failing
+exit the layout's other checks share. A missing root is the same class of drift
+as a missing credential file, not a run's accident.
+
+A run does not create it. The launcher resolves the root and exports it as
+`TMPDIR` for its own process before its first `sbx` call — the call that can
+auto-start the daemon — and a run that finds the root absent stops there, naming
+`multica-pi-sbx bootstrap`, before any `sbx` verb runs. Exporting an absent
+directory, or falling back to the inherited `TMPDIR`, would hand over the very
+path this amendment removes; a run that cannot name a durable root has nothing
+better to hand a daemon. The export reaches no sandbox: the run overlay carries
+the `MULTICA_*` allowlist and nothing else, so a sandbox's own temporary
+directory stays the sandbox's.
+
+The launcher's own scratch files stay run-scoped. `make_temp` creates them with
+`mktemp "${TMPDIR:-/tmp}/multica-pi-sbx.XXXXXX"`, which after the export is the
+durable root, and every exit path that already removes them still does — normal
+exit, `INT`, `TERM` and `HUP`. The removal, not the location, is what keeps them
+temporary, and a run killed outright leaves one behind exactly as it did under
+`/tmp`. The `${TMPDIR:-/tmp}` fallback is dead once the export precedes the
+first `mktemp`; a code path that reaches `mktemp` before the export is a defect,
+and the suite asserts every scratch file lands under the root.
+
+### What the trap was
+
+`sbx`'s applied record for the failing sandbox declares the credential's
+workdir as `fresh host temporary directory`, and a resolve failed with
+`create credential command working directory: stat /tmp/multica-task-1200564979:
+no such file or directory`. The daemon that resolved it had been started by an
+`sbx` call from inside a Multica task and carried that task's `TMPDIR`; the
+runtime deleted the task's directory when the task ended; the daemon kept the
+path in its environment and stat'd it on every resolve from then on. The CLI
+reproduces it outside any sandbox and any daemon — `TMPDIR=<missing directory>
+sbx secret set-custom … --command 'printf probe'` fails at the identical step —
+which is what makes it `sbx`'s mechanism rather than a state file this
+repository can repair. The failure is immediate, not a refresh expiry: MIR-507's
+sandbox was applied at `18:29:18Z` and its first resolve failed at
+`18:29:18.748Z`. The full record is the epic's
+([MIR-509](https://multica.ai/miran248/issues/MIR-509)).
+
+### No daemon lifecycle in code
+
+No code path in this repository starts, stops or restarts the daemon — not the
+launcher, not `bootstrap`, not a test — because a restart kills every live
+sandbox on the host and the moment is the operator's. The consequence is stated
+rather than left implicit: a daemon already running with a dead `$TMPDIR`, like
+the v0.56.0 instance started from a task before this slice existed, keeps
+failing every `github` resolve until the operator restarts it. This amendment
+removes the trap for daemons started after it; it does not repair one already
+carrying the dead path. `--check`'s green is the root's existence and mode, and
+never a running daemon's environment.
+
+The restart an operator takes by hand is taken with the root exported, because a
+daemon started from a shell without it inherits that shell's `TMPDIR` — the same
+trap by another door. The launch that follows the restart is then the launcher's
+ordinary one; nothing else about the restart changes.
+
+### The upstream request
+
+Recorded as this repository's position, because the defect is `sbx`'s and no
+diff here reaches it:
+
+> `sbx` resolves a `command:` credential source in a working directory derived
+> from the resolving process's `os.TempDir()`, and a `stat` of that path decides
+> resolution. The credential command's working directory should not be the
+> resolver's inherited temporary directory, and a directory it needs should be
+> created rather than stat'd and failed. Until it is, a daemon that inherited a
+> directory which has since been deleted fails every request for that service —
+> permanently, until it is restarted or given a directory that outlives its
+> task.
+
+This repository does not implement it. `sbx`'s resolution lives in a published
+image and a host binary, neither of which a diff here reaches, and a wrapper or
+a second resolver around it is refused: the launcher's part is the environment
+it hands over, and the rest is answered where the code is. The reproduction
+that proves it outside a sandbox is the epic's, and so is the request's fuller
+statement.
+
+### The verification rule
+
+The readback is against the released launcher, so it follows the release rather
+than the delivery merge: the export lives in the binary the host installs, and
+until that binary is installed the host has nothing new to observe. It is a
+drill — platform evidence and no diff — on the `host: general` lane, because
+only the host has `sbx`, the daemon and `~/bin`. It deletes every per-task
+directory that predates the restart before it takes the push — the hand-made
+`/tmp/multica-task-1200564979` included — because an empty directory standing in
+for a deleted one proves nothing: the failure being read back is a path that
+does not exist.
+
+### What this amendment does not change
+
+- **The four declared `sbx` settings.** `model.server.enabled`,
+  `browser.enabled`, `ssh.agentForwardingEnabled` and `telemetry.disabled` keep
+  their declared values, their report and their restart classes.
+- **The credential-group contract.** The five layers, their sidecars, their
+  modes, the built-in `github` source (`command: gh auth token`, no workdir),
+  the per-run `set-custom` registration and the `env` readback are unchanged.
+  This amendment writes no credential and moves no layer.
+- **The mount set and the sandbox's isolation.** No path joins the closed set,
+  and the root is reachable from neither direction.
+- **`sbx`'s own lifecycle.** Its state directory, its daemon and its resolve
+  path are untouched; the launcher still calls no `daemon start`, `stop` or
+  `restart`.
+- **The image.** The launcher is not in the image, so nothing is rebuilt or
+  re-pinned.
+- **The launcher's install.** `~/bin/multica-pi-sbx` stays the operator's
+  cutover step.
+
+### User stories
+
+1. As an operator, I want a run's push to keep working after the task that
+   started the daemon is gone, so that a credential failure is never a mystery
+   about a directory I never created.
+2. As an operator, I want the root created and reported by `bootstrap`, so that
+   host state I did not write is still host state I can see.
+3. As an operator, I want a missing root to fail loudly with the command that
+   fixes it, so that a run does not fall back to the directory that caused this.
+4. As a reader of the contract, I want the trap written down once with its
+   evidence, so that the next reader does not re-derive it from a daemon log.
+5. As an `sbx` maintainer, I want the request recorded with a reproduction
+   outside this harness, so that the fix is not attempted in a wrapper around
+   it.
+6. As a reviewer, I want no daemon lifecycle in the diff, so that a change that
+   avoids one dead directory cannot kill every live sandbox.
+7. As the verifier, I want the readback on the released head with the stand-ins
+   deleted, so that a pass proves the trap is gone rather than hidden.
+8. As a maintainer, I want the launcher's scratch files to keep disappearing, so
+   that a durable root does not become a growing residue directory.
+
+### Testing this amendment
+
+The seam is the existing one: `tests/fake-sbx` on `PATH`, a fixture `$HOME` and
+`$XDG_STATE_HOME`, and no Docker, no daemon and no sandbox. The suite gains
+cases, not a level.
+
+- Every `sbx` invocation the launcher makes carries the durable root as
+  `TMPDIR` — the auto-start path (`sbx_state`'s `sbx ls`) included — asserted
+  from the fake's per-invocation environment record rather than from the source.
+- A run with the root absent stops before any `sbx` verb runs, names
+  `multica-pi-sbx bootstrap` and exits non-zero; the fake records no invocation.
+- No run creates a per-task root and no run removes the durable root.
+- `bootstrap` creates the root at 0700 once, a second run reports `[ok]` and
+  writes nothing, and `--check` reports `[missing]` when it is gone and `[fix]`
+  for another mode, with the failing exit the layout shares.
+- The launcher's scratch files are created under the root and removed on normal
+  exit and on `TERM`; the root itself survives both.
+- The existing credential cases are unchanged, and the `github` layer line and
+  the `set-custom` registration are byte-identical.
+
+`shellcheck` runs over the CI file list, which this amendment does not grow: no
+new shell file. `tests/image.sh` is unchanged, because the image does not carry
+the launcher.
+
+### What only the host can confirm
+
+A sandboxed lane cannot restart the daemon, delete a host temp directory or
+install the launcher, so this is the epic's host ticket and never a lane's
+acceptance:
+
+- **Stage 4, lane `host: general`** — the released launcher installed;
+  `bootstrap --check` reporting the root `[ok]`; the daemon restarted by the
+  operator under that root, with its cwd and environment recorded after the
+  restart; every per-task directory predating the restart deleted, recorded;
+  then one run started through the launcher and a `git push` taken from inside
+  it, with the daemon log showing no `create credential command working
+  directory` and no `failed to resolve dynamic credential … service=github`
+  line between the restart and the push. A check that cannot run is recorded as
+  a gap with its reason, never as a pass.
+
+### Out of scope
+
+- **How `sbx` resolves a credential.** Its workdir derivation, its state
+  directory and its daemon are its own; the request above is the whole of this
+  repository's part.
+- **Daemon lifecycle.** No start, stop or restart in the launcher, no scheduler
+  or cron keeping one running, and no wrapper that restarts one on failure.
+- **The proxied credential, the sidecars and the mount set.** The `github`
+  source stays `command: gh auth token`; the closed mount set gains nothing; the
+  per-run `set-custom` registration is unchanged.
+- **The image.** The launcher is not in it, so this slice rebuilds and re-pins
+  nothing.
+- **A second resolver, or a sandbox with host access.** A run still reaches
+  GitHub only through the proxy.
+
+### Proposed breakdown (MIR-509)
+
+| Stage | Ticket | Blocked by | Delivers |
+| --- | --- | --- | --- |
+| 1 | [MIR-532](https://multica.ai/miran248/issues/MIR-532) | — | This amendment and the sentence-level corrections it makes stale in `README.md`, `AGENTS.md` and `docs/README.md`; approved by its pull request merging into `MIR-509`. |
+| 2 | [MIR-535](https://multica.ai/miran248/issues/MIR-535) | — | The launcher: the root resolved and exported before the first `sbx` call, the fail-closed run with no root, `bootstrap`'s creation and `--check`'s line, the scratch files under the root, and the suite's cases over `tests/fake-sbx`. |
+| 3 | [MIR-533](https://multica.ai/miran248/issues/MIR-533) | — | The sandbox release: `MIR-509` squashed to `main`, the integration branch deleted, `tests/run.sh` and `shellcheck` green at the released head, stage 2 cited. |
+| 4 | [MIR-534](https://multica.ai/miran248/issues/MIR-534) | — | The `host: general` drill: the released launcher installed, the daemon restarted under the root, the pre-restart per-task directories deleted, one push taken, the daemon log read, archived on the ticket's timeline. |
+
+The stage barrier is the platform's; no child carries a manual blocker. Stage 4
+follows the release because what it verifies is the installed launcher, and it
+is a drill — platform evidence and no diff — so it completes on its timeline,
+not on a merge. The published set is final before this pull request leaves
+`spec_progress`; nothing is created after the merge that approves it.

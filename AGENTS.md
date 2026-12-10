@@ -322,6 +322,17 @@ a probe variant.
   `sbx settings get` reads what the config directory holds, so a green check on
   a host that has not restarted yet is correct and must stay green — do not
   turn a pending restart into a check failure.
+- Every `sbx` call the launcher makes runs under one durable temp root,
+  `$XDG_STATE_HOME/sbx/tmp`, exported as `TMPDIR` before the first call and
+  created by `bootstrap` alone. Never point it back at `/tmp` or at a per-task
+  directory, and never create it from a run: `sbx` derives a `command:`
+  credential's workdir from the resolving process's `$TMPDIR` and stats it
+  without creating it, so a daemon auto-started from a run that handed over a
+  per-task directory fails every `github` resolve once that directory is
+  deleted. A run with no root stops and names `bootstrap` rather than falling
+  back. A restart you take by hand inherits your shell's `TMPDIR`, so export the
+  root in that shell first; the launcher still runs no `daemon start`, `stop` or
+  `restart`.
 
 ## Review classes
 
