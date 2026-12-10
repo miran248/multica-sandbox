@@ -3,6 +3,12 @@
 One decision per file, dated, immutable once accepted. Supersede rather than
 edit.
 
+- [0009 — The repository runs no CI workflow](0009-the-repository-runs-no-ci.md)
+  ([MIR-569](https://multica.ai/miran248/issues/MIR-569)) — accepted; directed by
+  miran on 2026-12-10. The check is the local run, its shellcheck file list moves
+  to `AGENTS.md`, and the ruleset that required `launcher` is removed by the
+  human lane, taking the strict up-to-date switch with it.
+
 - [0008 — The credential group is readable outside a sandbox](0008-the-credential-group-is-readable-outside-a-sandbox.md)
   ([MIR-523](https://multica.ai/miran248/issues/MIR-523)) — accepted; approved
   by the merge of its specification's pull request into `MIR-523`, the epic that
