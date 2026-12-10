@@ -3,6 +3,13 @@
 One decision per file, dated, immutable once accepted. Supersede rather than
 edit.
 
+- [0008 — The credential group is readable outside a sandbox](0008-the-credential-group-is-readable-outside-a-sandbox.md)
+  ([MIR-523](https://multica.ai/miran248/issues/MIR-523)) — accepted; approved
+  by the merge of its specification's pull request into `MIR-523`, the epic that
+  owns it. It gives the host seat the group a sandbox already receives: one
+  readback verb over the launcher's own resolver, one `multica-dsh` wrapper the
+  bootstrap installs, and no second copy of any secret.
+
 - [0007 — The checkout a run is handed is task-local over a read-only
   cache](0007-the-task-local-checkout.md)
   ([MIR-470](https://multica.ai/miran248/issues/MIR-470)) — accepted; approved

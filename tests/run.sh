@@ -13,6 +13,7 @@ set -u
 
 HERE=$(cd "$(dirname "$0")" && pwd -P) || exit 1
 LAUNCHER=${MULTICA_PI_SBX_LAUNCHER:-$HERE/../bin/multica-pi-sbx}
+WRAPPER=${MULTICA_DSH_WRAPPER:-$HERE/../bin/multica-dsh}
 ROOT=$(mktemp -d "${TMPDIR:-/tmp}/multica-pi-sbx-tests.XXXXXX") || exit 1
 trap 'rm -rf "$ROOT"' 0
 
@@ -92,6 +93,7 @@ new_case() {
     unset SBX_POLICY_ALLOW_FAIL SBX_POLICY_ERROR
     unset SBX_SETTINGS_ERROR SBX_SETTINGS_SET_FAIL SBX_SETTINGS_SET_FAIL_KEY SBX_SETTINGS_EMPTY
     unset SBX_LOGIN_ERROR SBX_LOGIN_MARKER SBX_LOGIN_STDIN
+    unset DSH_MODE DSH_STATUS RUN_BIN
     unset FAKE_KEYCHAIN_ACCOUNT FAKE_KEYCHAIN_TOKEN FAKE_KEYCHAIN_LOG
     unset MULTICA_PI_SBX_KEYCHAIN_SERVICE MULTICA_PI_SBX_KEYCHAIN_ACCOUNT
     FAKE_KEYCHAIN_LOG=$CASE/keychain.log
@@ -258,6 +260,29 @@ custom:
     command: security find-generic-password -s sbx-repo-cf -w
 EOF
     chmod 600 "$HOME/.config/sbx/credentials/miran248/multica-sandbox.secrets.yaml"
+}
+
+# write_env_sidecar ID writes the mode-0600 sidecar the readback's cases resolve:
+# one service whose declared placeholder is the value a sandbox would hold, and a
+# second whose source is a literal the fixture owns, so a readback that resolved
+# rather than reported would print it.
+write_env_sidecar() {
+    mkdir -p "$HOME/.config/sbx/workspaces"
+    cat > "$HOME/.config/sbx/workspaces/$1.secrets.yaml" <<'EOF'
+schemaVersion: "1"
+custom:
+  cloudflare:
+    host: api.cloudflare.com
+    env: CLOUDFLARE_API_TOKEN
+    placeholder: sbx-cs-test-one
+    command: security find-generic-password -s sbx-cf -w
+  grafana:
+    host: grafana.example.test
+    env: GRAFANA_TOKEN
+    placeholder: sbx-cs-grafana
+    value: sbx-secret-value-4310
+EOF
+    chmod 600 "$HOME/.config/sbx/workspaces/$1.secrets.yaml"
 }
 
 make_repo() {
@@ -430,9 +455,49 @@ run_in() {
         SBX_DOCKER_PLATFORM="${SBX_DOCKER_PLATFORM:-}" \
         SBX_BUILD_DIGEST="${SBX_BUILD_DIGEST:-}" \
         SBX_BUILD_FAIL="${SBX_BUILD_FAIL:-0}" \
-            "$LAUNCHER" "$@" > "$CASE/out" 2> "$CASE/err" < "$RUN_STDIN"
+            "${RUN_BIN:-$LAUNCHER}" "$@" > "$CASE/out" 2> "$CASE/err" < "$RUN_STDIN"
     )
     printf '%s' "$?" > "$CASE/status"
+}
+
+# run_wrapper runs the installed wrapper from DIR with ARGS, the way the daemon
+# starts the seat: the wrapper takes no flags of its own, so every argument
+# belongs to the harness. The status is the child's -- a harness that dies on a
+# signal leaves 128 + the number -- and the subshell's own notice of that death
+# is discarded because it is the suite's, not the wrapper's.
+run_wrapper() {
+    rw_dir=$1
+    shift
+    : > "$CASE/out"
+    : > "$CASE/err"
+    rm -f "$CASE/dsh.env" "$CASE/dsh.args"
+    (
+        cd "$rw_dir" || exit 99
+        DSH_ENV=$CASE/dsh.env DSH_ARGS=$CASE/dsh.args \
+            "$HOME/bin/multica-dsh" "$@" > "$CASE/out" 2> "$CASE/err" < /dev/null
+        printf '%s' "$?" > "$CASE/status"
+    ) 2>/dev/null
+}
+
+# install_wrapper puts the wrapper where the profile names it, with the launcher
+# beside it and a fixture harness that records the environment and the arguments
+# it received: the wrapper's whole contract is the child's view.
+install_wrapper() {
+    mkdir -p "$HOME/bin"
+    cp "$WRAPPER" "$HOME/bin/multica-dsh"
+    chmod 755 "$HOME/bin/multica-dsh"
+    ln -sf "$LAUNCHER" "$HOME/bin/multica-pi-sbx"
+    cat > "$HOME/bin/dsh" <<'EOF'
+#!/bin/sh
+env > "$DSH_ENV"
+: > "$DSH_ARGS"
+for arg in "$@"; do printf '%s\n' "$arg" >> "$DSH_ARGS"; done
+case "${DSH_MODE:-}" in
+    signal) kill -TERM $$ ;;
+esac
+exit "${DSH_STATUS:-0}"
+EOF
+    chmod 755 "$HOME/bin/dsh"
 }
 
 run_signal() {
@@ -475,6 +540,17 @@ assert_out_eq() {
         ok "stdout is $1"
     else
         not_ok "stdout (want [$1], got [$got])"
+    fi
+}
+
+# assert_out_is compares stdout with the exact rendering in FILE, so a
+# rendering's order, its omissions and its line count are assertions rather
+# than a set a reader has to reconstruct.
+assert_out_is() {
+    if diff -u "$1" "$CASE/out" > "$CASE/diff"; then
+        ok "stdout is exactly $(basename "$1")"
+    else
+        not_ok "stdout differs from $(basename "$1"): $(cat "$CASE/diff")"
     fi
 }
 
@@ -2923,6 +2999,471 @@ case_project_credentials() {
     assert_file_not_contains "$CASE/overlay.yaml" "KUBECONFIG"
 }
 
+# --------------------------------------------------------- the env readback ----
+#
+# `env` is proved over the fake's invocation log and a fixture $HOME: it answers
+# from files, so no sandbox, no image pin and no `sbx` verb is involved, and its
+# renderings carry a sidecar's declared placeholder rather than any value.
+
+case_env_readback() {
+    # The default rendering: one NAME=VALUE line per name, name-sorted, the four
+    # path names at the most specific scope that carries each directory, a
+    # sidecar's declared placeholder for a proxied name, and one service line
+    # after the names -- with the daemon unreachable and no image pin written.
+    new_case env_print
+    make_repo "$HOME/work/repo"
+    write_layers
+    write_workspace_layer "$FIXTURE_WORKSPACE"
+    write_project_layer "$FIXTURE_PROJECT"
+    write_env_sidecar "$FIXTURE_WORKSPACE"
+    ws_dirs=$HOME/.config/sbx/workspaces/$FIXTURE_WORKSPACE
+    pr_dirs=$HOME/.config/sbx/projects/$FIXTURE_PROJECT
+    repo_dirs=$HOME/.config/sbx/credentials/miran248/multica-sandbox
+    mkdir -p "$ws_dirs/kube" "$pr_dirs/aws" "$repo_dirs/gcloud"
+    SBX_LS_ERROR="the daemon is not running"
+    export SBX_LS_ERROR
+    run_in "$HOME/work/repo" env --workspace "$FIXTURE_WORKSPACE" --project "$FIXTURE_PROJECT"
+    unset SBX_LS_ERROR
+    assert_status 0
+    cat > "$CASE/want" <<EOF
+AWS_CONFIG_FILE=$pr_dirs/aws/config
+AWS_SHARED_CREDENTIALS_FILE=$pr_dirs/aws/credentials
+CLOUDFLARE_ACCOUNT_ID=acct-project-one
+CLOUDFLARE_API_TOKEN=sbx-cs-test-one
+CLOUDSDK_CONFIG=$repo_dirs/gcloud
+GLOBAL_FLAG=one
+GRAFANA_TOKEN=sbx-cs-grafana
+KUBECONFIG=$ws_dirs/kube/config
+REPO_FLAG=two
+service github (proxied)
+EOF
+    assert_out_is "$CASE/want"
+    # The value a fixture sidecar declares is in no rendering and in no stderr:
+    # the readback reads an entry's env: and its placeholder:, never its source.
+    assert_out_not_contains "sbx-secret-value-4310"
+    assert_err_not_contains "sbx-secret-value-4310"
+    # No sandbox, no image pin and no `sbx` verb at all: the fake logs every
+    # invocation, so an empty log is the proof, and a stopped daemon is not this
+    # verb's problem.
+    assert_file_empty "$CASE/sbx.log"
+    assert_file_absent "$HOME/.local/state/sbx/runs"
+
+    # The four path names follow the most-specific-scope rule: the repository's
+    # kube/ displaces the project's and the workspace's, and neither broader
+    # directory is named.
+    new_case env_most_specific_path
+    make_repo "$HOME/work/repo"
+    write_layers
+    ws_dirs=$HOME/.config/sbx/workspaces/$FIXTURE_WORKSPACE
+    pr_dirs=$HOME/.config/sbx/projects/$FIXTURE_PROJECT
+    repo_dirs=$HOME/.config/sbx/credentials/miran248/multica-sandbox
+    mkdir -p "$ws_dirs/kube" "$pr_dirs/kube" "$repo_dirs/kube"
+    run_in "$HOME/work/repo" env --workspace "$FIXTURE_WORKSPACE" --project "$FIXTURE_PROJECT"
+    assert_status 0
+    assert_out_contains "KUBECONFIG=$repo_dirs/kube/config"
+    assert_out_not_contains "$ws_dirs/kube"
+    assert_out_not_contains "$pr_dirs/kube"
+    assert_out_contains "REPO_FLAG=two"
+
+    # A scope that carries no directory contributes none of the four names, and
+    # the readback names the role on stderr: the same closed behaviour a run has,
+    # with the reason a seat asking about the missing name needs.
+    new_case env_no_dirs
+    make_repo "$HOME/work/repo"
+    write_layers
+    run_in "$HOME/work/repo" env --workspace "$FIXTURE_WORKSPACE" --project "$FIXTURE_PROJECT"
+    assert_status 0
+    assert_out_contains "GLOBAL_FLAG=one"
+    assert_out_not_contains "KUBECONFIG"
+    assert_out_not_contains "AWS_CONFIG_FILE"
+    assert_out_not_contains "CLOUDSDK_CONFIG"
+    assert_err_contains "no kube credential directory"
+    assert_err_contains "no aws credential directory"
+    assert_err_contains "no gcloud credential directory"
+}
+
+case_env_rendering() {
+    # --json is the parity read: the resolved scope, each name with its value and
+    # the scope that supplied it, a proxied name marked with its declared
+    # placeholder, and a built-in service by its service name with neither a
+    # variable name nor a value.
+    new_case env_json
+    make_repo "$HOME/work/repo"
+    write_layers
+    write_workspace_layer "$FIXTURE_WORKSPACE"
+    write_project_layer "$FIXTURE_PROJECT"
+    write_env_sidecar "$FIXTURE_WORKSPACE"
+    ws_dirs=$HOME/.config/sbx/workspaces/$FIXTURE_WORKSPACE
+    mkdir -p "$ws_dirs/kube"
+    run_in "$HOME/work/repo" env --json --workspace "$FIXTURE_WORKSPACE" --project "$FIXTURE_PROJECT"
+    assert_status 0
+    assert_out_contains '"workspace":"'"$FIXTURE_WORKSPACE"'"'
+    assert_out_contains '"project":"'"$FIXTURE_PROJECT"'"'
+    assert_out_contains '"repo":"miran248/multica-sandbox"'
+    assert_out_contains '{"name":"GLOBAL_FLAG","value":"one","scope":"global","proxied":false}'
+    assert_out_contains '{"name":"REPO_FLAG","value":"two","scope":"repo","proxied":false}'
+    assert_out_contains '{"name":"CLOUDFLARE_ACCOUNT_ID","value":"acct-project-one","scope":"project","proxied":false}'
+    assert_out_contains '{"name":"KUBECONFIG","value":"'"$ws_dirs/kube/config"'","scope":"workspace","proxied":false}'
+    assert_out_contains '{"name":"CLOUDFLARE_API_TOKEN","value":"sbx-cs-test-one","scope":"workspace","proxied":true}'
+    assert_out_contains '{"service":"github","scope":"repo","proxied":true}'
+    assert_out_not_contains "sbx-secret-value-4310"
+    cp "$CASE/out" "$CASE/json.out"
+
+    # --print names the default rendering and composes with a machine mode, so
+    # `env --print --json` is `env --json`.
+    run_in "$HOME/work/repo" env --print --json --workspace "$FIXTURE_WORKSPACE" --project "$FIXTURE_PROJECT"
+    assert_status 0
+    if cmp -s "$CASE/json.out" "$CASE/out"; then
+        ok "--print --json answers as --json"
+    else
+        not_ok "--print --json differs from --json: $(cat "$CASE/out")"
+    fi
+
+    # One resolution, one rendering: naming both machine modes is refused with
+    # the usage line and a failing exit.
+    run_in "$HOME/work/repo" env --json --export
+    assert_status 2
+    assert_err_contains "usage: multica-pi-sbx"
+    assert_file_empty "$CASE/out"
+
+    # A role outside the three is refused rather than silently ignored.
+    run_in "$HOME/work/repo" env --role docker
+    assert_status 2
+    assert_err_contains "usage: multica-pi-sbx"
+}
+
+case_env_export() {
+    # --export prints only the names that carry a value, shell-quoted, so a
+    # sourced shell never holds a placeholder.
+    new_case env_export
+    make_repo "$HOME/work/repo"
+    write_layers
+    write_workspace_layer "$FIXTURE_WORKSPACE"
+    write_project_layer "$FIXTURE_PROJECT"
+    write_env_sidecar "$FIXTURE_WORKSPACE"
+    cat >> "$HOME/.config/sbx/workspaces/$FIXTURE_WORKSPACE.yaml" <<'EOF'
+  QUOTED_FLAG: "it's two words"
+EOF
+    run_in "$HOME/work/repo" env --export --workspace "$FIXTURE_WORKSPACE" --project "$FIXTURE_PROJECT"
+    assert_status 0
+    cat > "$CASE/want" <<EOF
+export CLOUDFLARE_ACCOUNT_ID='acct-project-one'
+export GLOBAL_FLAG='one'
+export QUOTED_FLAG='it'\\''s two words'
+export REPO_FLAG='two'
+EOF
+    assert_out_is "$CASE/want"
+    assert_out_not_contains "CLOUDFLARE_API_TOKEN"
+    assert_out_not_contains "GRAFANA_TOKEN"
+    assert_out_not_contains "service github"
+    assert_out_not_contains "sbx-secret-value-4310"
+    # The rendering is shell-quoted, not merely quoted: sourcing it yields the
+    # layer's value rather than words split on its spaces.
+    got=$( (eval "$(cat "$CASE/out")"; printf '%s|%s' "$QUOTED_FLAG" "$GLOBAL_FLAG") )
+    if [ "$got" = "it's two words|one" ]; then
+        ok "sourcing --export yields the layer's values"
+    else
+        not_ok "sourcing --export yields [$got]"
+    fi
+}
+
+case_env_scope() {
+    # A missing workspace, project or checkout is a named non-answer on stderr
+    # with an exit 0: inside a command substitution a refusal would read as "no
+    # names", which is what hides the typo the stderr line reports.
+    new_case env_lenient
+    mkdir -p "$HOME/elsewhere"
+    unset MULTICA_WORKSPACE_ID
+    run_in "$HOME/elsewhere" env
+    MULTICA_WORKSPACE_ID=$FIXTURE_WORKSPACE
+    export MULTICA_WORKSPACE_ID
+    assert_status 0
+    assert_out_eq ""
+    assert_err_contains "MULTICA_WORKSPACE_ID is unset"
+    assert_err_contains "MULTICA_PROJECT_ID is unset"
+    assert_err_contains "no checkout"
+    assert_file_empty "$CASE/sbx.log"
+
+    # An id that is not a UUID is the same non-answer, not the refusal a run
+    # makes: `bootstrap --check` is where a typo'd id is reported.
+    new_case env_bad_workspace_id
+    mkdir -p "$HOME/elsewhere"
+    MULTICA_WORKSPACE_ID=not-a-uuid
+    export MULTICA_WORKSPACE_ID
+    run_in "$HOME/elsewhere" env
+    MULTICA_WORKSPACE_ID=$FIXTURE_WORKSPACE
+    export MULTICA_WORKSPACE_ID
+    assert_status 0
+    assert_err_contains "not a UUID"
+    assert_out_eq ""
+
+    # --repo reads a scope from a directory that is not its checkout, and the
+    # readback then names no missing checkout because none was needed.
+    new_case env_repo_override
+    mkdir -p "$HOME/elsewhere"
+    write_layers
+    run_in "$HOME/elsewhere" env --repo miran248/multica-sandbox
+    assert_status 0
+    assert_out_contains "REPO_FLAG=two"
+    assert_out_contains "service github (proxied)"
+    assert_err_not_contains "no checkout"
+
+    # --role narrows the read to that role's names and the scope that supplied
+    # its directory, and suppresses the service list and the layers' values.
+    new_case env_role_narrows
+    make_repo "$HOME/work/repo"
+    write_layers
+    write_env_sidecar "$FIXTURE_WORKSPACE"
+    pr_dirs=$HOME/.config/sbx/projects/$FIXTURE_PROJECT
+    mkdir -p "$pr_dirs/aws"
+    run_in "$HOME/work/repo" env --role aws --workspace "$FIXTURE_WORKSPACE" --project "$FIXTURE_PROJECT"
+    assert_status 0
+    cat > "$CASE/want" <<EOF
+AWS_CONFIG_FILE=$pr_dirs/aws/config
+AWS_SHARED_CREDENTIALS_FILE=$pr_dirs/aws/credentials
+EOF
+    assert_out_is "$CASE/want"
+    assert_out_not_contains "GLOBAL_FLAG"
+    assert_out_not_contains "CLOUDFLARE_API_TOKEN"
+    assert_out_not_contains "service github"
+
+    # A role with no directory contributes nothing and is named on stderr like
+    # any other absent scope.
+    new_case env_role_absent
+    make_repo "$HOME/work/repo"
+    write_layers
+    run_in "$HOME/work/repo" env --role kube --workspace "$FIXTURE_WORKSPACE"
+    assert_status 0
+    assert_out_eq ""
+    assert_err_contains "no kube credential directory"
+}
+
+# ------------------------------------------------------ the host wrapper ----
+#
+# `bin/multica-dsh` is the Dsh profile's command: it exports what the launcher's
+# `env --export` answers -- the layer `env:` values and the four path names, no
+# proxied name -- and execs the harness, so the child's status and its signal are
+# its own. `bootstrap` installs it and `--check` reports it beside every other
+# host fact. The fixture harness records the environment and the arguments it
+# received, so what the assertions read is the child's view.
+
+case_wrapper_install() {
+    # Absent: --check names the path and the command that writes it, writes
+    # nothing itself, and is the only check that fails -- so the failing exit is
+    # the wrapper's rather than the fixture host's.
+    new_case wrapper_check_absent
+    run_in "$HOME" bootstrap
+    assert_status 0
+    rm -f "$HOME/bin/multica-dsh"
+    run_in "$HOME" bootstrap --check
+    assert_status 1
+    assert_report missing "$HOME/bin/multica-dsh; run \`multica-pi-sbx bootstrap\`"
+    assert_file_absent "$HOME/bin/multica-dsh"
+    others=$(grep -F '[missing]' "$CASE/out" | grep -vcF "$HOME/bin/multica-dsh")
+    if [ "$others" = 0 ]; then
+        ok "the wrapper is the only failed check"
+    else
+        not_ok "the failing exit is not the wrapper's: $(cat "$CASE/out")"
+    fi
+
+    # bootstrap writes the launcher's companion, mode 0755, and a repeat run
+    # writes nothing: the install is the content, not the act.
+    new_case wrapper_install
+    run_in "$HOME" bootstrap
+    assert_status 0
+    assert_report created "$HOME/bin/multica-dsh 0755"
+    assert_file_exists "$HOME/bin/multica-dsh"
+    assert_mode "$HOME/bin/multica-dsh" 755
+    if cmp -s "$WRAPPER" "$HOME/bin/multica-dsh"; then
+        ok "the install is bin/multica-dsh"
+    else
+        not_ok "the install differs from bin/multica-dsh"
+    fi
+    touch -t 202001010000 "$CASE/stamp" "$HOME/bin/multica-dsh"
+    run_in "$HOME" bootstrap
+    assert_status 0
+    assert_report ok "$HOME/bin/multica-dsh 0755"
+    if [ -n "$(find "$HOME/bin/multica-dsh" -newer "$CASE/stamp" -print 2>/dev/null)" ]; then
+        not_ok "a repeated bootstrap rewrote the wrapper"
+    else
+        ok "a repeated bootstrap wrote nothing"
+    fi
+
+    # Stale: a wrapper older than the launcher beside it is named, fails the
+    # check, and one bootstrap replaces it.
+    printf '# stale\n' >> "$HOME/bin/multica-dsh"
+    run_in "$HOME" bootstrap --check
+    assert_status 1
+    assert_report missing "$HOME/bin/multica-dsh; run \`multica-pi-sbx bootstrap\`"
+    run_in "$HOME" bootstrap
+    assert_status 0
+    assert_report created "$HOME/bin/multica-dsh 0755"
+    if cmp -s "$WRAPPER" "$HOME/bin/multica-dsh"; then
+        ok "the stale wrapper is replaced"
+    else
+        not_ok "the stale wrapper survives a bootstrap"
+    fi
+
+    # Right content, wrong mode: the profile could not exec it, so --check names
+    # the mode and a bootstrap restores it without rewriting the file.
+    chmod 644 "$HOME/bin/multica-dsh"
+    run_in "$HOME" bootstrap --check
+    assert_status 1
+    assert_report fix "$HOME/bin/multica-dsh mode 644, want 0755"
+    run_in "$HOME" bootstrap
+    assert_status 0
+    assert_report fixed "$HOME/bin/multica-dsh 0755"
+    assert_mode "$HOME/bin/multica-dsh" 755
+
+    # Run from the launcher's own install -- README's host setup step 4, and the
+    # invocation stage 7's drill makes. The companion's source and destination are
+    # then one file: nothing can be compared or copied, so an absent wrapper is
+    # named with the checkout carrying it, the reports after it still print, and
+    # the run fails at the end instead of aborting on a copy onto itself.
+    new_case wrapper_installed_launcher
+    mkdir -p "$HOME/bin"
+    cp "$LAUNCHER" "$HOME/bin/multica-pi-sbx"
+    chmod 755 "$HOME/bin/multica-pi-sbx"
+    RUN_BIN=$HOME/bin/multica-pi-sbx
+    run_in "$HOME" bootstrap
+    unset RUN_BIN
+    assert_status 1
+    assert_report missing "$HOME/bin/multica-dsh; run \`multica-pi-sbx bootstrap\` from the checkout carrying \`bin/multica-dsh\`"
+    assert_file_absent "$HOME/bin/multica-dsh"
+    assert_report added "egress: global network allow ** over tcp"
+    assert_report added "settings: telemetry.disabled=true"
+    assert_report next "no image pin; run \`multica-pi-sbx image build\` before a run"
+
+    # Present and executable is the whole report from here: there is no second
+    # copy to differ from, and no bootstrap run rewrites it.
+    cp "$WRAPPER" "$HOME/bin/multica-dsh"
+    chmod 755 "$HOME/bin/multica-dsh"
+    RUN_BIN=$HOME/bin/multica-pi-sbx
+    run_in "$HOME" bootstrap --check
+    unset RUN_BIN
+    assert_status 0
+    assert_report ok "$HOME/bin/multica-dsh 0755"
+    RUN_BIN=$HOME/bin/multica-pi-sbx
+    run_in "$HOME" bootstrap
+    unset RUN_BIN
+    assert_status 0
+    assert_report ok "$HOME/bin/multica-dsh 0755"
+
+    # The same absent state reached by a relative spelling from the directory
+    # itself: `cd ~/bin && ./multica-pi-sbx bootstrap` has no companion beside it
+    # either, so it reports the checkout instead of copying a file that is not
+    # there -- and the reports after it still print.
+    new_case wrapper_installed_relative
+    mkdir -p "$HOME/bin"
+    cp "$LAUNCHER" "$HOME/bin/multica-pi-sbx"
+    chmod 755 "$HOME/bin/multica-pi-sbx"
+    RUN_BIN=./multica-pi-sbx
+    run_in "$HOME/bin" bootstrap
+    unset RUN_BIN
+    assert_status 1
+    assert_report missing "$HOME/bin/multica-dsh; run \`multica-pi-sbx bootstrap\` from the checkout carrying \`bin/multica-dsh\`"
+    assert_file_absent "$HOME/bin/multica-dsh"
+    assert_report added "egress: global network allow ** over tcp"
+}
+
+case_wrapper() {
+    # The group reaches the child: the layer `env:` values, the four path names at
+    # the scope carrying each directory, and no proxied name of either class -- a
+    # placeholder in a host shell is a token that authenticates nothing. Every
+    # argument is the harness's, and one `sbx` verb is invoked by none of it.
+    new_case wrapper_inject
+    make_repo "$HOME/work/repo"
+    write_layers
+    write_workspace_layer "$FIXTURE_WORKSPACE"
+    write_project_layer "$FIXTURE_PROJECT"
+    write_env_sidecar "$FIXTURE_WORKSPACE"
+    MULTICA_PROJECT_ID=$FIXTURE_PROJECT
+    export MULTICA_PROJECT_ID
+    ws_dirs=$HOME/.config/sbx/workspaces/$FIXTURE_WORKSPACE
+    pr_dirs=$HOME/.config/sbx/projects/$FIXTURE_PROJECT
+    repo_dirs=$HOME/.config/sbx/credentials/miran248/multica-sandbox
+    mkdir -p "$ws_dirs/kube" "$pr_dirs/aws" "$repo_dirs/gcloud"
+    install_wrapper
+    run_wrapper "$HOME/work/repo" --model deepseek/deepseek-flash --thinking high
+    assert_status 0
+    assert_out_eq ""
+    assert_file_empty "$CASE/err"
+    assert_file_contains "$CASE/dsh.env" "GLOBAL_FLAG=one"
+    assert_file_contains "$CASE/dsh.env" "CLOUDFLARE_ACCOUNT_ID=acct-project-one"
+    assert_file_contains "$CASE/dsh.env" "REPO_FLAG=two"
+    assert_file_contains "$CASE/dsh.env" "KUBECONFIG=$ws_dirs/kube/config"
+    assert_file_contains "$CASE/dsh.env" "AWS_CONFIG_FILE=$pr_dirs/aws/config"
+    assert_file_contains "$CASE/dsh.env" "AWS_SHARED_CREDENTIALS_FILE=$pr_dirs/aws/credentials"
+    assert_file_contains "$CASE/dsh.env" "CLOUDSDK_CONFIG=$repo_dirs/gcloud"
+    assert_file_not_contains "$CASE/dsh.env" "CLOUDFLARE_API_TOKEN"
+    assert_file_not_contains "$CASE/dsh.env" "GRAFANA_TOKEN"
+    assert_file_not_contains "$CASE/dsh.env" "sbx-secret-value-4310"
+    assert_file_contains "$CASE/dsh.args" "--model"
+    assert_file_contains "$CASE/dsh.args" "deepseek/deepseek-flash"
+    assert_file_contains "$CASE/dsh.args" "--thinking"
+    assert_file_contains "$CASE/dsh.args" "high"
+    assert_file_empty "$CASE/sbx.log"
+    assert_file_absent "$HOME/.local/state/sbx/runs"
+
+    # The harness's status is the wrapper's: exec replaces the wrapper, so a child
+    # that exits 3 leaves 3, with no removal path of its own behind it.
+    DSH_STATUS=3
+    export DSH_STATUS
+    run_wrapper "$HOME/work/repo"
+    unset DSH_STATUS
+    assert_status 3
+
+    # A child that dies on SIGTERM leaves the wrapper dead by the same signal,
+    # which the shell reports as 128 + 15.
+    DSH_MODE=signal
+    export DSH_MODE
+    run_wrapper "$HOME/work/repo"
+    unset DSH_MODE
+    assert_status 143
+
+    # A launcher that is there and fails is named, and the seat still starts: an
+    # older launcher without the verb, or a read that died, would otherwise leave
+    # the seat with an empty group and no lead.
+    mv "$HOME/bin/multica-pi-sbx" "$CASE/launcher-link"
+    cat > "$HOME/bin/multica-pi-sbx" <<'EOF'
+#!/bin/sh
+exit 1
+EOF
+    chmod 755 "$HOME/bin/multica-pi-sbx"
+    run_wrapper "$HOME/work/repo"
+    assert_status 0
+    assert_err_contains "env --export\` failed"
+    assert_err_contains "no credential name reached this run"
+    assert_file_exists "$CASE/dsh.env"
+    rm -f "$HOME/bin/multica-pi-sbx"
+    mv "$CASE/launcher-link" "$HOME/bin/multica-pi-sbx"
+
+    # A missing harness is the one refusal: one stderr line naming the path, exit
+    # 1, and nothing started.
+    rm -f "$HOME/bin/dsh"
+    run_wrapper "$HOME/work/repo"
+    assert_status 1
+    assert_out_eq ""
+    assert_err_contains "no harness at $HOME/bin/dsh"
+    assert_err_contains "install Dsh"
+
+    # A missing scope is named on stderr and the run still starts: the host seat
+    # is the one seat a wrapper may not take offline over a layer it could not
+    # read.
+    new_case wrapper_missing_scope
+    install_wrapper
+    mkdir -p "$HOME/elsewhere"
+    unset MULTICA_WORKSPACE_ID
+    run_wrapper "$HOME/elsewhere"
+    MULTICA_WORKSPACE_ID=$FIXTURE_WORKSPACE
+    export MULTICA_WORKSPACE_ID
+    assert_status 0
+    assert_err_contains "MULTICA_WORKSPACE_ID is unset"
+    assert_err_contains "no checkout"
+    assert_out_eq ""
+    assert_file_exists "$CASE/dsh.env"
+}
+
 case_project_refusals() {
     # A project layer names values and cannot widen the run: validate_layer's
     # refusals reach it on the workspace's and repository's terms.
@@ -4211,6 +4752,12 @@ case_workspace_refusals
 case_workspace_widening
 case_project_layer
 case_project_credentials
+case_env_readback
+case_env_rendering
+case_env_export
+case_env_scope
+case_wrapper_install
+case_wrapper
 case_project_refusals
 case_environment_failures
 case_credentials

@@ -304,6 +304,14 @@ a probe variant.
 - Only `MULTICA_*` host variables reach the run overlay, plus `MULTICA_CLI_PATH`
   pointing at the in-image CLI. A host variable named anything else is absent
   inside the sandbox, so a value that has to cross is a launcher change.
+- The host seat's shell is filled by `~/bin/multica-dsh`, not by a search: a
+  resolved credential value never enters a comment, a file or a commit — report
+  the name and the scope that supplied it — and a name missing from the shell is
+  answered by `multica-pi-sbx env --print`, not by opening `~/.config/sbx`. The
+  readback prints a proxied name's declared placeholder and never a sidecar's
+  value, and the wrapper exports no proxied name at all: there is no proxy on the
+  host to substitute one. Raw `sbx` state reads stay allowed for
+  `sbx`-lifecycle diagnosis, which is a different question.
 - Nothing restarts the `sbx` daemon — not `bootstrap`, not a test, not the
   launcher — because a restart kills every live sandbox on the host. Three of
   the four declared settings (`model.server.enabled`,
