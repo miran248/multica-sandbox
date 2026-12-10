@@ -2646,11 +2646,15 @@ classes because the host carries two different declarations.
   `service github (proxied)` line.
 
 `--export` omits both classes, because a placeholder exported into a host shell is
-a value that fails at the far end. The readback selects only the entry's `env:`
-name and its `placeholder:`: the extraction prints no other key, so a `value:` or
-`command:` scalar never reaches its temporary and cannot be printed on any flag
-or any error path. That is a property of the code rather than a promise in the
-document, and the suite asserts it as a negative.
+a value that fails at the far end. The readback selects the entry's `host:`, its
+`env:` name and its `placeholder:`: the extraction prints no other key, so a
+`value:` or `command:` scalar never reaches its temporary and cannot be printed
+on any flag or any error path. The host is selected only because every entry
+carries one: an entry that declares no `env:` — host substitution only — must
+still mark its service seen, or a broader sidecar's repeat of that name would be
+reported as a variable the sandbox does not hold. That is a property of the code
+rather than a promise in the document, and the suite asserts it, both as a
+negative and over a more specific entry with no `env:`.
 
 ### The host wrapper
 
@@ -2816,6 +2820,10 @@ environment it received.
 - A value a fixture sidecar declares appears in no output: not in `--print`, not
   in `--json`, not in `--export`, and not in the stderr of a failing case. This
   is a negative assertion over a literal the fixture owns.
+- A service the more specific sidecar declares with no `env:` is reported as no
+  name, never as the variable a broader sidecar's repeat of the same name
+  declares: the run registers the specific entry without `--env`, so the
+  sandbox holds no such variable and the readback names none.
 - `--json` names the credential scope that supplied each name, marks a sidecar
   name `"proxied": true` with its declared placeholder, and reports a built-in
   service in `services` by its service name; `--export` omits every proxied name

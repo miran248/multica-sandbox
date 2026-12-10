@@ -1136,8 +1136,7 @@ credential_dir_role() {
 # is refused, because a custom-secret declaration names a host command that
 # returns a credential -- and it is refused inside the checkout. A sidecar is
 # never handed to `sbx`. Named keys narrow it: the awk prints only those, so a
-# caller that asks for `env` and `placeholder` never sees a `value:` or a
-# `command:` scalar.
+# caller that names a key list never sees a `value:` or a `command:` scalar.
 sidecar_entries() {
     sentry_file=$1
     shift
@@ -3094,9 +3093,13 @@ env_role_names() {
 # env_sidecar_names records the `env:` name each custom proxy service declares,
 # with its declared placeholder. The scopes are walked most specific first, so a
 # service two sidecars declare resolves to the more specific one, exactly as the
-# run's registration resolves it. Only `env:` and `placeholder:` are selected --
-# sidecar_entries' awk prints no other key -- so a `value:` or `command:` scalar
-# never reaches this function's temporary or its output.
+# run's registration resolves it. `host:`, `env:` and `placeholder:` are
+# selected -- sidecar_entries' awk prints no other key -- so a `value:` or
+# `command:` scalar never reaches this function's temporary or its output. The
+# host is asked for only so every filtered entry prints a line: an entry that
+# declares no `env:` still marks its service seen, or a broader sidecar's repeat
+# of the name would be reported for a run that registers the specific entry
+# without `--env` and so holds no such variable.
 env_sidecar_names() {
     esn_seen=$(make_temp) || die "cannot create a temporary file"
     : > "$esn_seen"
@@ -3104,7 +3107,7 @@ env_sidecar_names() {
         esn_sidecar=$(scope_sidecar "$esn_scope")
         [ -n "$esn_sidecar" ] || continue
         esn_raw=$(make_temp) || die "cannot create a temporary file"
-        sidecar_entries "$esn_sidecar" env placeholder > "$esn_raw"
+        sidecar_entries "$esn_sidecar" host env placeholder > "$esn_raw"
         esn_service=
         esn_env=
         esn_placeholder=

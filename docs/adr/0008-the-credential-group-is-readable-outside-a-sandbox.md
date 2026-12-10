@@ -66,10 +66,12 @@ Two rules make the read safe rather than merely useful. A proxied credential is
 reported, never resolved: the readback prints a sidecar name's declared
 placeholder or a built-in service's name, each with `"proxied": true`, and the
 wrapper exports neither, because a placeholder in a host shell is a value that
-fails at the far end. And the readback extracts only the entry's `env:` name and
-its `placeholder:` — it selects no other key — so a `value:` or `command:`
-scalar never reaches its output and cannot be printed on any flag or any error
-path.
+fails at the far end. And the readback extracts the entry's `host:`, its `env:`
+name and its `placeholder:` — it selects no other key — so a `value:` or
+`command:` scalar never reaches its output and cannot be printed on any flag or
+any error path; the host is selected only so an entry that declares no `env:`
+still marks its service seen, because a broader sidecar's repeat of that name is
+not a variable the sandbox holds.
 
 The destination is "no more searching", not sandbox parity. Parity would include
 the sealed network and the proxy-substituted credentials, which a host process
