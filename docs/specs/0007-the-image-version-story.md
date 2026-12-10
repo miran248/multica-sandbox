@@ -250,17 +250,20 @@ whole point, and the reason the git tag is the release record while the manifest
 file is the build's input. A build reads a committed file, not a ref, so a
 shallow, detached or fork checkout tags the same as the original.
 
-The manifest is seeded at `1.0.0`. The harness has shipped continuously since
-MIR-332, so the first number is not `0.x`; and `1.0.0` is the one value
-release-please cannot derive, because it bumps from a version it is given.
+The manifest is seeded at `0.0.0`, release-please's marker that no release
+exists yet. The first release is its initial version, `1.0.0`: derived, not
+written by hand, and its changelog is the history that produced the tree. One
+transient fact comes with the seed: between the seed landing and the first
+release merge a build would tag `sbx-pi:0.0.0`, because the manifest is the
+build's input (D5). The pinned image is untouched, and the release commit is the
+tag.
 
-Release-please's own release commit (`chore(main): release <version>`) is a
-`chore` and bumps nothing, and a promotion of an integration branch is one
-squash — so on this repository the promotion commit's own type is the version's
-only lever. The rule that follows is stated here so it is decided once: a
-promotion that changes what the harness runs is `feat` or `fix` as its content
-warrants, and `chore(release)` is kept for a promotion that ships nothing a user
-sees. The cost is accepted and stated: a slice that moved the image by a
+`changelog-sections` hides no conventional type, so every promotion is
+user-facing and opens a release pull request; the promotion commit's own type is
+still the version's only lever, with `feat` a minor bump and every other type a
+patch. Release-please's own release commit (`chore(main): release <version>`)
+sits on the tag and never enters a later range, so it contributes to none of
+them. The cost is accepted and stated: a slice that moved the image by a
 one-line fix still reads as whatever its promotion says, because `main` sees one
 commit per slice and release-please has nothing else to read.
 
