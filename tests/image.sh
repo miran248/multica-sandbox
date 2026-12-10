@@ -52,6 +52,10 @@ lacks() {
     ! grep -Fq -e "$1" "$2"
 }
 
+matches() {
+    grep -Eq -e "$1" "$2"
+}
+
 # The manifest refuses an unpinned reference before the build starts.
 if "$LAUNCHER" image check > /dev/null 2>&1; then
     ok "image check accepts the manifest"
@@ -220,10 +224,14 @@ check "the digest lookup reads repository and tag" contains 'template_lookup' "$
 check "the image load refuses the pinned tag before loading" contains 'it retags' "$LAUNCHER"
 
 # The image tag is the repository's version: release-please maintains one file,
-# it is seeded at 1.0.0, and the build reads it instead of counting local tags.
+# seeded at 1.0.0 and bumped by every release pull request, and the build reads
+# it instead of counting local tags. The check is that the file carries a
+# semver version for the root package, not that it still holds the seed: a
+# released manifest has moved on, and pinning the literal made this check fail
+# the moment the first release bumped it.
 VERSION_FILE=$REPO/.release-please-manifest.json
 check "the repository carries the release-please manifest" test -f "$VERSION_FILE"
-check "the release-please manifest seeds 1.0.0" contains '".": "1.0.0"' "$VERSION_FILE"
+check "the release-please manifest carries a semver version" matches '^  "\.": "[0-9]+\.[0-9]+\.[0-9]+"$' "$VERSION_FILE"
 check "the release-please config is committed" test -f "$REPO/release-please-config.json"
 check "the release-please workflow is committed" test -f "$REPO/.github/workflows/release-please.yml"
 check "the release workflow runs on main" contains 'branches: [main]' "$REPO/.github/workflows/release-please.yml"
