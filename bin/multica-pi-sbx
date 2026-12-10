@@ -107,7 +107,8 @@ bootstrap installs sbx when it is missing, verifies the login, installs the one
 global ** TCP egress rule, declares the four sbx settings a run never uses --
 model.server.enabled, browser.enabled, ssh.agentForwardingEnabled and
 telemetry.disabled -- and creates the global, workspace, project and
-per-repository credential layout. --check reports the same host state without
+per-repository credential layout, with the durable temporary root every sbx
+call runs under. --check reports the same host state without
 changing it. The only interactive step is `sbx login`; every other host step is
 scriptable. Three of the four settings apply at the next `sbx daemon start` and
 bootstrap reports that rather than restarting a daemon that runs live sandboxes.
@@ -129,6 +130,30 @@ EOF
 
 state_root() {
     printf '%s' "${XDG_STATE_HOME:-$HOME/.local/state}/sbx"
+}
+
+# tmp_root is the durable temporary root every `sbx` invocation runs with: one
+# directory beside the launcher's own state root's runs/, agents/ and image.json,
+# so it is outside every checkout and outside the closed mount set (spec 0003's
+# tenth amendment). `sbx` derives a `command:` credential's workdir from the
+# resolving process's $TMPDIR at resolve time and stats it without creating it,
+# and that process is the daemon -- which inherits the environment of the call
+# that auto-started it. A directory that dies with that task kills every resolve
+# afterwards.
+tmp_root() {
+    printf '%s/tmp' "$(state_root)"
+}
+
+# require_tmp_root exports the durable root as TMPDIR for this process and every
+# `sbx` call it makes, or stops before the first of them. Only `bootstrap`
+# creates the root: exporting an absent directory, or falling back to the
+# inherited TMPDIR, would hand a daemon the very path this removes.
+require_tmp_root() {
+    rtr_root=$(tmp_root)
+    [ -d "$rtr_root" ] \
+        || die "no durable TMPDIR at $rtr_root; run \`$NAME bootstrap\` to create the host layout (a run neither creates nor removes it)"
+    TMPDIR=$rtr_root
+    export TMPDIR
 }
 
 config_root() {
@@ -274,6 +299,10 @@ json_models() {
     esac
 }
 
+# make_temp creates the launcher's own scratch file. Once require_tmp_root has
+# run, `${TMPDIR:-/tmp}` is the durable root, so the file is temporary by its
+# removal, not by its location; the verbs that make no `sbx` call -- `env` and
+# the pin-only probes -- export no root and keep the inherited directory.
 make_temp() {
     mktemp "${TMPDIR:-/tmp}/multica-pi-sbx.XXXXXX"
 }
@@ -1977,6 +2006,11 @@ cmd_run() {
     # `sbx` is asked anything (spec 0003's sixth amendment).
     resolve_workspace
     extract_session "$@"
+    # Before the checkout is prepared and before `sbx` is asked anything: every
+    # `sbx` call this run makes -- the `sbx ls` that can auto-start the daemon
+    # first -- carries a temporary root that outlives this task, and the
+    # launcher's own scratch files land in it (spec 0003's tenth amendment).
+    require_tmp_root
     # The checkout a run is handed is made task-local here, on the host and before
     # anything else reads that workdir: the ticket and origin reads below, the run
     # overlay and the sandbox all see a prepared checkout, and one this launcher
@@ -2178,6 +2212,7 @@ cmd_gc() {
     esac
     [ "$#" -le 1 ] || { usage >&2; exit 2; }
 
+    require_tmp_root
     require_sbx
     list_sandboxes
     runs=$(state_root)/runs
@@ -2814,6 +2849,25 @@ EOF
     settings_pending_report
 }
 
+# bootstrap_tmp_root creates the durable temporary root every `sbx` call runs
+# under, in the write/report/no-op shape the rest of the layout uses, and exports
+# it before the first `sbx` verb -- that verb can start the daemon, which
+# inherits this process's TMPDIR (spec 0003's tenth amendment).
+#
+# Under --check with the root absent the report is the whole of what this run can
+# say: it writes nothing, and it runs no `sbx` verb, because there is no durable
+# TMPDIR to hand one and the inherited directory is the one the root replaces.
+# The rest of the lines follow the next `bootstrap`.
+bootstrap_tmp_root() {
+    BOOT_TMP=$(tmp_root)
+    ensure_dir "$BOOT_TMP" 700
+    if [ ! -d "$BOOT_TMP" ]; then
+        note "\`$NAME bootstrap\` creates $BOOT_TMP; --check writes nothing, so the sbx checks are not run"
+        exit 1
+    fi
+    require_tmp_root
+}
+
 cmd_bootstrap() {
     CHECK=0
     BOOTSTRAP_FAIL=0
@@ -2869,6 +2923,7 @@ cmd_bootstrap() {
             || die "--project $BOOT_PROJECT is not a UUID; the project layer is keyed by it, so it is refused rather than sanitized into a path"
     fi
 
+    bootstrap_tmp_root
     sbx_state
     if [ "$SBX_STATE" = "missing" ] && [ "$CHECK" != 1 ]; then
         report fix "sbx: not installed; installing with \`$(sbx_install_hint)\`"
@@ -3801,6 +3856,7 @@ image_build() {
     # The version is read before the build starts, so a missing or wrong value
     # stops here rather than after a fifteen-minute `buildx` run.
     tag=sbx-pi:$(repository_version "$(dirname "$dir")")
+    require_tmp_root
     require_sbx
     require_docker
     if [ -z "$platform" ]; then
@@ -3928,6 +3984,7 @@ image_load() {
     done
     [ -n "$archive" ] || { usage >&2; exit 2; }
     [ -f "$archive" ] || die "no image tar at $archive"
+    require_tmp_root
     require_sbx
     tar_tags=$(tar -xOf "$archive" manifest.json 2>/dev/null \
         | sed -n 's/.*"RepoTags"[[:space:]]*:[[:space:]]*\[\([^]]*\)\].*/\1/p' \
@@ -3991,6 +4048,7 @@ image_load() {
 image_verify() {
     [ "$#" -eq 0 ] || { usage >&2; exit 2; }
     read_pin
+    require_tmp_root
     require_sbx
     if [ -z "$PIN_PROBE_KEY_ENV" ] || [ -z "$PIN_PROBE_KEY" ]; then
         die "the pin $PIN_FILE records no probe credential; rebuild it with \`$NAME image build\`"
