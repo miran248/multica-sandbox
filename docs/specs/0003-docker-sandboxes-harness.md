@@ -2646,11 +2646,15 @@ classes because the host carries two different declarations.
   `service github (proxied)` line.
 
 `--export` omits both classes, because a placeholder exported into a host shell is
-a value that fails at the far end. The readback never opens a sidecar's source at
-all: it reads the entry's `env:` name and its `placeholder:`, so a value that is
-not read cannot be printed on any flag or any error path. That is a property of
-the code rather than a promise in the document, and the suite asserts it as a
-negative.
+a value that fails at the far end. The readback selects the entry's `host:`, its
+`env:` name and its `placeholder:`: the extraction prints no other key, so a
+`value:` or `command:` scalar never reaches its temporary and cannot be printed
+on any flag or any error path. The host is selected only because every entry
+carries one: an entry that declares no `env:` — host substitution only — must
+still mark its service seen, or a broader sidecar's repeat of that name would be
+reported as a variable the sandbox does not hold. That is a property of the code
+rather than a promise in the document, and the suite asserts it, both as a
+negative and over a more specific entry with no `env:`.
 
 ### The host wrapper
 
@@ -2717,12 +2721,16 @@ of it that must be installed is the one that matches the launcher beside it — 
 the launcher installs its own companion, and the operator's step is the profile
 that names it.
 
-Switching the runtime profile is therefore not bootstrap's. It is a
-`host: general` step — `multica runtime profile update <profile-id>
---command-name "$HOME/bin/multica-dsh"` — because a profile is Multica state, the
-same boundary the settings amendment drew between the host layout and the
-platform. `~/bin/dsh` stays where it is: it is the harness the wrapper execs and
-the one-call rollback, `--command-name "$HOME/bin/dsh"`.
+Switching the runtime profile is therefore not bootstrap's, and it is not the
+seat's either. It is the human lane's `host: human` step — `multica runtime
+profile update <profile-id> --command-name "$HOME/bin/multica-dsh"` — because a
+profile is Multica state, the same boundary the settings amendment drew between
+the host layout and the platform, and the platform refuses the agent principal
+that owns the runtime (exit 3, permission). The `general` seat records the
+readback instead: `multica runtime profile list --output json` naming that path
+on the Dsh profile, recorded on the ticket. `~/bin/dsh` stays where it is: it is
+the harness the wrapper execs and the one-call rollback,
+`--command-name "$HOME/bin/dsh"`.
 
 ### The seat text
 
@@ -2812,6 +2820,10 @@ environment it received.
 - A value a fixture sidecar declares appears in no output: not in `--print`, not
   in `--json`, not in `--export`, and not in the stderr of a failing case. This
   is a negative assertion over a literal the fixture owns.
+- A service the more specific sidecar declares with no `env:` is reported as no
+  name, never as the variable a broader sidecar's repeat of the same name
+  declares: the run registers the specific entry without `--env`, so the
+  sandbox holds no such variable and the readback names none.
 - `--json` names the credential scope that supplied each name, marks a sidecar
   name `"proxied": true` with its declared placeholder, and reports a built-in
   service in `services` by its service name; `--export` omits every proxied name
@@ -2839,15 +2851,23 @@ because the image does not carry the launcher.
 A sandboxed lane cannot create a nested sandbox and cannot reach the host's `sbx`
 or its `~/bin`, so this is the epic's host ticket and never a lane's acceptance:
 
-- **Stage 7, lane `host: general`** — `bootstrap --check` reporting the wrapper at
-  the released head; `env --print --json` against the names a sandboxed run of
-  this epic recorded for the same scope; `env --print` answering with the daemon
-  stopped; a general run started through the wrapper that exits as the harness
-  exited, with one switch back to `~/bin/dsh` and forward again leaving the seat
-  online; and one live call per credential role whose directory carries content at
-  read time — `kubectl config current-context`, `aws sts get-caller-identity`,
-  `gcloud config list` — with an empty directory recorded as "empty scope — no
-  call, and none expected".
+- **Stage 7, lane `host: general`** — its first step is the install, because
+  every check below observes the installed file: `~/bin/multica-pi-sbx` is
+  replaced from the released head, the build it replaced is kept at its old path
+  as the named rollback until the checks below pass, and the ticket records both
+  paths. Then `bootstrap --check` reporting the wrapper at the released head;
+  `env --print --json` against the names a sandboxed run of this epic recorded
+  for the same scope — or, when no overlay of that run survives, against the
+  run's record at `$XDG_STATE_HOME/sbx/runs/<sandbox>.json`, whose resolved
+  `workspace_layer`, `project_layer` and `custom_services` are the baseline,
+  recorded as a cross-check rather than as the parity claim; `env --print`
+  answering with the daemon stopped; a general run started through the wrapper
+  that exits as the harness exited, with one switch back to `~/bin/dsh` and
+  forward again — both switches are the human lane's, and the seat records the
+  readback — leaving the seat online; and one live call per credential role
+  whose directory carries content at read time — `kubectl config
+  current-context`, `aws sts get-caller-identity`, `gcloud config list` — with
+  an empty directory recorded as "empty scope — no call, and none expected".
 
 ### Out of scope
 

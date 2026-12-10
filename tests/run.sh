@@ -2420,6 +2420,36 @@ EOF
     assert_file_contains "$CASE/overlay.yaml" 'CLOUDFLARE_API_TOKEN: "sbx-cs-test-one"'
     assert_file_contains "$HOME/.local/state/sbx/runs/$sandbox.json" '"custom_services":["grafana","cloudflare"]'
 
+    # A more specific entry declares host substitution only and puts nothing
+    # into the sandbox's environment -- no `env:`, no `placeholder:` -- while a
+    # broader sidecar repeats the same service name with both. The run
+    # registers the specific entry without `--env`, so the sandbox holds no
+    # such variable, and the readback reports none either: the filtered
+    # extraction still marks the service seen, because `host:` is selected too.
+    new_case sidecar_specific_without_env
+    make_repo "$HOME/work/repo"
+    write_pin
+    write_layers
+    write_workspace_layer "$FIXTURE_WORKSPACE"
+    write_workspace_sidecar "$FIXTURE_WORKSPACE"
+    cat > "$HOME/.config/sbx/credentials/miran248/multica-sandbox.secrets.yaml" <<'EOF'
+schemaVersion: "1"
+custom:
+  cloudflare:
+    host: api.cloudflare.com
+    command: security find-generic-password -s sbx-repo-cf -w
+EOF
+    chmod 600 "$HOME/.config/sbx/credentials/miran248/multica-sandbox.secrets.yaml"
+    MULTICA_TASK_ID=91010109 run_in "$HOME/work/repo"
+    assert_status 0
+    sandbox=sbx-multica-sandbox-mir-334-91010109
+    assert_sbx_contains "secret set-custom --sandbox $sandbox --host api.cloudflare.com --command security find-generic-password -s sbx-repo-cf -w"
+    assert_file_not_contains "$CASE/overlay.yaml" "CLOUDFLARE_API_TOKEN"
+    run_in "$HOME/work/repo" env --workspace "$FIXTURE_WORKSPACE"
+    assert_status 0
+    assert_out_not_contains "CLOUDFLARE_API_TOKEN"
+    assert_out_not_contains "sbx-cs-test-one"
+
     # The project sidecar is between the two: it wins a service name the
     # workspace sidecar repeats and loses one the repository's declares.
     new_case sidecar_project_beats_workspace

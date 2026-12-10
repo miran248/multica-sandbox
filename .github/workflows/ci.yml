@@ -13,8 +13,22 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      # The runner's preinstalled shellcheck is not this repository's
+      # declaration: `.tool-versions` is, and a check that passes on one version
+      # and fails on the other proves nothing. The step installs the declared
+      # version and asserts it is the one that ran; the digest is that release
+      # asset's and moves with the pin when the pin moves (MIR-531, finding 4).
       - name: shellcheck
-        run: shellcheck bin/multica-pi-sbx bin/multica-dsh tests/run.sh tests/image.sh tests/fake-sbx tests/fake-multica tests/fake-docker image/entrypoint.sh
+        run: |
+          version=$(sed -n 's/^shellcheck //p' .tool-versions)
+          test -n "$version"
+          asset="shellcheck-v$version.linux.x86_64.tar.xz"
+          curl -fsSL "https://github.com/koalaman/shellcheck/releases/download/v$version/$asset" -o "$RUNNER_TEMP/$asset"
+          printf '%s  %s\n' '6c881ab0698e4e6ea235245f22832860544f17ba386442fe7e9d629f8cbedf87' "$RUNNER_TEMP/$asset" | sha256sum -c -
+          tar -xJf "$RUNNER_TEMP/$asset" -C "$RUNNER_TEMP"
+          shellcheck="$RUNNER_TEMP/shellcheck-v$version/shellcheck"
+          "$shellcheck" --version | grep -F "version: $version"
+          "$shellcheck" bin/multica-pi-sbx bin/multica-dsh tests/run.sh tests/image.sh tests/fake-sbx tests/fake-multica tests/fake-docker image/entrypoint.sh
       - name: tests/run.sh
         run: tests/run.sh
       - name: tests/image.sh
