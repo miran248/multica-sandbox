@@ -29,6 +29,11 @@ level — see
 The eighth amendment ([MIR-504](https://multica.ai/miran248/issues/MIR-504))
 makes the sbx settings a run never uses host state `bootstrap` declares — see
 [Amendment](#amendment--bootstrap-declares-the-sbx-settings-a-run-never-uses).
+The ninth amendment ([MIR-523](https://multica.ai/miran248/issues/MIR-523)) makes
+the credential group readable outside a sandbox: the launcher's `env` readback
+verb, the `multica-dsh` host wrapper `bootstrap` installs, and the seat text that
+answers a missing name — see
+[Amendment](#amendment--the-credential-group-is-readable-outside-a-sandbox).
 Epic: [MIR-332](https://multica.ai/miran248/issues/MIR-332); the first
 amendment's epic is [MIR-340](https://multica.ai/miran248/issues/MIR-340); the
 second amendment's epic is [MIR-357](https://multica.ai/miran248/issues/MIR-357);
@@ -38,14 +43,15 @@ epic is [MIR-470](https://multica.ai/miran248/issues/MIR-470); the fifth and
 sixth amendments' epics are [MIR-470](https://multica.ai/miran248/issues/MIR-470)
 and [MIR-477](https://multica.ai/miran248/issues/MIR-477); the seventh
 amendment's epic is [MIR-483](https://multica.ai/miran248/issues/MIR-483); the
-eighth amendment's epic is [MIR-504](https://multica.ai/miran248/issues/MIR-504).
+eighth amendment's epic is [MIR-504](https://multica.ai/miran248/issues/MIR-504);
+the ninth amendment's epic is [MIR-523](https://multica.ai/miran248/issues/MIR-523).
 integration: MIR-332. Integration branch: MIR-332. First amendment integration:
 MIR-340; branch MIR-340. Second amendment integration: MIR-357; branch MIR-357.
 Third amendment integration: MIR-409; branch MIR-409. Fourth amendment
 integration: MIR-470; branch MIR-470. Fifth amendment integration: MIR-474;
 branch MIR-474. Sixth amendment integration: MIR-477; branch MIR-477. Seventh
 amendment integration: MIR-483; branch MIR-483. Eighth amendment integration:
-MIR-504; branch MIR-504.
+MIR-504; branch MIR-504. Ninth amendment integration: MIR-523; branch MIR-523.
 Supersedes [ADR 0001](../adr/0001-per-epic-sandbox.md) and ADR 0002 (recorded on
 the never-released MIR-270 integration branch). Spec 0001's contract for the
 `msbx` box is retired with that machinery, as
@@ -2508,3 +2514,372 @@ changes `bin/multica-pi-sbx` and its tests rebuilds and re-pins nothing; if the
 readback finds the image must move, stage 3 records it and stage 4 carries it.
 The published set is final before this pull request leaves `spec_progress`;
 nothing is created after the merge that approves it.
+
+## Amendment — the credential group is readable outside a sandbox
+
+integration: MIR-523; integration branch: MIR-523. Approved when this
+amendment's pull request merges into `MIR-523`. Epic:
+[MIR-523](https://multica.ai/miran248/issues/MIR-523). Decision:
+[ADR 0008](../adr/0008-the-credential-group-is-readable-outside-a-sandbox.md).
+
+`general` is the only seat that runs outside a sandbox: it runs Dsh on the host
+permanently, while `planner`, `implementer`, `reviewer` and `release` run Pi
+inside a per-run Docker Sandbox. Every other seat's environment is composed from
+the credential group — `global.yaml` → `workspaces/<MULTICA_WORKSPACE_ID>.yaml` →
+`projects/<MULTICA_PROJECT_ID>.yaml` →
+`credentials/<owner>/<repo>.yaml`, plus the read-only `kube/`, `aws/` and
+`gcloud/` directories — and the launcher writes the resulting names into the run
+overlay. Nothing exports that merge to a host process, and the launcher's verbs
+(`image`, `bootstrap`, `gc`, the probes) all answer from the image pin or the host
+layout; every other argv is a full sandbox run.
+
+So the group exists on the host, is mode 0600, and is reachable only by finding
+it. That is the defect this amendment closes: the host seat begins its work by
+searching for state the launcher resolved ten seconds earlier for every other
+seat. Two observations are the evidence. [MIR-509](https://multica.ai/miran248/issues/MIR-509)'s
+readback spent several calls locating `sbx`'s own state under
+`~/Library/Application Support/com.docker.sandboxes` before it could answer the
+ticket. Run `01a25cc7` spent a long detour on Terraform Cloud — `dig`, `ping`,
+traceroute, a Little Snitch hypothesis, "no proxy" — before abandoning it for the
+GitHub API; that route exists inside a sandbox only because the egress proxy
+substitutes `TF_TOKEN_APP_TERRAFORM_IO`, and from the host there is no such
+proxy.
+
+The destination is therefore "no more searching", not sandbox parity. Parity
+would include the sealed network and the proxy-substituted credentials, which a
+host process cannot have without becoming a sandbox. What the host seat gets is
+the two surfaces the group already has — values and tool configuration paths —
+through one resolver, with no second merge implementation and no second copy of
+any secret.
+
+### The readback verb
+
+```
+multica-pi-sbx env [--print] [--json|--export]
+                   [--workspace <uuid>] [--project <uuid>] [--repo <owner>/<repo>]
+                   [--role kube|aws|gcloud]
+```
+
+`env` prints the credential group resolved for one scope. It resolves that scope
+with the launcher's own functions — `scope_reverse`, `scope_dirs`,
+`credential_scope`, `origin_slug`'s normalization of `origin`, and
+`normalize_repo_arg` for a `--repo` argument — not with a second merge beside
+them, so the verb and a run cannot answer differently about the same host. It creates no
+sandbox, reads no image pin and invokes no `sbx` verb, so it answers with the
+daemon stopped and on a host that has never run a sandbox.
+
+The scope it resolves is the scope a run of the same working directory would
+resolve: `MULTICA_WORKSPACE_ID`, `MULTICA_PROJECT_ID` and the `origin` of the
+current checkout, normalized by `origin_slug`. `--workspace`, `--project` and
+`--repo` override the corresponding input, so a scope can be read from a
+directory that is not the checkout it belongs to. The merge is the global layer's
+`env:` block followed by the workspace, project and repository layers in that
+order, most specific last, each name carried once at the most specific scope that
+declares it; the run overlay is not part of the answer, because the verb asks
+what a run would be given rather than what one run received.
+
+**A missing scope is not a failure.** A workspace id, project id, checkout or
+role directory that is absent contributes nothing to stdout, is named on stderr,
+and exits 0. The verb is a reader, not a gate: a valid scope with no layer is an
+ordinary answer, and a typo'd id stays `bootstrap --check`'s job, which reports
+every scope path it resolved. A verb that refused would be run inside command
+substitutions, where a refusal reads as "no names" and hides the typo anyway.
+
+The three renderings are one resolution, and the grammar says which one applies:
+
+- `--print` is the default rendering: one `NAME=VALUE` line per name,
+  name-sorted, with a value as the layer declares it, and one
+  `service <name> (proxied)` line per built-in service after them. It is what a
+  person reads.
+- `--json` is what the parity read compares: an object naming the resolved scope,
+  one entry in `names` per name, each carrying its value and the credential scope
+  that supplied it, and one entry in `services` per built-in service.
+- `--export` prints `export NAME=<shell-quoted value>` for the names that carry a
+  value, so `eval "$(multica-pi-sbx env --export)"` composes a shell without a
+  second reader.
+
+`--print` names the default and composes with a machine mode, so
+`env --print --json` is `env --json`: the machine mode selects the rendering and
+naming the default changes nothing. `--json` and `--export` are the two machine
+modes and are mutually exclusive — one resolution, one rendering — so naming both
+is refused with the usage line and a failing exit. Every read of the group, human
+or machine, is therefore one invocation of one verb.
+
+```json
+{
+  "scope": {
+    "workspace": "<uuid>",
+    "project": "<uuid or null>",
+    "repo": "<owner>/<repo> or null"
+  },
+  "names": [
+    { "name": "KUBECONFIG", "value": "<absolute path>", "scope": "repo", "proxied": false },
+    { "name": "CLOUDFLARE_API_TOKEN", "value": "<declared placeholder>", "scope": "workspace", "proxied": true }
+  ],
+  "services": [
+    { "service": "github", "scope": "repo", "proxied": true }
+  ]
+}
+```
+
+The four path names are the launcher's own: `KUBECONFIG`, `AWS_CONFIG_FILE`,
+`AWS_SHARED_CREDENTIALS_FILE` and `CLOUDSDK_CONFIG`, each for the most specific
+scope that carries its directory and for no other, exactly as the run overlay
+emits them. `--role kube|aws|gcloud` narrows the answer to one role's names and
+the scope that supplied its directory; it also suppresses the service list, which
+belongs to no role. A role with no directory contributes nothing and is named on
+stderr like any other absent scope.
+
+**A proxied credential is reported, never resolved**, and it comes in two
+classes because the host carries two different declarations.
+
+- **A sidecar's name** appears in `names` with the `placeholder:` that entry
+  declares and `"proxied": true`, because that placeholder is exactly what the
+  sandbox holds. `--print` renders it `NAME=<placeholder>`.
+- **A built-in service** appears in `services` by its service name, with the
+  credential scope that declares it and `"proxied": true`. The layer `bootstrap`
+  writes declares `secrets: github: command: …` and
+  `bindings: github: apiKey: domains:` and no `env:`/`placeholder:` pair, and the
+  sandbox's variable name and sentinel are the platform kit's; the readback
+  invokes no `sbx` verb, so it cannot read them and does not invent them. It
+  reports the service, which is what the layer does declare. `--print` writes one
+  `service github (proxied)` line.
+
+`--export` omits both classes, because a placeholder exported into a host shell is
+a value that fails at the far end. The readback never opens a sidecar's source at
+all: it reads the entry's `env:` name and its `placeholder:`, so a value that is
+not read cannot be printed on any flag or any error path. That is a property of
+the code rather than a promise in the document, and the suite asserts it as a
+negative.
+
+### The host wrapper
+
+`bin/multica-dsh` is the Dsh runtime profile's command. `bootstrap` installs it
+at `~/bin/multica-dsh`; the profile names that path, so the seat's harness is
+reached through the wrapper and the wrapper is where the group is injected.
+
+For each invocation the wrapper resolves the same scope as `env` — the shell's
+`MULTICA_WORKSPACE_ID` and `MULTICA_PROJECT_ID`, and the `origin` of the working
+directory, with no flags of its own — exports the `env:` values of the four
+credential layers (global, workspace, project, repository) and the four path
+names into the child environment, and `exec`s `~/bin/dsh` with every argument it
+was given. `exec` is the whole of the propagation story: the wrapper
+is replaced by the harness, so the harness's exit status and its signals are the
+wrapper's, and a run started through it ends exactly as the harness ended. It
+prints nothing and writes nothing — no record, no temp file, no log — because the
+daemon's transcript is the harness's own.
+
+Two rules bound what it exports:
+
+- **A proxied credential is not exported**, not even as a placeholder, and a
+  built-in service contributes nothing to the child environment. Inside a sandbox
+  the placeholder is substituted by the proxy at the far end; on the host there is
+  no proxy, so an exported placeholder is a token that authenticates nothing and
+  is indistinguishable from a real one until the request fails. `env --print`
+  reports the sidecar name or the service with `"proxied": true`, and the seat
+  records the name and the scope that supplies it instead of carrying a value.
+- **The four path names are exported for the roles that have a directory**, on
+  the same most-specific-scope rule as the readback and the run overlay, so a
+  repository `kube/` beneath a project `kube/` is neither exported nor reachable
+  twice.
+
+A missing scope does not stop the seat. Where `env` names it on stderr and exits
+0, the wrapper names it on stderr and still execs the harness: the host seat
+predates the credential layer, and a wrapper that refused to start would take the
+workspace's triage and host lane offline over a layer it could not read. A
+missing `~/bin/dsh` is the one refusal — one line on stderr naming the path and
+the host's DSH install, which this amendment does not own, exit 1 — because a
+harness that is not there must never look like a run that did nothing.
+
+### `bootstrap` owns the install
+
+`bootstrap` writes `~/bin/multica-dsh` from the directory the running launcher is
+in, mode 0755, and only when the installed content differs. `--check` reports it
+the way it reports every other layout fact: `[ok]` when the installed file
+matches, `[missing]` naming the path and `` `multica-pi-sbx bootstrap` `` when it
+is absent or stale, with the failing exit the other host checks share. A repeat
+`bootstrap` writes nothing.
+
+`bootstrap` owns it because the wrapper is host state by this repository's own
+rule: `bootstrap` writes it, `--check` reports it, and a repeat run changes
+nothing. It is also the half whose absence is silent — a profile naming a path
+that does not exist fails to start a run, and nothing in a run's transcript says
+which of the two files was missing.
+
+The launcher's own install stays what it was, and the two differ for a reason
+that is recorded rather than assumed. `~/bin/multica-pi-sbx` is the cutover step:
+it is the file the profile names, replacing it changes every seat's harness, and
+the operator keeps the previous path as the rollback half until the release
+readback. A bootstrap that rewrote it would let a checkout on a branch become
+every running seat's launcher. `~/bin/multica-dsh` is the other way round: it is
+the profile's command for one seat, it is inert without a harness, and the version
+of it that must be installed is the one that matches the launcher beside it — so
+the launcher installs its own companion, and the operator's step is the profile
+that names it.
+
+Switching the runtime profile is therefore not bootstrap's. It is a
+`host: general` step — `multica runtime profile update <profile-id>
+--command-name "$HOME/bin/multica-dsh"` — because a profile is Multica state, the
+same boundary the settings amendment drew between the host layout and the
+platform. `~/bin/dsh` stays where it is: it is the harness the wrapper execs and
+the one-call rollback, `--command-name "$HOME/bin/dsh"`.
+
+### The seat text
+
+The catalog's `general` role gains two lines, in the seat's own register, and they
+are stated here because the catalog is a second repository and a second release:
+
+> A resolved credential value never enters a comment, a file or a commit — report
+> the name and the scope that supplied it.
+> A name missing from your shell is answered by `multica-pi-sbx env --print`, not
+> by opening `~/.config/sbx`.
+
+One prohibition and one pointer, because the wrapper already injects the values:
+nothing needs explaining at run time, and a paragraph of explanation would be a
+paragraph the seat has to re-read. Raw `sbx` state reads stay allowed for
+`sbx`-lifecycle diagnosis — `sbx login` renewal, a daemon that will not answer, a
+sandbox that will not go away — which is a different question from "which
+credential does this scope carry".
+
+### What this amendment does not change
+
+- **A proxied credential's value never leaves its sidecar.** No consumer gains it:
+  the readback prints a placeholder, the wrapper omits the name, and the run
+  overlay still carries only the placeholder the proxy substitutes.
+- **Every seat stays at `custom_env` zero.** The group on the host is the only
+  source of truth for it; the platform's per-agent copy is rejected in
+  [ADR 0008](../adr/0008-the-credential-group-is-readable-outside-a-sandbox.md),
+  with the evidence.
+- **The mount set, the five scopes, the merge order and the modes.** No layer,
+  sidecar or credential directory moves, no path is mounted or unmounted, and no
+  file the operator owns is rewritten.
+- **The sandbox's isolation.** There is still no host `$HOME`, no SSH key, no
+  `~/.config`, no host Docker socket and no ambient checkout inside a run.
+- **The image and the pin.** The launcher and the wrapper are not in the image, so
+  nothing is rebuilt or re-pinned.
+- **`sbx`'s own lifecycle.** `sbx login` renewal, the daemon, the four declared
+  settings and the keychain are untouched; the wrapper calls no `sbx` verb.
+- **One implementation of the resolution.** The wrapper and the verb delegate the
+  merge to the launcher's functions; there is no third resolver and no host entry
+  point beside the two.
+
+### User stories
+
+1. As the host seat, I want the credential group a sandbox already receives, so
+   that my work does not begin with a search for state the launcher resolved.
+2. As the host seat, I want a name that is missing from my shell answered by one
+   command, so that I report the gap instead of reading `~/.config/sbx` by hand.
+3. As the host seat, I want the four tool configuration paths exported, so that
+   `kubectl`, `aws` and `gcloud` answer from the scope that owns them without
+   flags.
+4. As the host seat, I want a proxied credential marked rather than injected, so
+   that I never spend a call on a placeholder that cannot authenticate.
+5. As the host seat, I want the wrapper to be my profile's command and to end as
+   my harness ends, so that the seat behaves as it always did, with the group.
+6. As an operator, I want `bootstrap` to install the wrapper and `--check` to
+   report it, so that the companion file is host state with a report rather than
+   a step I remember.
+7. As an operator, I want the profile switch left to me on the host, so that a
+   bootstrap run never changes what harness a seat starts.
+8. As an operator, I want `~/bin/dsh` kept as the one-call rollback, so that the
+   wrapper is reversible without a rebuild.
+9. As an operator, I want the readback to answer with the daemon stopped, so that
+   a question about files does not depend on a service being up.
+10. As a reviewer, I want one resolver behind two surfaces, so that the verb and
+    the run cannot answer differently about the same host.
+11. As a security owner, I want a sidecar's value unread rather than unprinted, so
+    that no flag and no error path can leak it.
+12. As a security owner, I want a missing scope to be silent on stdout, so that a
+    script reading the verb cannot take a stderr note for a value.
+13. As a reviewer, I want each name to carry the scope that supplied it, so that a
+    surprising value is attributable before it is debugged.
+14. As a maintainer, I want the wrapper to be the launcher's own companion, so
+    that a profile path and its file cannot drift apart in different ways.
+15. As a future maintainer, I want the three rejections recorded with their
+    evidence, so that neither a second secret copy nor a host-attached sandbox is
+    re-proposed from memory.
+
+### Testing this amendment
+
+The seams are the ones the repository already has: the launcher's process
+boundary, where `tests/fake-sbx` answers every `sbx` invocation, and the
+filesystem of a fixture `$HOME`. No new level is added; the suite gains cases
+and, where the wrapper needs a harness, a fixture `~/bin/dsh` that records the
+environment it received.
+
+- The four path names appear for the most specific scope that carries a
+  directory, and a scope with no directory contributes none of them.
+- A value a fixture sidecar declares appears in no output: not in `--print`, not
+  in `--json`, not in `--export`, and not in the stderr of a failing case. This
+  is a negative assertion over a literal the fixture owns.
+- `--json` names the credential scope that supplied each name, marks a sidecar
+  name `"proxied": true` with its declared placeholder, and reports a built-in
+  service in `services` by its service name; `--export` omits every proxied name
+  and every service, and `--print --json` gives the same answer as `--json`.
+- A missing workspace id, project id, checkout or role directory contributes
+  nothing to stdout, is named on stderr and exits 0; `--role` narrows the answer
+  to one role's names.
+- `env` invokes no `sbx` verb at all — asserted from the fake's invocation log,
+  not by reading the source — which is the same assertion that a stopped daemon
+  is not the verb's problem.
+- `multica-dsh` gives the child the layer names and the four path names, gives it
+  no proxied credential of either class, and leaves the wrapper's status and
+  signal equal to the child's: a harness exiting 3 and a harness killed by
+  `SIGTERM` are two cases.
+- `bootstrap` writes the wrapper when it is absent or differs, writes nothing on a
+  repeat run, and `--check` reports `[ok]` for a match and `[missing]` for an
+  absent or stale file with a failing exit.
+
+`shellcheck` runs over the CI file list, which grows `bin/multica-dsh`: the second
+shell file is the amendment's only new linted file. `tests/image.sh` is unchanged,
+because the image does not carry the launcher.
+
+### What only the host can confirm
+
+A sandboxed lane cannot create a nested sandbox and cannot reach the host's `sbx`
+or its `~/bin`, so this is the epic's host ticket and never a lane's acceptance:
+
+- **Stage 7, lane `host: general`** — `bootstrap --check` reporting the wrapper at
+  the released head; `env --print --json` against the names a sandboxed run of
+  this epic recorded for the same scope; `env --print` answering with the daemon
+  stopped; a general run started through the wrapper that exits as the harness
+  exited, with one switch back to `~/bin/dsh` and forward again leaving the seat
+  online; and one live call per credential role whose directory carries content at
+  read time — `kubectl config current-context`, `aws sts get-caller-identity`,
+  `gcloud config list` — with an empty directory recorded as "empty scope — no
+  call, and none expected".
+
+### Out of scope
+
+- **Proxied credentials on the host.** A Terraform Cloud apply from the host seat
+  is still not possible after this amendment, and the readback says so instead of
+  handing over a token that cannot reach the service.
+- **A sandbox with host access,** and any change to the closed mount set. The
+  alternative is rejected in [ADR 0008](../adr/0008-the-credential-group-is-readable-outside-a-sandbox.md).
+- **Multica's per-agent `custom_env`.** Every seat stays at zero.
+- **`sbx`'s lifecycle.** `sbx login` renewal, daemon restarts and the four
+  declared settings are unchanged and remain the host's and the human's.
+- **The image.** The launcher is not in the image, so this slice rebuilds and
+  re-pins nothing.
+- **A third host entry point.** The wrapper is the Dsh profile's command and
+  delegates the merge to the launcher; a `justfile`, a second script or a second
+  resolver beside them is refused.
+
+### Proposed breakdown (MIR-523)
+
+| Stage | Ticket | Blocked by | Delivers |
+| --- | --- | --- | --- |
+| 1 | [MIR-524](https://multica.ai/miran248/issues/MIR-524) | — | This amendment, [ADR 0008](../adr/0008-the-credential-group-is-readable-outside-a-sandbox.md) and its index row, the two glossary terms, the README *Commands* and *Host setup* rows, `AGENTS.md`'s trap for the injected set, the catalog paragraph stated; approved by its pull request merging into `MIR-523`. |
+| 2 | [MIR-525](https://multica.ai/miran248/issues/MIR-525) | — | The launcher's `env` verb: the three renderings and their grammar, the lenient scope rule, the two proxied classes (`names` and `services`), the four path names, and the suite's cases over `tests/fake-sbx`. |
+| 3 | [MIR-526](https://multica.ai/miran248/issues/MIR-526) | — | `bin/multica-dsh`, `bootstrap`'s install and `--check` line, the CI `shellcheck` list, and the propagation and refusal cases. |
+| 4 | [MIR-527](https://multica.ai/miran248/issues/MIR-527) | — | The two lines in the catalog's `general` role, and the catalog page that cites them. |
+| 5 | [MIR-528](https://multica.ai/miran248/issues/MIR-528) | — | The sandbox release: `MIR-523` squashed to `main`, integration branch deleted, the check green at the released head, stages 2 and 3 cited. |
+| 6 | [MIR-529](https://multica.ai/miran248/issues/MIR-529) | — | The catalog release: the catalog's `MIR-523` squashed to `main`, integration branch deleted, `just validate` green at the released head, stage 4 cited. |
+| 7 | [MIR-530](https://multica.ai/miran248/issues/MIR-530) | — | The `host: general` drill: the wrapper reported by `--check`, the parity read, the daemon-stopped read, the run through the wrapper, the conditional live calls, archived on the ticket's timeline. |
+
+The stage barrier is the platform's; no child carries a manual blocker. Stage 7
+follows the releases because what it verifies is the installed wrapper, and the
+install comes from the released head. It is a drill — platform evidence and no
+diff — so it completes on its timeline, not on a merge. The published set is final
+before this pull request leaves `spec_progress`; nothing is created after the
+merge that approves it.
