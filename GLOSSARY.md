@@ -14,6 +14,20 @@ per-run **sandbox**, and the `msbx` service box is retired.
   workspace → project → repo → run overlays, creates the sandbox, registers the
   custom proxy services the run's sidecars declare on that one sandbox, runs
   the preflight, execs Pi, streams the run and removes the sandbox.
+- **Host wrapper** — `~/bin/multica-dsh`, installed from `bin/multica-dsh` by
+  `bootstrap` and named as the Dsh profile's command. It resolves the same scope
+  the launcher resolves, exports the layer `env:` values and the four tool
+  configuration paths into the child environment, exports no proxied name, and
+  execs `~/bin/dsh`, so the harness's exit status and signals are its own. It
+  prints nothing and writes nothing. Not the same thing as the launcher, which
+  creates a sandbox; the wrapper delegates the merge and creates none.
+- **env readback** — `multica-pi-sbx env --print`: the credential group resolved
+  for one scope — the global → workspace → project → repository merge, the four
+  tool configuration paths, and a proxied name's declared placeholder or, for a
+  built-in source, the name alone — printed with no sandbox and no `sbx` call, so
+  it answers with the daemon stopped. A
+  missing scope is silent on stdout, named on stderr, and exits 0. `--json`
+  carries the supplying scope beside each name; `--export` omits proxied names.
 - **Run overlay** — the `sbxenv.yaml` the launcher generates for one run,
   outside every checkout: the sandbox name, the mount set, the image pin and
   the run's environment. It is the last layer of the global → workspace →

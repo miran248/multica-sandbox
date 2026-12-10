@@ -142,6 +142,15 @@ project's over its workspace's, the workspace's over the global one. A value nev
 sandbox for a proxied credential; `docker inspect` inside the sandbox still exposes a
 service's environment, which is a stated limit.
 
+The group is readable without creating a sandbox. `multica-pi-sbx env --print
+--json` names every `env:` key and the four tool configuration paths with the
+credential scope that supplied each, prints a proxied name's declared placeholder
+— or, for a built-in source, the name alone — marked `proxied` instead of its
+value, and answers with the `sbx` daemon stopped: it reads files and calls no
+`sbx` verb. The host seat's shell gets the values from
+`~/bin/multica-dsh`, which exports the paths and the layer `env:` values and no
+proxied name at all — there is no proxy on the host to substitute a placeholder.
+
 The read-only directories follow the same rule, and exactly one per role is
 mounted: the most specific scope that carries a `kube/`, `aws/` or `gcloud/`
 directory names it in `KUBECONFIG`, `AWS_*` and `CLOUDSDK_CONFIG`, and a broader
@@ -217,6 +226,10 @@ multica-pi-sbx --mode rpc --no-session ...  # model discovery, answered from the
 multica-pi-sbx image build|load|pin|show  # build, load, pin, print the pin
 multica-pi-sbx bootstrap [--check] [--workspace <uuid>] [--project <uuid>] [--repo <owner>/<repo>]...
                                           # host setup and the credential layout
+multica-pi-sbx env [--print|--json|--export] [--workspace <uuid>] [--project <uuid>] \
+                   [--repo <owner>/<repo>] [--role kube|aws|gcloud]
+                                          # the group a run of this scope would carry, with no sandbox and no sbx call
+multica-dsh [harness args...]             # the Dsh seat's command: export the group, exec the harness
 multica-pi-sbx gc [--dry-run]             # sweep orphaned sandboxes
 ```
 
@@ -246,8 +259,21 @@ On a fresh host:
    scaffold a project's.
    `--check` reports every scope path it resolved — a typo'd id shows up here
    rather than in a run that silently merged nothing.
-4. `multica-pi-sbx image build` — build, load and pin the image.
-5. Register the profile:
+4. `~/bin/multica-dsh` — written by every `bootstrap` run from the launcher's
+   own directory, mode 0755, and only when the installed content differs;
+   `--check` reports it `[ok]` or `[missing]` with the path, beside the other
+   layout facts. It is the Dsh profile's command: it exports the credential
+   group's `env:` values and the four tool configuration paths, exports no
+   proxied name, and execs `~/bin/dsh`, so the harness's exit status is its own.
+   Pointing the profile at it is a host step rather than bootstrap's, because a
+   profile is Multica state:
+   `multica runtime profile update <dsh-profile-id> --command-name
+   "$HOME/bin/multica-dsh"`, with `--command-name "$HOME/bin/dsh"` the one-call
+   rollback. `~/bin/multica-pi-sbx` stays the operator's cutover step: it is the
+   file every seat's harness names, and a bootstrap that rewrote it would let a
+   checkout become every running seat's launcher.
+5. `multica-pi-sbx image build` — build, load and pin the image.
+6. Register the profile:
    `multica runtime profile create --display-name Pi --runtime-type pi
    --command-name "$HOME/bin/multica-pi-sbx"`. The value is the per-machine
    absolute path: the daemon resolves the command against its own `PATH` and
