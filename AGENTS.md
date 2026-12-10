@@ -18,7 +18,10 @@ The check is `shellcheck` over the file list in `.github/workflows/ci.yml` plus
 sandbox, so a change is verifiable wherever it is written. A new shell file is
 unlinted until that list names it. `shellcheck` is this repository's own
 declaration: it is `.tool-versions`' `shellcheck 0.10.0`, and a run installs it
-before the agent starts, so there is no other install step.
+before the agent starts, so a local check installs nothing. `ci` installs that
+declared version too, rather than taking the runner's: the runner's is not the
+pin, and a check that passes on one version and fails on the other proves
+nothing.
 `bin/multica-pi-sbx --probe` and a real sandbox from the pinned image are the
 delivery and release steps, not the check.
 

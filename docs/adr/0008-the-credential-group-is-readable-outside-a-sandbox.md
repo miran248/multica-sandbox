@@ -55,18 +55,21 @@ launcher**, and through no third:
   harness's exit status and signals are the wrapper's.
 
 `bootstrap` installs the wrapper and `--check` reports it, because it is host
-state by this repository's own rule. Switching the runtime profile is
-`host: general`, because a profile is Multica state. One resolver, not two: the
-wrapper and the verb call the launcher's own scope functions, so a verb and a run
-cannot answer differently about the same host.
+state by this repository's own rule. Switching the runtime profile is the human
+lane's `host: human` step, because a profile is Multica state and the platform
+refuses the agent principal that owns the runtime; the seat records the
+readback. One resolver, not two: the wrapper and the verb call the launcher's
+own scope functions, so a verb and a run cannot answer differently about the
+same host.
 
 Two rules make the read safe rather than merely useful. A proxied credential is
 reported, never resolved: the readback prints a sidecar name's declared
 placeholder or a built-in service's name, each with `"proxied": true`, and the
 wrapper exports neither, because a placeholder in a host shell is a value that
-fails at the far end. And the readback never opens a sidecar's source — it reads
-the entry's `env:` name and its `placeholder:` — so a value that is not read
-cannot be printed on any flag or any error path.
+fails at the far end. And the readback extracts only the entry's `env:` name and
+its `placeholder:` — it selects no other key — so a `value:` or `command:`
+scalar never reaches its output and cannot be printed on any flag or any error
+path.
 
 The destination is "no more searching", not sandbox parity. Parity would include
 the sealed network and the proxy-substituted credentials, which a host process

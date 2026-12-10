@@ -1135,9 +1135,12 @@ credential_dir_role() {
 # <value>`, for the custom entries in a sidecar. The file is mode 0600 -- wider
 # is refused, because a custom-secret declaration names a host command that
 # returns a credential -- and it is refused inside the checkout. A sidecar is
-# never handed to `sbx`.
+# never handed to `sbx`. Named keys narrow it: the awk prints only those, so a
+# caller that asks for `env` and `placeholder` never sees a `value:` or a
+# `command:` scalar.
 sidecar_entries() {
     sentry_file=$1
+    shift
     [ -f "$sentry_file" ] || return 0
     sentry_mode=$(portable_mode "$sentry_file" 2>/dev/null) || sentry_mode=
     case "$sentry_mode" in
@@ -1148,7 +1151,13 @@ sidecar_entries() {
     case "$sentry_real" in
         "$workdir"|"$workdir"/*) die "the custom-secret sidecar $sentry_file is inside the checkout" ;;
     esac
-    awk -v sep="$SEP" '
+    awk -v sep="$SEP" -v keys="$*" '
+        BEGIN {
+            if (keys != "") {
+                nkeys = split(keys, keylist, " ")
+                for (i = 1; i <= nkeys; i++) wanted[keylist[i]] = 1
+            }
+        }
         /^[[:space:]]*#/ { next }
         /^[[:space:]]*$/ { next }
         /^custom:[[:space:]]*$/ { incustom = 1; next }
@@ -1164,6 +1173,7 @@ sidecar_entries() {
             sub(/^    /, "", line)
             key = line
             sub(/:.*/, "", key)
+            if (nkeys > 0 && !(key in wanted)) next
             value = line
             sub(/^[^:]*:[[:space:]]*/, "", value)
             sub(/[[:space:]]+$/, "", value)
@@ -3084,9 +3094,9 @@ env_role_names() {
 # env_sidecar_names records the `env:` name each custom proxy service declares,
 # with its declared placeholder. The scopes are walked most specific first, so a
 # service two sidecars declare resolves to the more specific one, exactly as the
-# run's registration resolves it. Only `env:` and `placeholder:` are read: the
-# entry's source is never opened, so this function cannot print a value it does
-# not read.
+# run's registration resolves it. Only `env:` and `placeholder:` are selected --
+# sidecar_entries' awk prints no other key -- so a `value:` or `command:` scalar
+# never reaches this function's temporary or its output.
 env_sidecar_names() {
     esn_seen=$(make_temp) || die "cannot create a temporary file"
     : > "$esn_seen"
@@ -3094,7 +3104,7 @@ env_sidecar_names() {
         esn_sidecar=$(scope_sidecar "$esn_scope")
         [ -n "$esn_sidecar" ] || continue
         esn_raw=$(make_temp) || die "cannot create a temporary file"
-        sidecar_entries "$esn_sidecar" > "$esn_raw"
+        sidecar_entries "$esn_sidecar" env placeholder > "$esn_raw"
         esn_service=
         esn_env=
         esn_placeholder=
@@ -3952,8 +3962,9 @@ image_load() {
         [ -n "$probe_key" ] || probe_key=$(json_string "$dir/manifest.json" probe_api_key)
         [ -n "$probe_provider" ] || probe_provider=$(json_string "$dir/manifest.json" probe_provider)
     fi
-    [ -n "$probe_key_env" ] && [ -n "$probe_key" ] \
-        || die "no probe credential: pass --probe-api-key-env and --probe-api-key, or run from a checkout with image/manifest.json"
+    if [ -z "$probe_key_env" ] || [ -z "$probe_key" ]; then
+        die "no probe credential: pass --probe-api-key-env and --probe-api-key, or run from a checkout with image/manifest.json"
+    fi
 
     load_out=$(sbx template load "$archive" 2>&1) \
         || die "sbx template load failed for $archive: $load_out"
@@ -3978,8 +3989,9 @@ image_verify() {
     [ "$#" -eq 0 ] || { usage >&2; exit 2; }
     read_pin
     require_sbx
-    [ -n "$PIN_PROBE_KEY_ENV" ] && [ -n "$PIN_PROBE_KEY" ] \
-        || die "the pin $PIN_FILE records no probe credential; rebuild it with \`$NAME image build\`"
+    if [ -z "$PIN_PROBE_KEY_ENV" ] || [ -z "$PIN_PROBE_KEY" ]; then
+        die "the pin $PIN_FILE records no probe credential; rebuild it with \`$NAME image build\`"
+    fi
     probe_dir=$(state_root)/image-verify
     probe_name=$PROBE_PREFIX$(random8)
     if ! probe_pi "$PIN_DIGEST" "$probe_name" "$probe_dir" "$PIN_PROBE_KEY_ENV" "$PIN_PROBE_KEY"; then
