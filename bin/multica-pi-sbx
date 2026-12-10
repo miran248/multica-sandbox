@@ -2410,22 +2410,17 @@ ensure_file() {
 # the launcher beside it (spec 0003's ninth amendment).
 #
 # Run from `~/bin/multica-pi-sbx`, the launcher's own install, the source and the
-# destination are one file: there is no second copy to compare content against
-# and nothing to copy from. Identity is then the whole report -- present with
-# mode 0755 is `[ok]`, absent is `[missing]` naming the checkout whose `bin/`
-# carries the companion -- and bootstrap never copies a file onto itself.
+# destination are one path, so `cmp` compares the file with itself and the answer
+# is presence with mode 0755 rather than a content claim. A source that is not a
+# file is the one state bootstrap cannot install from -- the installed launcher
+# has no companion beside it, or a checkout run has lost its own -- and it is
+# named with the checkout that carries one, whatever the source was spelled as.
 bootstrap_wrapper() {
     bw_src=$(dirname "$0")/multica-dsh
     bw_dst=$HOME/bin/multica-dsh
-    bw_same=0
-    if [ "$bw_src" = "$bw_dst" ] || { [ -f "$bw_src" ] && [ "$bw_src" -ef "$bw_dst" ]; }; then
-        bw_same=1
-    fi
     bw_match=0
-    if [ -f "$bw_dst" ]; then
-        if [ "$bw_same" = 1 ] || cmp -s "$bw_src" "$bw_dst" 2>/dev/null; then
-            bw_match=1
-        fi
+    if [ -f "$bw_dst" ] && cmp -s "$bw_src" "$bw_dst" 2>/dev/null; then
+        bw_match=1
     fi
     if [ "$bw_match" = 1 ]; then
         bw_mode=$(portable_mode "$bw_dst" 2>/dev/null) || bw_mode=
@@ -2443,10 +2438,10 @@ bootstrap_wrapper() {
         report fixed "$bw_dst 0755"
         return 0
     fi
-    # Nothing that is not the destination itself: this run cannot install the
-    # companion, so it is named and the run fails at the end rather than aborting
-    # here, where the egress, settings and pin reports have not printed yet.
-    if [ "$bw_same" = 1 ]; then
+    # No companion to install from: named, and the run fails at the end rather
+    # than aborting here, where the egress, settings and pin reports have not
+    # printed yet.
+    if [ ! -f "$bw_src" ]; then
         report missing "$bw_dst; run \`$NAME bootstrap\` from the checkout carrying \`bin/multica-dsh\`"
         BOOTSTRAP_FAIL=1
         return 0

@@ -3348,6 +3348,22 @@ case_wrapper_install() {
     unset RUN_BIN
     assert_status 0
     assert_report ok "$HOME/bin/multica-dsh 0755"
+
+    # The same absent state reached by a relative spelling from the directory
+    # itself: `cd ~/bin && ./multica-pi-sbx bootstrap` has no companion beside it
+    # either, so it reports the checkout instead of copying a file that is not
+    # there -- and the reports after it still print.
+    new_case wrapper_installed_relative
+    mkdir -p "$HOME/bin"
+    cp "$LAUNCHER" "$HOME/bin/multica-pi-sbx"
+    chmod 755 "$HOME/bin/multica-pi-sbx"
+    RUN_BIN=./multica-pi-sbx
+    run_in "$HOME/bin" bootstrap
+    unset RUN_BIN
+    assert_status 1
+    assert_report missing "$HOME/bin/multica-dsh; run \`multica-pi-sbx bootstrap\` from the checkout carrying \`bin/multica-dsh\`"
+    assert_file_absent "$HOME/bin/multica-dsh"
+    assert_report added "egress: global network allow ** over tcp"
 }
 
 case_wrapper() {
