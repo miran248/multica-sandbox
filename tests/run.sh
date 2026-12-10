@@ -55,6 +55,11 @@ new_case() {
     ln -s "$HERE/fake-security" "$CASE/bin/security"
     HOME=$CASE/home
     export HOME
+    # The durable temporary root `bootstrap` owns and every `sbx` invocation
+    # runs under (spec 0003's tenth amendment). A case that asserts its absence,
+    # its creation or its mode removes it first.
+    mkdir -p "$HOME/.local/state/sbx/tmp"
+    chmod 700 "$HOME/.local/state/sbx/tmp"
     PATH=$CASE/bin:/usr/bin:/bin:/usr/sbin:/sbin
     export PATH
     MULTICA_CLI_PATH=$CASE/bin/multica
@@ -104,6 +109,9 @@ new_case() {
     export FAKE_PROJECT_ID
     : > "$CASE/keychain.log"
     : > "$CASE/sbx.log"
+    SBX_ENV_LOG=$CASE/sbx.env
+    export SBX_ENV_LOG
+    : > "$CASE/sbx.env"
     : > "$CASE/exec.log"
     : > "$CASE/rm.log"
     : > "$CASE/secret.log"
@@ -398,6 +406,64 @@ assert_status_clean() {
     fi
 }
 
+# assert_sbx_tmpdir asserts every `sbx` invocation the launcher made carried
+# the durable root as TMPDIR, read from the fake's per-invocation record so the
+# auto-start `sbx ls` is asserted the same way the run's own calls are.
+assert_sbx_tmpdir() {
+    ast_want=${1:-$HOME/.local/state/sbx/tmp}
+    if [ ! -s "$CASE/sbx.env" ]; then
+        not_ok "no sbx invocation recorded the environment it was handed"
+        return
+    fi
+    ast_stray=$(grep -v -e "^TMPDIR=$ast_want " "$CASE/sbx.env")
+    if [ -z "$ast_stray" ]; then
+        ok "every sbx invocation carries TMPDIR=$ast_want"
+    else
+        not_ok "sbx invocations without TMPDIR=$ast_want: $(printf '%s' "$ast_stray" | head -n 3 | tr '\n' ' ')"
+    fi
+}
+
+# assert_scratch_under_root asserts an invocation saw one of the launcher's own
+# scratch files inside <root>: its mktemp ran under the exported TMPDIR, not the
+# directory the run inherited.
+assert_scratch_under_root() {
+    asr_root=${1:-$HOME/.local/state/sbx/tmp}
+    if grep -q -e "^TMPDIR=$asr_root scratch=$asr_root/multica-pi-sbx\." "$CASE/sbx.env"; then
+        ok "the launcher's scratch file is created under $asr_root"
+    else
+        not_ok "no sbx invocation saw a scratch file under $asr_root: $(head -n 3 "$CASE/sbx.env")"
+    fi
+}
+
+# assert_scratch_removed asserts the launcher left none of its own scratch files
+# in <root>: the root outlives the run, what a run writes in it does not.
+assert_scratch_removed() {
+    asrr_root=${1:-$HOME/.local/state/sbx/tmp}
+    asrr_left=$(find "$asrr_root" -maxdepth 1 -name 'multica-pi-sbx.*' 2>/dev/null)
+    if [ -z "$asrr_left" ]; then
+        ok "no scratch file is left in $asrr_root"
+    else
+        not_ok "scratch files left in $asrr_root: $asrr_left"
+    fi
+}
+
+# assert_no_per_task_root asserts the durable root is still exactly the one
+# directory bootstrap wrote: a run creates no root of its own under it and
+# removes neither it nor anything in it.
+assert_no_per_task_root() {
+    anp_root=${1:-$HOME/.local/state/sbx/tmp}
+    if [ ! -d "$anp_root" ]; then
+        not_ok "the durable root $anp_root is gone"
+        return
+    fi
+    anp_left=$(find "$anp_root" -mindepth 1 2>/dev/null)
+    if [ -z "$anp_left" ]; then
+        ok "the run created no directory under $anp_root"
+    else
+        not_ok "the run left entries under $anp_root: $anp_left"
+    fi
+}
+
 run_in() {
     run_dir=$1
     shift
@@ -413,10 +479,12 @@ run_in() {
     : > "$CASE/settings.last"
     : > "$CASE/out"
     : > "$CASE/err"
+    : > "$CASE/sbx.env"
     rm -f "$CASE/overlay.yaml"
     (
         cd "$run_dir" || exit 99
         SBX_LOG="$CASE/sbx.log" \
+        SBX_ENV_LOG="$CASE/sbx.env" \
         SBX_EXEC_LOG="$CASE/exec.log" \
         SBX_RM_LOG="$CASE/rm.log" \
         SBX_PRUNE_LOG="$CASE/prune.log" \
@@ -511,6 +579,7 @@ run_signal() {
     (
         cd "$run_dir" || exit 99
         export SBX_LOG="$CASE/sbx.log"
+        export SBX_ENV_LOG="$CASE/sbx.env"
         export SBX_EXEC_LOG="$CASE/exec.log"
         export SBX_RM_LOG="$CASE/rm.log"
         export SBX_SECRET_LOG="$CASE/secret.log"
@@ -1915,6 +1984,81 @@ EOF
     assert_file_contains "$HOME/.config/sbx/projects/$FIXTURE_PROJECT.yaml" "env:"
 }
 
+# The durable temporary root `sbx` runs under (spec 0003's tenth amendment):
+# `sbx` derives a `command:` credential's workdir from the resolving process's
+# TMPDIR and never creates it, so every verb the launcher runs carries a root
+# that outlives the task -- while the launcher's own scratch stays temporary
+# inside it.
+case_durable_tmp_root() {
+    new_case tmp_root_run
+    make_repo "$HOME/work/repo"
+    write_pin
+    write_layers
+    run_root=$HOME/.local/state/sbx/tmp
+    MULTICA_PI_SBX_KEEP=1 MULTICA_TASK_ID=abcd1234-0000-1111 \
+        run_in "$HOME/work/repo" --model deepseek/deepseek-v4-flash
+    assert_status 0
+    # The auto-start path is the verb that hands a daemon its environment, so it
+    # is asserted like every other call rather than trusted from the source.
+    assert_sbx_contains "ls --json"
+    assert_sbx_tmpdir "$run_root"
+    assert_scratch_under_root "$run_root"
+    assert_scratch_removed "$run_root"
+    assert_no_per_task_root "$run_root"
+    assert_dir_exists "$run_root"
+    assert_mode "$run_root" 700
+    # The export reaches no sandbox: the overlay carries the MULTICA_ allowlist
+    # and nothing else, so the sandbox's own temporary directory is its own.
+    assert_file_not_contains "$CASE/overlay.yaml" "TMPDIR"
+
+    # A run that finds the root absent stops before its first `sbx` verb and
+    # names the command that creates it: there is no fallback to the inherited
+    # TMPDIR and no root the run makes for itself.
+    new_case tmp_root_absent
+    make_repo "$HOME/work/repo"
+    write_pin
+    write_layers
+    run_root=$HOME/.local/state/sbx/tmp
+    rm -rf "$run_root"
+    MULTICA_TASK_ID=abcd1234-0000-1111 run_in "$HOME/work/repo"
+    assert_status 1
+    assert_err_contains "$run_root"
+    assert_err_contains "multica-pi-sbx bootstrap"
+    assert_file_empty "$CASE/sbx.log"
+    assert_file_absent "$run_root"
+
+    # bootstrap writes the root once and reports it afterwards; --check reports
+    # it and writes nothing.
+    new_case tmp_root_bootstrap
+    printf 'allow|global|**|net:connect:tcp|network\n' > "$CASE/policy.rules"
+    boot_root=$HOME/.local/state/sbx/tmp
+    rm -rf "$HOME/.local/state/sbx"
+    run_in "$HOME" bootstrap
+    assert_status 0
+    assert_report created "$boot_root 700"
+    assert_dir_exists "$boot_root"
+    assert_mode "$boot_root" 700
+    assert_sbx_tmpdir "$boot_root"
+    run_in "$HOME" bootstrap
+    assert_status 0
+    assert_report ok "$boot_root 700"
+    assert_out_not_contains "created $boot_root"
+    # --check with the root gone: reported, failing, and no `sbx` verb runs --
+    # there is no durable TMPDIR to hand one.
+    rm -rf "$boot_root"
+    run_in "$HOME" bootstrap --check
+    assert_status 1
+    assert_report missing "$boot_root"
+    assert_file_empty "$CASE/sbx.log"
+    assert_file_absent "$boot_root"
+    # Another mode is the layout's [fix] line, with the layout's failing exit.
+    mkdir -p "$boot_root"
+    chmod 755 "$boot_root"
+    run_in "$HOME" bootstrap --check
+    assert_status 1
+    assert_report fix "$boot_root mode 755, want 700"
+}
+
 case_proxy_validation() {
     new_case proxy_no_binding
     make_repo "$HOME/work/repo"
@@ -2082,6 +2226,12 @@ case_signal() {
     fi
     assert_sbx_contains "rm --force sbx-multica-sandbox-mir-334-"
     assert_err_contains "received signal"
+    # The signal removes the launcher's scratch file but not the durable root it
+    # sits in.
+    assert_sbx_tmpdir "$HOME/.local/state/sbx/tmp"
+    assert_scratch_under_root "$HOME/.local/state/sbx/tmp"
+    assert_scratch_removed "$HOME/.local/state/sbx/tmp"
+    assert_dir_exists "$HOME/.local/state/sbx/tmp"
 }
 
 case_gc() {
@@ -4737,6 +4887,7 @@ case_mount_refusal
 case_mount_refusal_more
 case_keys
 case_bootstrap
+case_durable_tmp_root
 case_proxy_validation
 case_name_truncation
 case_preflight
