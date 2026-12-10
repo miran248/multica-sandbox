@@ -1,0 +1,59 @@
+#!/bin/sh
+# multica-dsh — the Dsh runtime profile's command.
+#
+# The host seat runs Dsh outside a sandbox, so nothing composes its environment
+# from the credential group the way the launcher composes a run's. This wrapper
+# is that composition and nothing else: it asks the launcher beside it for the
+# group this scope resolves -- `multica-pi-sbx env --export` -- exports what that
+# answers, and `exec`s the harness, so the harness's exit status and signals are
+# the wrapper's.
+#
+# The merge is the launcher's: this file calls the verb and never resolves a
+# scope itself, so the verb and a run cannot answer differently about the same
+# host. `--export` is the rendering that omits every proxied name -- a sidecar's
+# placeholder and a built-in service -- because a placeholder in a host shell is a
+# token that authenticates nothing, and is indistinguishable from a real one
+# until the request fails at the far end. The four tool configuration paths come
+# with the layer `env:` values, on the run overlay's own most-specific-scope rule.
+#
+# A missing workspace, project or checkout is named on stderr by the verb and the
+# run still starts: the host seat is the one seat a wrapper may not take offline
+# over a layer it could not read. A harness that is not there is the one refusal,
+# because it must never look like a run that did nothing.
+#
+# The contract is docs/specs/0003-docker-sandboxes-harness.md (the ninth
+# amendment); the decision is docs/adr/0008-the-credential-group-is-readable-outside-a-sandbox.md.
+
+set -eu
+
+NAME=multica-dsh
+
+: "${HOME:?multica-dsh: HOME is not set}"
+
+# The harness this file is the profile's command for. `~/bin/dsh` is the host's
+# DSH install and the profile's one-call rollback, so it is a fixed path rather
+# than an argument: `multica-dsh --flag` is `dsh --flag`, and no flag of this
+# file's own can shadow the harness's grammar.
+HARNESS=$HOME/bin/dsh
+
+# The launcher beside this file is the one resolver. `bootstrap` installs the
+# wrapper from the directory the running launcher is in, so the pair a profile
+# reaches is the pair that was installed together; run from a checkout's `bin/`,
+# the same line reads that checkout's launcher.
+launcher=$(dirname "$0")/multica-pi-sbx
+
+if [ -x "$launcher" ]; then
+    names=$("$launcher" env --export) || names=
+    eval "$names"
+else
+    printf "%s: no launcher at %s, so no credential name reached this run; install the launcher beside this file, as \`multica-pi-sbx bootstrap\` wrote this one\n" \
+        "$NAME" "$launcher" >&2
+fi
+
+if [ ! -x "$HARNESS" ]; then
+    printf '%s: no harness at %s; install Dsh at that path on this host\n' \
+        "$NAME" "$HARNESS" >&2
+    exit 1
+fi
+
+exec "$HARNESS" "$@"

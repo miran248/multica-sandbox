@@ -2401,6 +2401,43 @@ ensure_file() {
     fi
 }
 
+# bootstrap_wrapper installs the launcher's companion, `~/bin/multica-dsh`, from
+# the directory the running launcher is in. The wrapper is host state on
+# bootstrap's terms -- written only when its content differs, reported by --check
+# -- but it is not the launcher's own install: `~/bin/multica-pi-sbx` is the file
+# every seat's harness names, so replacing it stays the operator's cutover step,
+# while this file is inert without a harness and must be the version that matches
+# the launcher beside it (spec 0003's ninth amendment).
+bootstrap_wrapper() {
+    bw_src=$(dirname "$0")/multica-dsh
+    bw_dst=$HOME/bin/multica-dsh
+    if [ -f "$bw_dst" ] && cmp -s "$bw_src" "$bw_dst" 2>/dev/null; then
+        bw_mode=$(portable_mode "$bw_dst" 2>/dev/null) || bw_mode=
+        if [ "$bw_mode" = "755" ]; then
+            report ok "$bw_dst 0755"
+            return 0
+        fi
+        # Right content, wrong mode: the profile could not exec it.
+        if [ "$CHECK" = 1 ]; then
+            report fix "$bw_dst mode $bw_mode, want 0755"
+            BOOTSTRAP_FAIL=1
+            return 0
+        fi
+        chmod 755 "$bw_dst" || die "cannot set mode 0755 on $bw_dst"
+        report fixed "$bw_dst 0755"
+        return 0
+    fi
+    if [ "$CHECK" = 1 ]; then
+        report missing "$bw_dst; run \`$NAME bootstrap\`"
+        BOOTSTRAP_FAIL=1
+        return 0
+    fi
+    mkdir -p "$HOME/bin" || die "cannot create $HOME/bin"
+    cp "$bw_src" "$bw_dst" || die "cannot write $bw_dst from $bw_src"
+    chmod 755 "$bw_dst" || die "cannot set mode 0755 on $bw_dst"
+    report created "$bw_dst 0755"
+}
+
 write_global_skeleton() {
     target=$1
     old_umask=$(umask)
@@ -2852,6 +2889,10 @@ cmd_bootstrap() {
 
     BOOT_CONFIG=$(config_root)
     bootstrap_layout
+    # The wrapper needs no sbx: it is a file beside the launcher, so --check
+    # reports it on a host whose sbx is still missing, the way it reports the
+    # credential layout it just walked.
+    bootstrap_wrapper
     if [ "$SBX_READY" = 1 ]; then
         bootstrap_policy
         bootstrap_settings
