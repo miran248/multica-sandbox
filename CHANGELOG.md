@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.0.1](https://github.com/miran248/multica-sandbox/compare/v1.0.0...v1.0.1) (2026-12-12)
+
+
+### Bug Fixes
+
+* **identity:** resolve the run's git identity host-side, never in the run ([#97](https://github.com/miran248/multica-sandbox/issues/97)) ([85f00be](https://github.com/miran248/multica-sandbox/commit/85f00be92a13dd1ecd4bff0ac2a94ceff8520800))
+
 ## 1.0.0 (2026-12-10)
 
 
