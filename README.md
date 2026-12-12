@@ -54,6 +54,15 @@ Pi, the in-image Multica CLI and the project's services run inside the
 sandbox. The launcher propagates Pi's exit status, removes the sandbox on a
 signal, and leaves no host process behind.
 
+The run's git identity is the account's, and the launcher resolves it once:
+`SBX_GIT_NAME`/`SBX_GIT_EMAIL` for a run started by hand, else the profile's
+`git_name`/`git_email`, else the host's global git config, else the profile's
+`name`/`email`. The entrypoint writes it into the sandbox's global git config
+before Pi starts, so no run sets one — a run that picks its own author writes a
+different name on every commit, and a squash keeps the last of them in `main`
+(spec 0003's eleventh amendment, [ADR 0010](docs/adr/0010-the-run-commits-as-the-account.md)).
+Absence starts the run and the entrypoint says so on stderr.
+
 ## Mounts
 
 The mount set is closed, and every path keeps its identical absolute path

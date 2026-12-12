@@ -16,7 +16,11 @@
   command. The overlay exports the ticket it resolved as `MULTICA_TICKET`, in
   the same lowercase form the sandbox name uses, so a run names the ticket it
   serves without re-deriving it from a branch or a marker file; a chat run
-  resolves to a session key, not a ticket, and exports nothing.
+  resolves to a session key, not a ticket, and exports nothing. It also resolves
+  the run's git identity — the profile's git fields, else the host's global git
+  config, else the profile's name and address — and the entrypoint writes it
+  into the sandbox's config, so no run sets one (spec 0003's eleventh
+  amendment, [ADR 0010](adr/0010-the-run-commits-as-the-account.md)).
 - Image: [image/README.md](../image/README.md) — the one locally built image
   and `image/manifest.json`, its only version source.
   `multica-pi-sbx image build` builds, `sbx template load`s and pins it by

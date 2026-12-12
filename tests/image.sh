@@ -348,6 +348,12 @@ check "the extension does not restate the built-in description" \
     lacks '${definition.description}' "$EXTENSION"
 check "the entrypoint gates the seed on the image digest" \
     contains '[ "$seeded" != "$digest" ]' "$ENTRYPOINT"
+check "the entrypoint writes the run's git identity" \
+    contains 'git config --global user.name "$SBX_GIT_NAME"' "$ENTRYPOINT"
+check "the launcher resolves the run's git identity" \
+    contains 'resolve_git_identity' "$LAUNCHER"
+check "the launcher emits the resolved git identity into the run" \
+    contains 'emit_env SBX_GIT_NAME' "$LAUNCHER"
 
 # ---------------------------------------------------------------------------
 # The seed rule: an image change reaches an agent dir that already exists.
@@ -444,6 +450,32 @@ check "the current digest seeds no baseline file it lacks" \
     test ! -e "$AGENT/agent/prompts"
 check "the current digest keeps an extension the dir grew itself" \
     test -f "$AGENT/agent/extensions/kept-fixture/index.ts"
+
+# ---------------------------------------------------------------------------
+# The git identity: the launcher resolves it, the entrypoint writes it where git
+# reads it, and no run has to invent one.
+# ---------------------------------------------------------------------------
+
+GIT_HOME=$WORK/home-git
+mkdir -p "$GIT_HOME"
+HOME=$GIT_HOME SBX_PI_BIN=$WORK/pi/pi \
+    SBX_GIT_NAME="Miran" SBX_GIT_EMAIL="miran@248.sh" \
+    "$ENTRYPOINT" --version > /dev/null 2>&1
+check "the entrypoint writes the run's git name" \
+    test "$(git config --file "$GIT_HOME/.gitconfig" user.name)" = "Miran"
+check "the entrypoint writes the run's git email" \
+    test "$(git config --file "$GIT_HOME/.gitconfig" user.email)" = "miran@248.sh"
+
+BARE_HOME=$WORK/home-no-git
+mkdir -p "$BARE_HOME"
+HOME=$BARE_HOME SBX_PI_BIN=$WORK/pi/pi "$ENTRYPOINT" --version \
+    > /dev/null 2> "$WORK/no-git.err"
+check "an absent identity writes no git name" \
+    test -z "$(git config --file "$BARE_HOME/.gitconfig" user.name 2>/dev/null)"
+check "an absent identity writes no git email" \
+    test -z "$(git config --file "$BARE_HOME/.gitconfig" user.email 2>/dev/null)"
+check "an absent identity is reported rather than invented" \
+    grep -Fq 'no git identity' "$WORK/no-git.err"
 
 printf '# %s passed, %s failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]

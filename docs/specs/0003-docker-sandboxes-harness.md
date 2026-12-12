@@ -3163,3 +3163,72 @@ follows the release because what it verifies is the installed launcher, and it
 is a drill — platform evidence and no diff — so it completes on its timeline,
 not on a merge. The published set is final before this pull request leaves
 `spec_progress`; nothing is created after the merge that approves it.
+
+## Amendment — the run's git identity is the account's
+
+Directed by miran, 2026-12-12; approved when this amendment's pull request
+merges. Decision: [ADR 0010](../adr/0010-the-run-commits-as-the-account.md).
+
+On 2026-12-12 miran read the history of this repository and of the public
+catalogue repository and found commits attributed to people who do not exist:
+one squash on `main` carries `Co-authored-by: Multica Release
+<release@multica.ai>` (a co-author GitHub renders as an unknown user), agent
+branches carry a seat's name beside a made-up address, and `multica-sandbox`'s
+carry `Planner <planner@multica.local>` and `planner
+<agent@sbx-workdir-mir-478-…>`. A private repository's branches carried the seat
+name and the sandbox hostname instead of the account, which is the same defect
+in a repository this contract does not name. In `MIR-633` it failed a merge
+outright:
+
+```
+Committer identity unknown
+fatal: empty ident name (for <agent@sbx-workdir-mir-633-3204ae74….docker.internal>) not allowed
+```
+
+Nothing in the harness set a git identity. `sbx` guarantees a writable,
+task-local `.git` — so `git config --worktree` *can* be written — and writes no
+identity of its own; the daemon's own default is not applied in a sandbox. So
+every run supplied one if it committed, and each run supplied whatever it
+improvised: `Miran <miran@248.sh>`, `planner <planner@local>`,
+`planner@multica.local`, the `agent@<sandbox hostname>` git falls back to, or
+nothing, which refuses the commit. The identity is a property of the account,
+not of the seat and not of the run, so it is resolved once, host-side, and
+written before the agent starts.
+
+### The contract
+
+- **One resolver, the launcher.** `resolve_git_identity` sets `GIT_NAME` and
+  `GIT_EMAIL` in this order: `SBX_GIT_NAME`/`SBX_GIT_EMAIL` (a run started by
+  hand, and the tests), else the profile's `git_name`/`git_email`
+  (`multica user profile get --output json`), else the host's global git config
+  (`git config --global user.name` / `user.email`), else the profile's `name`
+  and `email`, which always exist.
+- **One writer, the entrypoint.** The launcher emits `SBX_GIT_NAME` and
+  `SBX_GIT_EMAIL` into the run overlay; `image/entrypoint.sh` writes them with
+  `git config --global user.name` / `user.email` in the sandbox. One place
+  reads the account, one place writes the config, and a run reads neither.
+- **Absence is not a refusal.** The run still starts with no identity emitted;
+  the entrypoint says so on stderr. A launcher that refused here would take the
+  whole harness offline over a field a project may not have set.
+- **A run must not set an identity.** No `git config user.name`/`user.email`
+  (global, local or `--worktree`), no `git -c user.*`, no `git commit
+  --author`. A worktree value would override the global one this amendment
+  writes, which is exactly how the defect returns. `AGENTS.md` states it as a
+  trap; the entrypoint's value is the run's identity for every commit it makes.
+
+### Non-goals
+
+- **The daemon's own commits.** A `local_directory` run commits through the
+  daemon, outside this launcher; this amendment does not reach it.
+- **Rewriting history.** The trailers already on `main` are a co-author line,
+  not authorship, and rewriting a released branch is worse than the record.
+- **The workspace setting.** `co_authored_by_enabled` is the platform's; this
+  resolver leaves it alone.
+
+### The check
+
+`tests/run.sh` (`case_git_identity`) pins the four precedence steps and the
+absent case against a fixture host `~/.gitconfig` and a fake `multica user
+profile get`; `tests/image.sh` drives the real entrypoint and asserts the
+written `user.name`/`user.email`, and that an absent identity writes neither and
+says so.

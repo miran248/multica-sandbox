@@ -82,4 +82,18 @@ if [ -n "${GH_TOKEN:-}" ] && command -v gh >/dev/null 2>&1; then
     }
 fi
 
+# The run's git identity belongs to the host account, not to the seat: the
+# launcher resolved it once (SBX_GIT_NAME/SBX_GIT_EMAIL), and this writes it
+# where git reads it so no run has to invent one. A run that picks its own author
+# gives every commit a different name, and a squash carries the last one into
+# `main` forever (spec 0003's eleventh amendment; AGENTS.md).
+if command -v git >/dev/null 2>&1; then
+    if [ -n "${SBX_GIT_NAME:-}" ] && [ -n "${SBX_GIT_EMAIL:-}" ]; then
+        git config --global user.name "$SBX_GIT_NAME"
+        git config --global user.email "$SBX_GIT_EMAIL"
+    else
+        echo "sbx-entrypoint: the launcher resolved no git identity; a run must not set its own" >&2
+    fi
+fi
+
 exec "$PI_BIN" "$@"

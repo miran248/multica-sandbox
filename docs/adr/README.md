@@ -3,6 +3,12 @@
 One decision per file, dated, immutable once accepted. Supersede rather than
 edit.
 
+- [0010 — The run commits as the account, resolved
+  host-side](0010-the-run-commits-as-the-account.md) — accepted; directed by
+  miran on 2026-12-12. The launcher resolves the identity and the entrypoint
+  writes it, so no run chooses one, and the history stops gaining authors who do
+  not exist.
+
 - [0009 — The repository runs no CI workflow](0009-the-repository-runs-no-ci.md)
   ([MIR-569](https://multica.ai/miran248/issues/MIR-569)) — accepted; directed by
   miran on 2026-12-10. The check is the local run, its shellcheck file list moves
