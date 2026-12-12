@@ -13,7 +13,7 @@ happens at build time, and a toolchain is not the harness.
 image/
   Dockerfile       the one build; every version arrives as a build arg
   manifest.json    the only version source (images, digests, versions, checksums)
-  entrypoint.sh    daemon forwarder, agent-dir seed, gh auth, exec pi
+  entrypoint.sh    daemon forwarder, agent-dir seed, gh auth, git identity, exec pi
   agent/
     baseline/      copied to /opt/sbx/agent/baseline in the image
     roles/<role>/  overlaid on the baseline for that seat
@@ -124,7 +124,11 @@ image rebuild.
    detached from the exec's stdin/stdout/stderr, so it cannot keep the run's
    output open after Pi exits.
 4. Run `gh auth setup-git` when `GH_TOKEN` is present, so HTTPS remotes push.
-5. `exec` the real Pi binary with the run's argv.
+5. Write the run's git identity into the sandbox's global git config from
+   `SBX_GIT_NAME`/`SBX_GIT_EMAIL`, which the launcher resolved from the account
+   (spec 0003's eleventh amendment). With neither set it writes nothing and
+   says so on stderr; a run never sets an identity of its own.
+6. `exec` the real Pi binary with the run's argv.
 
 Sessions do not live in the agent dir; the daemon passes `--session` in its own
 store, mounted at the identical path. A baseline change is a manual reset:

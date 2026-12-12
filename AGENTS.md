@@ -87,6 +87,30 @@ decision: [ADR 0007](docs/adr/0007-the-task-local-checkout.md).
   Git satisfies both, so no image or manifest change is involved in the
   contract.
 
+## The git identity a run commits with
+
+The launcher resolves it and the entrypoint writes it; a run never sets one
+(spec 0003's eleventh amendment, [ADR 0010](docs/adr/0010-the-run-commits-as-the-account.md)).
+
+- **Precedence**: `SBX_GIT_NAME`/`SBX_GIT_EMAIL` (a run by hand, and the tests),
+  else `multica user profile get`'s `git_name`/`git_email`, else the host's
+  global `git config user.name`/`user.email`, else the profile's `name`/`email`.
+  `resolve_git_identity` in `bin/multica-pi-sbx` is the only resolver.
+- **One writer**: the overlay carries `SBX_GIT_NAME`/`SBX_GIT_EMAIL`, and
+  `image/entrypoint.sh` writes `git config --global user.name`/`user.email` in
+  the sandbox before Pi starts. No other file writes a git identity.
+- **Absence starts the run**: no identity resolved emits nothing and the
+  entrypoint says so on stderr. The launcher must not refuse over it.
+- **Trap — a run that sets one reintroduces the defect.** `git config user.*` in
+  any scope, `git -c user.*` and `git commit --author` are all forbidden: a
+  `--worktree` or `-c` value overrides the global one, and that is how the
+  history gained `planner <planner@local>`, `Multica Release
+  <release@multica.ai>` and `agent@sbx-workdir-…` authors, and how `MIR-633`'s
+  merge failed with `Committer identity unknown`.
+- **The check**: `tests/run.sh`'s `case_git_identity` pins the four precedence
+  steps and the absent case; `tests/image.sh` drives the real entrypoint and
+  asserts the written rows, and the absent case's stderr line.
+
 ## The shell a run gets
 
 Pi's built-in `bash` tool takes `command` and `timeout` — through 1.8.0 — and

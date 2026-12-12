@@ -12,6 +12,25 @@ set -u
 printf '%s\n' "$*" >> "${MULTICA_LOG:-/dev/null}"
 
 case "${1:-}:${2:-}" in
+    user:profile)
+        # The account identity the launcher resolves a run's git identity from.
+        # FAKE_PROFILE_GIT_NAME/FAKE_PROFILE_GIT_EMAIL model the profile's own
+        # git fields; FAKE_PROFILE_NAME/FAKE_PROFILE_EMAIL the account's.
+        printf '{'
+        sep=
+        for pair in \
+            "name:${FAKE_PROFILE_NAME:-}" \
+            "email:${FAKE_PROFILE_EMAIL:-}" \
+            "git_name:${FAKE_PROFILE_GIT_NAME:-}" \
+            "git_email:${FAKE_PROFILE_GIT_EMAIL:-}"; do
+            key=${pair%%:*}
+            value=${pair#*:}
+            [ -n "$value" ] || continue
+            printf '%s"%s":"%s"' "$sep" "$key" "$value"
+            sep=,
+        done
+        printf '}\n'
+        ;;
     issue:get)
         if [ -n "${FAKE_LINKED_IDENTIFIER:-}" ]; then
             cat <<EOF

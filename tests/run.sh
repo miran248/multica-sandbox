@@ -1011,6 +1011,72 @@ case_run() {
     assert_file_absent "$run_record/sbxenv.yaml"
 }
 
+case_git_identity() {
+    # The run's git identity is the account's, resolved by the launcher: a
+    # sandbox has none of its own, so a run that invents one puts a different
+    # author on every commit -- `planner <planner@local>`, `Multica Release
+    # <release@multica.ai>`, `agent@sbx-workdir-...`, or a hard `Committer
+    # identity unknown`. The precedence is the profile's git fields, then the
+    # host's global git config, then the profile's name and address.
+    new_case git_identity_explicit
+    make_repo "$HOME/work/repo"
+    write_pin
+    write_layers
+    SBX_RUN=00000001 SBX_GIT_NAME="Explicit Name" \
+    SBX_GIT_EMAIL="explicit@example.test" \
+        run_in "$HOME/work/repo"
+    assert_status 0
+    assert_file_contains "$CASE/overlay.yaml" 'SBX_GIT_NAME: "Explicit Name"'
+    assert_file_contains "$CASE/overlay.yaml" 'SBX_GIT_EMAIL: "explicit@example.test"'
+
+    new_case git_identity_profile
+    make_repo "$HOME/work/repo"
+    write_pin
+    write_layers
+    # The profile's own git fields win over the host shell's git config.
+    git config --file "$HOME/.gitconfig" user.name "Host Name"
+    git config --file "$HOME/.gitconfig" user.email "host@example.test"
+    SBX_RUN=00000002 FAKE_PROFILE_NAME=miran FAKE_PROFILE_EMAIL=miran@248.sh \
+    FAKE_PROFILE_GIT_NAME="Miran Profile" FAKE_PROFILE_GIT_EMAIL="profile@example.test" \
+        run_in "$HOME/work/repo"
+    assert_status 0
+    assert_file_contains "$CASE/overlay.yaml" 'SBX_GIT_NAME: "Miran Profile"'
+    assert_file_contains "$CASE/overlay.yaml" 'SBX_GIT_EMAIL: "profile@example.test"'
+
+    new_case git_identity_host
+    make_repo "$HOME/work/repo"
+    write_pin
+    write_layers
+    git config --file "$HOME/.gitconfig" user.name "Host Name"
+    git config --file "$HOME/.gitconfig" user.email "host@example.test"
+    SBX_RUN=00000003 FAKE_PROFILE_NAME=miran FAKE_PROFILE_EMAIL=miran@248.sh \
+        run_in "$HOME/work/repo"
+    assert_status 0
+    assert_file_contains "$CASE/overlay.yaml" 'SBX_GIT_NAME: "Host Name"'
+    assert_file_contains "$CASE/overlay.yaml" 'SBX_GIT_EMAIL: "host@example.test"'
+
+    new_case git_identity_account
+    make_repo "$HOME/work/repo"
+    write_pin
+    write_layers
+    SBX_RUN=00000003 FAKE_PROFILE_NAME=miran FAKE_PROFILE_EMAIL=miran@248.sh \
+        run_in "$HOME/work/repo"
+    assert_status 0
+    assert_file_contains "$CASE/overlay.yaml" 'SBX_GIT_NAME: "miran"'
+    assert_file_contains "$CASE/overlay.yaml" 'SBX_GIT_EMAIL: "miran@248.sh"'
+
+    # Absence is not a refusal: the run starts, emits no identity, and the
+    # entrypoint says so rather than letting a seat invent one.
+    new_case git_identity_absent
+    make_repo "$HOME/work/repo"
+    write_pin
+    write_layers
+    SBX_RUN=00000005 run_in "$HOME/work/repo"
+    assert_status 0
+    assert_file_not_contains "$CASE/overlay.yaml" 'SBX_GIT_NAME'
+    assert_file_not_contains "$CASE/overlay.yaml" 'SBX_GIT_EMAIL'
+}
+
 case_live_name() {
     new_case live_name
     make_repo "$HOME/work/repo"
@@ -4907,6 +4973,7 @@ case_discovery() {
 case_probes
 case_missing_pin
 case_run
+case_git_identity
 case_live_name
 case_run_identity
 case_run_window
