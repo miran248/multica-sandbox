@@ -20,6 +20,9 @@
 #   SBX_PREFLIGHT_STATUS / SBX_EXEC_STATUS   preflight / Pi exit status
 #   SBX_TOOLCHAIN_FAIL  `plugin`, `install` or `where`: that toolchain step of
 #                       the run's `asdf` sequence exits 1 and the others pass
+#   SBX_ASDF_RESOLVE    `system`: `asdf current` answers the image's versionless
+#                       fallback whatever the declaring file says, so a
+#                       resolution outside the declared set is provokable
 #   SBX_EXEC_SLEEP    seconds the Pi exec blocks
 #   SBX_CAPTURE       path to copy the last overlay given to create
 #   SBX_CAPTURE_MODE  path to write that overlay's mode
@@ -123,6 +126,86 @@ settings_value() {
     printf '%s\n' "$sv_value"
 }
 
+# exec_asdf answers the read commands the launcher's toolchain resolution
+# assertion drives, from the workdir `-w` names. `current` prints the row a
+# directory's own file would answer with -- the tool, the version that wins and
+# the declaring file -- and `where`/`which` resolve inside the fixed guest
+# install tree, so a run that is resolved correctly passes and one that is not
+# is refused. Every answer is derived from that directory rather than defaulted:
+# the mount mirrors the host path, so it carries the very .tool-versions the
+# launcher read.
+exec_asdf() {
+    ea_dir=.
+    ea_words=
+    ea_after=
+    ea_prev=
+    for ea_arg in "$@"; do
+        if [ "$ea_prev" = "-w" ]; then
+            ea_dir=$ea_arg
+        fi
+        if [ "$ea_after" = "1" ]; then
+            ea_words="$ea_words $ea_arg"
+        fi
+        if [ "$ea_arg" = "--" ]; then
+            ea_after=1
+        fi
+        ea_prev=$ea_arg
+    done
+    # The launcher's words, split back out of the line the shell built.
+    # shellcheck disable=SC2086
+    set -- $ea_words
+    ea_sub=${2:-}
+    ea_tool=${3:-}
+    ea_version=${4:-}
+    ea_current=$(exec_declared_version "$ea_dir" "$ea_tool")
+    # The versionless answer the image gave before this slice: it names no
+    # repository, exits 0 and looks authoritative, which is exactly what the
+    # launcher's resolution assertion has to refuse.
+    if [ "${SBX_ASDF_RESOLVE:-}" = "system" ] && [ "$ea_sub" = "current" ]; then
+        printf '%s system /home/agent/.tool-versions\n' "$ea_tool"
+        exit 0
+    fi
+    case "$ea_sub" in
+        current)
+            if [ -z "$ea_current" ]; then
+                printf 'No version is set for command %s\n' "$ea_tool" >&2
+                exit 1
+            fi
+            printf '%s %s %s\n' "$ea_tool" "$ea_current" "$ea_dir/.tool-versions"
+            ;;
+        where)
+            [ -n "$ea_version" ] || exit 1
+            printf '/var/lib/sbx/asdf/installs/%s/%s\n' "$ea_tool" "$ea_version"
+            ;;
+        which)
+            if [ -z "$ea_current" ]; then
+                printf 'No compatible version found for command: %s\n' "$ea_tool" >&2
+                exit 1
+            fi
+            printf '/var/lib/sbx/asdf/installs/%s/%s/bin/%s\n' \
+                "$ea_tool" "$ea_current" "$ea_tool"
+            ;;
+    esac
+    exit 0
+}
+
+# exec_declared_version prints the version DIR's .tool-versions gives TOOL: the
+# first version on the first line that names it, which is asdf's own precedence.
+exec_declared_version() {
+    edv_file=$1/.tool-versions
+    edv_tool=$2
+    [ -f "$edv_file" ] || return 0
+    while read -r edv_line || [ -n "$edv_line" ]; do
+        edv_line=${edv_line%%#*}
+        # shellcheck disable=SC2086
+        set -- $edv_line
+        [ "$#" -ge 2 ] || continue
+        [ "$1" = "$edv_tool" ] || continue
+        printf '%s\n' "$2"
+        return 0
+    done < "$edv_file"
+}
+
 verb=${1:-}
 shift || true
 case "$verb" in
@@ -217,6 +300,12 @@ case "$verb" in
                     *".multica/preflight"*)
                         exit "${SBX_PREFLIGHT_STATUS:-0}"
                         ;;
+                    *" -- rm -f /home/agent/.tool-versions"*)
+                        exit 0
+                        ;;
+                    *"> /home/agent/.tool-versions"*)
+                        exit 0
+                        ;;
                     *" -- pi --version"*)
                         printf '%s\n' "${SBX_PI_VERSION:-1.6.0}"
                         exit 0
@@ -255,6 +344,18 @@ case "$verb" in
                     plugin) case "$*" in *" asdf plugin add "*) exit 1 ;; esac ;;
                     install) case "$*" in *" asdf install "*) exit 1 ;; esac ;;
                     where) case "$*" in *" asdf where "*) exit 1 ;; esac ;;
+                esac
+                # The three asdf read commands the launcher's resolution
+                # assertion drives. The sandbox mirrors the host path, so the
+                # workdir `-w` names carries the very .tool-versions the
+                # launcher read, and every answer is derived from it: a tool the
+                # declaring file does not name is asdf's own refusal, which is
+                # what makes a resolution outside the declared set reachable
+                # without a sandbox.
+                case "$*" in
+                    *" -- asdf current "*|*" -- asdf where "*|*" -- asdf which "*)
+                        exec_asdf "$@"
+                        ;;
                 esac
                 if [ "${SBX_EXEC_SLEEP:-0}" != "0" ]; then
                     sleep "$SBX_EXEC_SLEEP"

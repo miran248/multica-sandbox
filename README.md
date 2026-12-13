@@ -42,11 +42,13 @@ repository's own documents replace them.
 daemon → multica-pi-sbx (host)
        → renew an expired sbx session from the keychain
        → resolve repo key + project + ticket + run + workspace
+       → resolve the run root and the declaration set it reads
        → merge global → workspace → project → repo → run overlays
        → sbx env create --name sbx-<repo-key>-<ticket>-<run8> --force <global> <workspace> <project> <repo> <run>
        → [custom proxy secrets, registered on this sandbox and removed with it]
+       → [the per-run /home/agent/.tool-versions fallback and the declared toolchains]
        → .multica/preflight, inside
-       → sbx env exec -i --name <name> <global> <workspace> <project> <repo> <run> -- pi "$@"
+       → sbx env exec -i --name <name> -w <run root> <global> <workspace> <project> <repo> <run> -- pi "$@"
        → sbx rm --force <name>
 ```
 
@@ -209,10 +211,19 @@ registry and no per-repository image.
 ## Preflight
 
 `.multica/preflight` is optional. When present, it runs inside the sandbox after
-create and before Pi, from the task workdir, as the sandbox user. It may start
+create and before Pi, from the run root — the workdir when it is a checkout, the
+single checkout it holds, else the workdir — as the sandbox user. It may start
 Compose services, seed a throwaway database, start a `kubectl port-forward` or
 run any image tool. A non-zero exit fails the run before Pi starts. It runs no
 host command. When it is absent, the agent takes over.
+
+The toolchain install reads every `.tool-versions` the run can see — the run
+root's and each checkout's under the workdir — installs each pair once, and
+asserts in the directory that declares it that the version which would run is
+one the file names. `/home/agent/.tool-versions` is the launcher's, written per
+run and only for a run that declared nothing: it carries `system` for `nodejs`,
+`golang` and `python`, so a repository that declares no toolchain still runs on
+the image's.
 
 ## Probes
 

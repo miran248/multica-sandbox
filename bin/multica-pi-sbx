@@ -5,12 +5,14 @@
 # the ticket and the run; makes the workdir's checkout task-local over the
 # shared cache it borrows, adding that cache to the mount set read-only; writes
 # the run overlay last in the global -> workspace -> project -> repo -> run
-# merge; creates the sandbox from the image pin; registers the custom proxy
-# services the scoped sidecars declare on that one sandbox; installs and asserts
-# every toolchain the workdir's .tool-versions declares into the host cache;
-# runs the optional .multica/preflight; execs Pi with the run's argv; streams
-# stdin, stdout and stderr; propagates the exit status; and removes the
-# registered entries and the sandbox on exit, on a failure and on a signal.
+# merge; resolves the one run root and the declaration set the workdir's
+# checkouts carry; creates the sandbox from the image pin; registers the custom
+# proxy services the scoped sidecars declare on that one sandbox; writes the
+# per-run /home/agent/.tool-versions fallback and installs and asserts every
+# declared pair into the host cache; runs the optional .multica/preflight from
+# the run root; execs Pi there with the run's argv; streams stdin, stdout and
+# stderr; propagates the exit status; and removes the registered entries and the
+# sandbox on exit, on a failure and on a signal.
 #
 # The workspace layer is keyed by MULTICA_WORKSPACE_ID and a run never falls
 # back to the host-global credentials: a run without that identity is refused
@@ -62,6 +64,10 @@ ASDF_MOUNT=/var/lib/sbx/asdf
 # shared tree one pair at a time instead of racing a plugin clone or an install
 # against each other (D6).
 ASDF_LOCK=$ASDF_MOUNT/install.lock
+# The home fallback (spec 0008, D4). The image ships no such file any more, so
+# the launcher owns it per run: cleared for every run, and written with the
+# three versionless lines only for a run whose declaration set is empty.
+TOOL_VERSIONS_HOME=/home/agent/.tool-versions
 
 : "${HOME:?multica-pi-sbx: HOME is not set}"
 
@@ -90,11 +96,18 @@ usage: multica-pi-sbx [--workspace <uuid>] [--project <uuid>] [harness args...]
               [--project <uuid>] [--repo <owner>/<repo>] [--role kube|aws|gcloud]
 
 A run resolves the workspace, the project, the ticket and the run, creates one
-Docker Sandbox named sbx-<project>-<ticket>-<run8>, registers the custom proxy
-services its sidecars declare on that sandbox alone, installs the toolchains the
-workdir's .tool-versions declares into the host cache, runs .multica/preflight
-when present, execs Pi, streams the run, propagates the exit status and removes
-the registered entries and the sandbox.
+Docker Sandbox named sbx-<project>-<ticket>-<run8>, and registers the custom
+proxy services its sidecars declare on that sandbox alone.
+
+A run also resolves one run root: the workdir when it is a checkout, the single
+checkout it holds, else the workdir. The toolchain install reads the run root's
+.tool-versions and every checkout's under the workdir, installs each pair once
+into the host cache, and asserts in the directory that declares it that the
+version which would run is one the file names. /home/agent/.tool-versions is
+written per run and only when nothing was declared, so nodejs, golang and python
+answer as system only there. .multica/preflight and Pi both run from the run
+root. The run streams, propagates the exit status and removes the registered
+entries and the sandbox.
 
 A run needs MULTICA_WORKSPACE_ID; a run started by hand passes --workspace
 <uuid> instead and is refused without either. The id keys the workspace
@@ -1858,12 +1871,26 @@ write_record() {
     fi
     old_umask=$(umask)
     umask 077
-    printf '{"name":"%s","task_id":"%s","pid":%s,"started_at":%s,"overlay":"%s","workspace_id":"%s","workspace_layer":"%s","project_id":"%s","project_layer":"%s","custom_services":[%s]}\n' \
+    # The run root and the declaration set go into the record beside the fields
+    # removal reads (spec 0008, D5): a later reader attributes the run without a
+    # sandbox, and reads the same two facts the start line printed. One entry per
+    # declaring tool, the run root's file first.
+    wr_declarations=
+    if [ -f "$DECLARATIONS_FILE" ]; then
+        while IFS=$SEP read -r _ wr_file wr_tool wr_versions; do
+            [ -n "$wr_tool" ] || continue
+            if [ -n "$wr_declarations" ]; then
+                wr_declarations="$wr_declarations,"
+            fi
+            wr_declarations="$wr_declarations{\"file\":\"$(json_escape "$wr_file")\",\"tool\":\"$(json_escape "$wr_tool")\",\"versions\":\"$(json_escape "$wr_versions")\"}"
+        done < "$DECLARATIONS_FILE"
+    fi
+    printf '{"name":"%s","task_id":"%s","pid":%s,"started_at":%s,"overlay":"%s","workspace_id":"%s","workspace_layer":"%s","project_id":"%s","project_layer":"%s","run_root":"%s","declarations":[%s],"custom_services":[%s]}\n' \
         "$(json_escape "$SANDBOX")" "$(json_escape "$TASK_ID")" "$$" "$(date +%s)" \
         "$(json_escape "$RUN_OVERLAY")" "$(json_escape "$WORKSPACE_ID")" \
         "$(json_escape "$(abs_path "$(scope_layer workspace)")")" \
         "$(json_escape "$PROJECT_ID")" "$(json_escape "$wr_project_layer")" \
-        "$services" > "$RECORD"
+        "$(json_escape "$RUN_ROOT")" "$wr_declarations" "$services" > "$RECORD"
     chmod 600 "$RECORD"
     umask "$old_umask"
 }
@@ -1966,6 +1993,99 @@ register_custom_secrets() {
     done < "$rcs_file"
 }
 
+# ------------------------------------------------- the run root and the set ----
+#
+# Where a run starts and which files declare its toolchain are two facts of the
+# host filesystem, resolved before the sandbox exists (spec 0008, D1/D2). A run's
+# shell, its preflight and its toolchain install all go to one run root; the
+# install reads every declaration the run can see. Neither resolver looks inside
+# the sandbox: the checkout a run creates for itself appears after `env create`,
+# and no host-side step can see it (D6).
+
+# is_work_tree is true of a directory whose .git is a directory or a file: the
+# linked worktree `git worktree add` makes carries its pointer in the file form
+# (spec 0003's fifth amendment).
+is_work_tree() {
+    [ -d "$1/.git" ] || [ -f "$1/.git" ]
+}
+
+# run_root names the directory the session, the preflight and the install are
+# placed in: the workdir itself when it is a work tree, the single work tree
+# directly under it when it holds exactly one, and the workdir otherwise. A
+# dot-directory is never a checkout, so it never becomes the root.
+run_root() {
+    rr_root=$1
+    if is_work_tree "$rr_root"; then
+        printf '%s\n' "$rr_root"
+        return 0
+    fi
+    rr_found=
+    rr_count=0
+    for rr_cand in "$rr_root"/*; do
+        [ -d "$rr_cand" ] || continue
+        case "${rr_cand##*/}" in
+            .*) continue ;;
+        esac
+        is_work_tree "$rr_cand" || continue
+        rr_found=$rr_cand
+        rr_count=$((rr_count + 1))
+    done
+    if [ "$rr_count" -eq 1 ]; then
+        printf '%s\n' "$rr_found"
+        return 0
+    fi
+    printf '%s\n' "$rr_root"
+}
+
+# declaring_dirs prints the directories whose .tool-versions the run reads: the
+# run root first, then each checkout directly under the workdir. The order is the
+# contract's: the root's own file leads the set whatever shape the run is in.
+declaring_dirs() {
+    printf '%s\n' "$RUN_ROOT"
+    for dd_cand in "$workdir"/*; do
+        [ -d "$dd_cand" ] || continue
+        case "${dd_cand##*/}" in
+            .*) continue ;;
+        esac
+        is_work_tree "$dd_cand" || continue
+        [ "$dd_cand" = "$RUN_ROOT" ] && continue
+        printf '%s\n' "$dd_cand"
+    done
+}
+
+# declarations writes the run's declaration set to the file named by $1: one
+# line per declaring tool, `<dir> SEP <file> SEP <tool> SEP <versions...>`. Each
+# file is read once, the run root's first, and a file that declares nothing --
+# absent, blank, or comments only -- contributes no line at all, which is what
+# makes the set empty rather than a file with no pairs. A line with several
+# versions is several pairs, and a last line with no trailing newline is still a
+# declaration: asdf reads both that way.
+declarations() {
+    dc_out=$1
+    : > "$dc_out"
+    dc_files=$SEP
+    declaring_dirs | while IFS= read -r dc_dir; do
+        dc_file=$dc_dir/.tool-versions
+        [ -f "$dc_file" ] || continue
+        case "$dc_files" in
+            *"$SEP$dc_file$SEP"*) continue ;;
+        esac
+        dc_files=$dc_files$dc_file$SEP
+        while IFS= read -r dc_line <&3 || [ -n "$dc_line" ]; do
+            dc_line=${dc_line%%#*}
+            # The split is the point: the first field is the tool and every
+            # other field a version it declares.
+            # shellcheck disable=SC2086
+            set -- $dc_line
+            [ "$#" -ge 2 ] || continue
+            dc_tool=$1
+            shift
+            printf '%s%s%s%s%s%s%s\n' \
+                "$dc_dir" "$SEP" "$dc_file" "$SEP" "$dc_tool" "$SEP" "$*" >> "$dc_out"
+        done 3< "$dc_file"
+    done
+}
+
 exec_pi() {
     # `env exec` takes the layers after its own options and before the command,
     # so the command is placed first and every present layer is prepended from the
@@ -1979,13 +2099,22 @@ exec_pi() {
         [ -f "$ep_layer" ] || continue
         set -- "$ep_layer" "$@"
     done
-    set -- env exec -i --name "$SANDBOX" "$@"
+    # The session is placed at the run root, which it carried nowhere before:
+    # without `-w` the shell opens at the overlay's `workspace:`, and that stays
+    # the workdir because a checkout appears inside it after `env create`
+    # (spec 0008, D1). `-w` names a path inside that mount, which the sandbox
+    # carries at its identical absolute host path.
+    set -- env exec -i --name "$SANDBOX" -w "$RUN_ROOT" "$@"
     exec sbx "$@"
 }
 
 # run_in_sandbox runs a command inside the run's sandbox with the run's layers,
-# from the workdir. The preflight and the toolchain install both use it.
+# from the directory named by its first argument: the run root for the preflight,
+# the declaring directory for a toolchain step, so a relative path and a
+# `.tool-versions` resolve where the caller means (spec 0008, D1/D3).
 run_in_sandbox() {
+    ris_dir=$1
+    shift
     set -- -- "$@"
     for ris_scope in $(scope_reverse); do
         ris_layer=$(scope_layer "$ris_scope")
@@ -1993,61 +2122,180 @@ run_in_sandbox() {
         [ -f "$ris_layer" ] || continue
         set -- "$ris_layer" "$@"
     done
-    set -- env exec --name "$SANDBOX" -w "$workdir" "$@"
+    set -- env exec --name "$SANDBOX" -w "$ris_dir" "$@"
     sbx "$@"
 }
 
 run_preflight() {
-    run_in_sandbox sh -e ./.multica/preflight
+    run_in_sandbox "$RUN_ROOT" sh -e ./.multica/preflight
 }
 
-# install_toolchains installs and asserts every toolchain the workdir declares,
-# after the sandbox exists and before the preflight and the agent (spec 0005,
-# D6). `asdf install` skips a declared tool with no plugin silently, so the
-# plugin is added first and `asdf where` is the assertion: a pair that cannot be
-# installed stops the run with the pair named, and leaves nothing behind in the
-# cache for the next run to trust. The plugin clone and the install both take
-# the cache's lock: they are the two steps that write the shared tree.
+# seed_home_fallback owns /home/agent/.tool-versions for this run (spec 0008,
+# D4). The image ships none, so the file is cleared here first: a `system` line
+# must not sit behind a declaration to be mistaken for it. Only a run whose
+# declaration set is empty gets the three versionless lines back, which is the
+# one place `system` answers at all -- spec 0005's fourth user story keeps
+# working, and the start line says so rather than a repository claiming it.
+seed_home_fallback() {
+    run_in_sandbox "$RUN_ROOT" rm -f "$TOOL_VERSIONS_HOME"
+    if [ -s "$DECLARATIONS_FILE" ]; then
+        return 0
+    fi
+    run_in_sandbox "$RUN_ROOT" sh -c "printf 'nodejs system\\ngolang system\\npython system\\n' > $TOOL_VERSIONS_HOME"
+}
+
+# start_line prints the one line a run reads about its own toolchain (D5):
+# `run root: <path>; declarations: <file> (nodejs 26.12.0), <file> (...)` or
+# that none was declared. It goes to stderr with every other lifecycle note,
+# because a run's stdout is Pi's stream.
+start_line() {
+    sl_text=
+    sl_file=
+    sl_pairs=
+    while IFS=$SEP read -r _ sl_dfile sl_tool sl_versions; do
+        [ -n "$sl_tool" ] || continue
+        if [ "$sl_dfile" != "$sl_file" ]; then
+            if [ -n "$sl_file" ]; then
+                sl_text="$sl_text${sl_text:+, }$sl_file ($sl_pairs)"
+            fi
+            sl_file=$sl_dfile
+            sl_pairs="$sl_tool $sl_versions"
+        else
+            sl_pairs="$sl_pairs, $sl_tool $sl_versions"
+        fi
+    done < "$DECLARATIONS_FILE"
+    if [ -n "$sl_file" ]; then
+        sl_text="$sl_text${sl_text:+, }$sl_file ($sl_pairs)"
+    fi
+    if [ -z "$sl_text" ]; then
+        note "run root: $RUN_ROOT; declarations: none -- the image's nodejs, golang and python answer as system"
+        return 0
+    fi
+    note "run root: $RUN_ROOT; declarations: $sl_text"
+}
+
+# install_toolchains installs and asserts every pair the run's declaration set
+# carries, after the sandbox exists and before the preflight and the agent
+# (spec 0005 D6, widened by spec 0008 D2). A pair is installed once however many
+# files declare it, and every asdf step runs in the directory that declares it,
+# so each file's own answer is the one asserted. `asdf install` skips a declared
+# tool with no plugin silently, so the plugin is added first and `asdf where` is
+# the install assertion: a pair that cannot be installed stops the run with the
+# pair named, and leaves nothing behind in the cache for the next run to trust.
+# The plugin clone and the install both take the cache's lock: they are the two
+# steps that write the shared tree.
 install_toolchains() {
-    versions=$workdir/.tool-versions
-    [ -f "$versions" ] || return 0
-    # The file is read on fd 3, so the install's stdin stays the run's, and a
-    # comment or a blank line declares nothing. asdf's format allows several
-    # versions on one line, so a line declares one pair per version. A last line
-    # with no trailing newline is still a declaration: asdf reads it, and its
-    # tools are the ones that run.
-    while IFS= read -r line <&3 || [ -n "$line" ]; do
-        line=${line%%#*}
-        # The split is the point: the first field is the tool and every other
-        # field a version it must install. asdf's format allows several versions
-        # on one line.
+    it_pairs=$SEP
+    while IFS=$SEP read -r it_dir it_file it_tool it_versions; do
+        [ -n "$it_tool" ] || continue
         # shellcheck disable=SC2086
-        set -- $line
-        [ "$#" -ge 2 ] || continue
-        tool=$1
-        shift
-        for version in "$@"; do
+        set -- $it_versions
+        for it_version in "$@"; do
+            case "$it_pairs" in
+                *"$SEP$it_tool $it_version$SEP"*) continue ;;
+            esac
+            it_pairs="$it_pairs$it_tool $it_version$SEP"
             # The install step is not interactive: it never reads the run's input.
-            if ! run_in_sandbox flock "$ASDF_LOCK" asdf plugin add "$tool" </dev/null; then
-                toolchain_failed "$tool" "$version" "asdf plugin add $tool"
+            if ! run_in_sandbox "$it_dir" flock "$ASDF_LOCK" asdf plugin add "$it_tool" </dev/null; then
+                toolchain_failed "$it_dir" "$it_tool" "$it_version" "asdf plugin add $it_tool"
             fi
-            if ! run_in_sandbox flock "$ASDF_LOCK" asdf install "$tool" "$version" </dev/null; then
-                toolchain_failed "$tool" "$version" "asdf install $tool $version"
+            if ! run_in_sandbox "$it_dir" flock "$ASDF_LOCK" asdf install "$it_tool" "$it_version" </dev/null; then
+                toolchain_failed "$it_dir" "$it_tool" "$it_version" "asdf install $it_tool $it_version"
             fi
-            if ! run_in_sandbox asdf where "$tool" "$version" </dev/null; then
-                toolchain_failed "$tool" "$version" "asdf where $tool $version"
+            if ! run_in_sandbox "$it_dir" asdf where "$it_tool" "$it_version" </dev/null; then
+                toolchain_failed "$it_dir" "$it_tool" "$it_version" "asdf where $it_tool $it_version"
             fi
         done
-    done 3< "$versions"
+        toolchain_resolves "$it_dir" "$it_file" "$it_tool" "$it_versions"
+    done < "$DECLARATIONS_FILE"
 }
 
 toolchain_failed() {
     # A failed install can leave a partial tree behind, and `asdf where` would
     # then pass on the next run: remove the pair so the shared cache keeps no
     # half-installed toolchain (spec 0005, D6).
-    run_in_sandbox asdf uninstall "$1" "$2" </dev/null >/dev/null 2>&1 || true
+    run_in_sandbox "$1" asdf uninstall "$2" "$3" </dev/null >/dev/null 2>&1 || true
     remove_sandbox
-    die "the declared toolchain $1 $2 could not be installed: $3 failed in the sandbox; the sandbox was removed and Pi did not start"
+    die "the declared toolchain $2 $3 could not be installed: $4 failed in the sandbox; the sandbox was removed and Pi did not start"
+}
+
+# toolchain_resolves asserts, in the directory that declares it, that the
+# version which would run is one the declaring file names (spec 0008, D3):
+# `asdf current` must name that file and a version it declares, and `asdf which`
+# must resolve inside that version's install tree. Anything else -- `system`,
+# another version, no version at all -- is refused, which is what makes a
+# versionless fallback unable to pass as a repository's pin.
+toolchain_resolves() {
+    tr_dir=$1
+    tr_file=$2
+    tr_tool=$3
+    tr_versions=$4
+    # The pair to remove on a refusal is the version that answered, and the
+    # file's first declared one when nothing answered at all.
+    # shellcheck disable=SC2086
+    set -- $tr_versions
+    tr_pair=$1
+    tr_current=$(run_in_sandbox "$tr_dir" asdf current "$tr_tool" </dev/null 2>&1) || tr_current=
+    # asdf pads its columns, so the row is read by fields: the tool, the version
+    # that would run, and the file that supplied it.
+    tr_got_version=
+    tr_got_file=
+    while IFS= read -r tr_line; do
+        # shellcheck disable=SC2086
+        set -- $tr_line
+        [ "$#" -ge 3 ] || continue
+        [ "$1" = "$tr_tool" ] || continue
+        tr_got_version=$2
+        tr_got_file=$3
+    done <<EOF
+$tr_current
+EOF
+    tr_answer='asdf current answered nothing'
+    if [ -n "$tr_current" ]; then
+        tr_answer="asdf current $tr_tool answered '$tr_current'"
+    fi
+    if [ "$tr_got_file" != "$tr_file" ]; then
+        toolchain_unresolved "$tr_dir" "$tr_file" "$tr_tool" "$tr_pair" "$tr_versions" \
+            "$tr_answer, and the declaring file is $tr_file"
+    fi
+    tr_declared=
+    # shellcheck disable=SC2086
+    set -- $tr_versions
+    for tr_version in "$@"; do
+        if [ "$tr_version" = "$tr_got_version" ]; then
+            tr_declared=$tr_version
+        fi
+    done
+    if [ -z "$tr_declared" ]; then
+        toolchain_unresolved "$tr_dir" "$tr_file" "$tr_tool" "$tr_got_version" "$tr_versions" \
+            "$tr_answer, and $tr_file declares $tr_versions"
+    fi
+    tr_tree=$(run_in_sandbox "$tr_dir" asdf where "$tr_tool" "$tr_got_version" </dev/null 2>/dev/null) || tr_tree=
+    tr_tree=$(printf '%s\n' "$tr_tree" | sed -n '1p')
+    tr_which=$(run_in_sandbox "$tr_dir" asdf which "$tr_tool" </dev/null 2>/dev/null) || tr_which=
+    tr_which=$(printf '%s\n' "$tr_which" | sed -n '1p')
+    if [ -n "$tr_tree" ] && [ -n "$tr_which" ]; then
+        case "$tr_which" in
+            "$tr_tree"/*) return 0 ;;
+        esac
+    fi
+    toolchain_unresolved "$tr_dir" "$tr_file" "$tr_tool" "$tr_got_version" "$tr_versions" \
+        "asdf which $tr_tool answered '${tr_which:-nothing}' and $tr_file declares $tr_versions"
+}
+
+# toolchain_unresolved refuses a resolution that is not the declaring file's:
+# the pair is uninstalled, the sandbox removed, and the message names the file,
+# the version the file pins and what answered (spec 0008, D3).
+toolchain_unresolved() {
+    tu_dir=$1
+    tu_file=$2
+    tu_tool=$3
+    tu_version=$4
+    tu_declared=$5
+    tu_answer=$6
+    run_in_sandbox "$tu_dir" asdf uninstall "$tu_tool" "$tu_version" </dev/null >/dev/null 2>&1 || true
+    remove_sandbox
+    die "the declared toolchain $tu_tool $tu_declared in $tu_file does not resolve to it: $tu_answer; the pair was uninstalled, the sandbox was removed and Pi did not start"
 }
 
 cmd_run() {
@@ -2213,6 +2461,17 @@ cmd_run() {
     fi
     rm -f "$SANDBOX_LIST"
 
+    # The run root and the declaration set are host facts resolved before the
+    # sandbox exists, and they are resolved once the run owns the name: the
+    # record carries both and is written before `env create` (spec 0008,
+    # D1/D2/D5). The run directory is the set's file, so it is made here rather
+    # than by the overlay.
+    RUN_ROOT=$(run_root "$workdir")
+    DECLARATIONS_FILE=$RUN_DIR/declarations
+    mkdir -p "$RUN_DIR"
+    chmod 700 "$RUN_DIR"
+    declarations "$DECLARATIONS_FILE"
+
     write_overlay
     write_record
 
@@ -2233,9 +2492,14 @@ cmd_run() {
         die "sbx could not register a custom proxy secret on $SANDBOX; the sandbox was removed and Pi did not start"
     fi
 
+    # The fallback, the start line, the install and then the preflight: the run
+    # is told what it starts in before the loudest step, and every step reads the
+    # one set resolved above (spec 0008, D1-D5).
+    seed_home_fallback
+    start_line
     install_toolchains
 
-    if [ -f "$workdir/.multica/preflight" ]; then
+    if [ -f "$RUN_ROOT/.multica/preflight" ]; then
         if ! run_preflight; then
             remove_sandbox
             die "the preflight .multica/preflight failed; Pi did not start"
