@@ -4511,6 +4511,110 @@ EOF
     assert_file_contains "$run_record" "\"file\":\"$checkout/.tool-versions\""
     assert_file_contains "$run_record" '"versions":"26.12.0"'
 
+    # Two checkouts under one workdir: there is no single root to choose, so the
+    # run root is the workdir and every checkout's declaration is installed in
+    # the directory that declares it. Neither file is the workdir's, so a
+    # launcher that reads <workdir>/.tool-versions installs nothing at all
+    # (spec 0008, D1/D2; user story 7).
+    new_case toolchains_two_checkouts
+    make_repo "$HOME/work/task/first"
+    make_repo "$HOME/work/task/second"
+    write_pin
+    printf 'nodejs 26.12.0\n' > "$HOME/work/task/first/.tool-versions"
+    printf 'shellcheck 0.10.0\n' > "$HOME/work/task/second/.tool-versions"
+    mkdir -p "$HOME/work/task/.multica"
+    cat > "$HOME/work/task/.multica/daemon_task_context.json" <<'EOF'
+{"managed_by":"multica-daemon-task","issue_id":"01a2294e-356d-7b73-9258-85053846ccbf"}
+EOF
+    MULTICA_PI_SBX_KEEP=1 MULTICA_TASK_ID=cbcbcbcb run_in "$HOME/work/task"
+    assert_status 0
+    task=$(cd "$HOME/work/task" && pwd -P)
+    first=$(cd "$HOME/work/task/first" && pwd -P)
+    second=$(cd "$HOME/work/task/second" && pwd -P)
+    # Each pair is installed and resolved in the checkout that declares it: the
+    # placement and the command are one invocation, so `-w` cannot carry one
+    # file's directory and another file's read.
+    assert_exec_at "$first" "flock /var/lib/sbx/asdf/install.lock asdf install nodejs 26.12.0"
+    assert_exec_at "$first" "asdf where nodejs 26.12.0"
+    assert_exec_at "$first" "asdf current nodejs"
+    assert_exec_at "$second" "flock /var/lib/sbx/asdf/install.lock asdf install shellcheck 0.10.0"
+    assert_exec_at "$second" "asdf current shellcheck"
+    # Two checkouts are two roots to choose between, so the run root is the
+    # workdir and the session is placed there. Its directory is read by its flag
+    # rather than by position -- the run's own env layer sits between `-w` and
+    # the command -- and compared whole, because both checkouts share the
+    # workdir's path prefix.
+    pi_dir=
+    pi_prev=
+    for pi_word in $(grep -F -e ' -- pi' "$CASE/exec.log" | head -n 1); do
+        if [ "$pi_prev" = "-w" ]; then
+            pi_dir=$pi_word
+        fi
+        pi_prev=$pi_word
+    done
+    if [ "$pi_dir" = "$task" ]; then
+        ok "the Pi exec is placed at the workdir"
+    else
+        not_ok "the Pi exec is placed at [$pi_dir], not at the workdir $task"
+    fi
+    # The start line names both files with their pairs, and the record carries
+    # the same facts for a reader without a sandbox (D5).
+    assert_err_contains "run root: $task"
+    assert_err_contains "$first/.tool-versions (nodejs 26.12.0)"
+    assert_err_contains "$second/.tool-versions (shellcheck 0.10.0)"
+    run_record=$HOME/.local/state/sbx/runs/sbx-task-mir-334-cbcbcbcb.json
+    assert_file_contains "$run_record" "\"run_root\":\"$task\""
+    assert_file_contains "$run_record" "\"file\":\"$first/.tool-versions\""
+    assert_file_contains "$run_record" "\"file\":\"$second/.tool-versions\""
+    # The mount and the overlay's workspace stay the workdir the checkouts land
+    # in, and no version travels as environment (D8).
+    assert_file_contains "$CASE/overlay.yaml" "workspace: \"$task\""
+    assert_file_not_contains "$CASE/overlay.yaml" "ASDF_"
+
+    # The first fallback shape: a fresh task's workdir holds one checkout that
+    # declares nothing, so the run root is the checkout, the declaration set is
+    # empty, nothing is installed, and the launcher writes the three system lines
+    # to $HOME itself -- the file the image no longer ships (D4, D6).
+    new_case toolchains_fallback_none
+    make_repo "$HOME/work/task/checkout"
+    write_pin
+    mkdir -p "$HOME/work/task/.multica"
+    cat > "$HOME/work/task/.multica/daemon_task_context.json" <<'EOF'
+{"managed_by":"multica-daemon-task","issue_id":"01a2294e-356d-7b73-9258-85053846ccbf"}
+EOF
+    MULTICA_PI_SBX_KEEP=1 MULTICA_TASK_ID=cdcdcdcd run_in "$HOME/work/task"
+    assert_status 0
+    checkout=$(cd "$HOME/work/task/checkout" && pwd -P)
+    # Written at the run root this run resolved, not at the workdir the runtime
+    # owns: the harness reads the workdir and writes nothing there.
+    assert_exec_at "$checkout" "rm -f /home/agent/.tool-versions"
+    assert_exec_at "$checkout" "nodejs system"
+    assert_exec_contains "golang system"
+    assert_exec_contains "python system"
+    assert_exec_not_contains "asdf install"
+    assert_exec_not_contains "asdf current"
+    assert_err_contains "run root: $checkout; declarations: none"
+    assert_file_contains "$HOME/.local/state/sbx/runs/sbx-task-mir-334-cdcdcdcd.json" '"declarations":[]'
+
+    # The second fallback shape: a run that declares anything has the file
+    # cleared and no system line written, so `system` cannot sit behind a
+    # declaration and answer as if it were the pin (D4).
+    new_case toolchains_fallback_declared
+    make_repo "$HOME/work/repo"
+    write_pin
+    write_layers
+    printf 'nodejs 26.12.0\n' > "$HOME/work/repo/.tool-versions"
+    MULTICA_TASK_ID=cececece run_in "$HOME/work/repo"
+    assert_status 0
+    repo=$(cd "$HOME/work/repo" && pwd -P)
+    assert_exec_order \
+        "rm -f /home/agent/.tool-versions" \
+        "asdf install nodejs 26.12.0"
+    assert_exec_not_contains "nodejs system"
+    assert_exec_not_contains "golang system"
+    assert_exec_not_contains "python system"
+    assert_err_contains "declarations: $repo/.tool-versions (nodejs 26.12.0)"
+
     # Several versions on one line are several pairs, as asdf reads them.
     new_case toolchains_multi
     make_repo "$HOME/work/repo"
@@ -4616,6 +4720,32 @@ EOF
     assert_err_contains "asdf current rust answered 'rust system /home/agent/.tool-versions'"
     assert_exec_contains "asdf uninstall rust 1.99.0"
     assert_sbx_contains "rm --force sbx-multica-sandbox-mir-334-ahahahah"
+    assert_exec_not_contains ".multica/preflight"
+    assert_exec_not_contains " -- pi"
+
+    # The same refusal in the Multica shape: the install succeeds, `asdf current`
+    # answers the image's `system` from $HOME instead of the checkout's file, and
+    # the run stops before the preflight and the agent naming that checkout's
+    # file, its pin and what answered -- with the sandbox it made removed (D3).
+    new_case toolchains_run_root_unresolved
+    make_repo "$HOME/work/task/checkout"
+    write_pin
+    printf 'nodejs 26.12.0\n' > "$HOME/work/task/checkout/.tool-versions"
+    printf '#!/bin/sh\nexit 0\n' > "$HOME/work/task/checkout/.multica/preflight"
+    mkdir -p "$HOME/work/task/.multica"
+    cat > "$HOME/work/task/.multica/daemon_task_context.json" <<'EOF'
+{"managed_by":"multica-daemon-task","issue_id":"01a2294e-356d-7b73-9258-85053846ccbf"}
+EOF
+    SBX_ASDF_RESOLVE=system MULTICA_TASK_ID=cfcfcfcf run_in "$HOME/work/task"
+    assert_status 1
+    checkout=$(cd "$HOME/work/task/checkout" && pwd -P)
+    assert_exec_contains "asdf install nodejs 26.12.0"
+    assert_exec_at "$checkout" "asdf current nodejs"
+    assert_exec_contains "asdf uninstall nodejs 26.12.0"
+    assert_err_contains "the declared toolchain nodejs 26.12.0 in $checkout/.tool-versions does not resolve to it"
+    assert_err_contains "asdf current nodejs answered 'nodejs system /home/agent/.tool-versions'"
+    assert_sbx_contains "rm --force sbx-task-mir-334-cfcfcfcf"
+    assert_file_absent "$HOME/.local/state/sbx/runs/sbx-task-mir-334-cfcfcfcf.json"
     assert_exec_not_contains ".multica/preflight"
     assert_exec_not_contains " -- pi"
 
