@@ -168,21 +168,16 @@ check "the manager's data dir is the cache path" \
 check "the image creates the shims directory" \
     contains 'mkdir -p /var/lib/sbx/asdf/shims' "$DOCKERFILE"
 
-# The fallback for a repository that declares nothing is the versionless file
-# naming the base template's tools as `system`; no version number goes in it.
-FALLBACK=$(grep -F 'nodejs system' "$DOCKERFILE")
-case $FALLBACK in
-    '') not_ok "the fallback names the base tools as system" ;;
-    *'nodejs system'*'golang system'*'python system'*) ok "the fallback names the base tools as system" ;;
-    *) not_ok "the fallback names the base tools as system" ;;
-esac
-case $FALLBACK in
-    '') not_ok "the fallback carries no version number" ;;
-    *[0-9]*) not_ok "the fallback carries no version number" ;;
-    *) ok "the fallback carries no version number" ;;
-esac
-check "the build asserts the fallback file" \
-    contains 'test -f /home/agent/.tool-versions' "$DOCKERFILE"
+# The fallback for a repository that declares nothing is the launcher's now,
+# written per run and only for a run whose declaration set is empty (spec 0008,
+# D4), so the image ships no such file. The build's own assertion is the only
+# place the absence is proven — an image that still carried the file would pass
+# every run test — so it must be the negated form, and no layer may write the
+# path back.
+check "the build asserts the fallback file is absent" \
+    contains 'test ! -e /home/agent/.tool-versions' "$DOCKERFILE"
+check "the Dockerfile writes no fallback file" \
+    lacks '> /home/agent/.tool-versions' "$DOCKERFILE"
 
 # What the image no longer owns: a toolchain is the repository's declaration,
 # installed into the cache by the run, so no Rust, pnpm or version of either

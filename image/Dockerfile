@@ -3,8 +3,9 @@
 # The one harness image. `bin/multica-pi-sbx image build` supplies every
 # version, image and checksum from image/manifest.json; nothing in this file
 # floats. The only network access is at build time: the build pins the toolchain
-# manager, `just` and the fallback `.tool-versions`; a run installs the
-# toolchains its repository declares into the cache, or fails before the agent.
+# manager and `just`; a run installs the toolchains its repository declares into
+# the cache, or fails before the agent, and the fallback `.tool-versions` is the
+# launcher's, written per run (spec 0008, D4).
 #
 # The base is the engine-enabled Docker Sandbox template
 # (`docker/sandbox-templates:shell-docker`): it carries the non-root `agent`
@@ -154,11 +155,12 @@ RUN set -eux; \
     mkdir -p /var/lib/sbx/asdf/shims; \
     chown -R agent:agent /var/lib/sbx
 
-# The fallback for a repository that declares nothing: each tool the base
-# template carries is named `system`, so a shim an earlier run left behind
-# delegates to the image's own binary. No version number goes into this file.
-RUN set -eux; \
-    printf 'nodejs system\ngolang system\npython system\n' > /home/agent/.tool-versions
+# The image ships no fallback `.tool-versions` (spec 0008, D4): the file is the
+# launcher's, written after create and only for a run whose declaration set is
+# empty, so `system` still answers a repository that declares nothing and is
+# unreachable from a run that has a declaration to be mistaken for. Its absence
+# is asserted at the end of the build, after every layer, because an image that
+# still carried the file would pass every run test.
 
 # Pi standalone, verified against the manifest checksum for the target arch.
 RUN set -eux; \
@@ -294,7 +296,7 @@ RUN set -eux; \
     test ! -e /opt/sbx/agent/baseline/agent/extensions/project-memory; \
     test ! -e /opt/sbx/agent/baseline/agent/bin; \
     test -f /opt/sbx/agent/roles/general/agent/APPEND_SYSTEM.md; \
-    test -f /home/agent/.tool-versions; \
+    test ! -e /home/agent/.tool-versions; \
     test -d /var/lib/sbx/asdf/shims; \
     test -x /usr/bin/dockerd; \
     test -x /usr/bin/tini; \
