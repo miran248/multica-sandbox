@@ -4486,8 +4486,10 @@ EOF
     checkout=$(cd "$HOME/work/task/checkout" && pwd -P)
     assert_exec_at "$checkout" "flock /var/lib/sbx/asdf/install.lock asdf install nodejs 26.12.0"
     assert_exec_at "$checkout" "asdf current nodejs"
-    assert_exec_at "$checkout" "asdf which nodejs"
     assert_exec_at "$checkout" "sh -e ./.multica/preflight"
+    # No `asdf which <tool>`: it takes a command, never a tool name, and asdf
+    # 0.20.2 answers `unknown command: nodejs` to it (spec 0008, D3 as amended).
+    assert_exec_not_contains "asdf which"
     assert_exec_not_contains "-w $task --"
     root_pi=$(grep -F -e ' -- pi' "$CASE/exec.log" | head -n 1)
     case "$root_pi" in

@@ -126,14 +126,19 @@ settings_value() {
     printf '%s\n' "$sv_value"
 }
 
-# exec_asdf answers the read commands the launcher's toolchain resolution
-# assertion drives, from the workdir `-w` names. `current` prints the row a
-# directory's own file would answer with -- the tool, the version that wins and
-# the declaring file -- and `where`/`which` resolve inside the fixed guest
-# install tree, so a run that is resolved correctly passes and one that is not
-# is refused. Every answer is derived from that directory rather than defaulted:
-# the mount mirrors the host path, so it carries the very .tool-versions the
-# launcher read.
+# exec_asdf answers `asdf current <tool>`, the one asdf read the launcher's
+# resolution assertion makes, from the workdir `-w` names. Every answer is
+# derived from that directory rather than defaulted: the mount mirrors the host
+# path, so it carries the very .tool-versions the launcher read. The row is the
+# shape asdf 0.20.2 prints -- a header, then the tool, the version that wins,
+# its source and whether it is installed -- and a tool that directory does not
+# declare answers with asdf's own `______` in both columns.
+#
+# `asdf which` is deliberately not answered: it takes a *command*, never a tool
+# name (`asdf which nodejs` is `unknown command` on asdf 0.20.2, whose shims are
+# `node`/`npm`/`cargo`/`go`), and the launcher reads no answer from it. Falling
+# through to the generic path leaves it answerless, so a launcher that asked
+# again would fail on an empty answer instead of passing on a stub's.
 exec_asdf() {
     ea_dir=.
     ea_words=
@@ -154,38 +159,21 @@ exec_asdf() {
     # The launcher's words, split back out of the line the shell built.
     # shellcheck disable=SC2086
     set -- $ea_words
-    ea_sub=${2:-}
     ea_tool=${3:-}
-    ea_version=${4:-}
     ea_current=$(exec_declared_version "$ea_dir" "$ea_tool")
+    printf 'Name Version Source Installed\n'
     # The versionless answer the image gave before this slice: it names no
     # repository, exits 0 and looks authoritative, which is exactly what the
     # launcher's resolution assertion has to refuse.
-    if [ "${SBX_ASDF_RESOLVE:-}" = "system" ] && [ "$ea_sub" = "current" ]; then
-        printf '%s system /home/agent/.tool-versions\n' "$ea_tool"
+    if [ "${SBX_ASDF_RESOLVE:-}" = "system" ]; then
+        printf '%s system /home/agent/.tool-versions true\n' "$ea_tool"
         exit 0
     fi
-    case "$ea_sub" in
-        current)
-            if [ -z "$ea_current" ]; then
-                printf 'No version is set for command %s\n' "$ea_tool" >&2
-                exit 1
-            fi
-            printf '%s %s %s\n' "$ea_tool" "$ea_current" "$ea_dir/.tool-versions"
-            ;;
-        where)
-            [ -n "$ea_version" ] || exit 1
-            printf '/var/lib/sbx/asdf/installs/%s/%s\n' "$ea_tool" "$ea_version"
-            ;;
-        which)
-            if [ -z "$ea_current" ]; then
-                printf 'No compatible version found for command: %s\n' "$ea_tool" >&2
-                exit 1
-            fi
-            printf '/var/lib/sbx/asdf/installs/%s/%s/bin/%s\n' \
-                "$ea_tool" "$ea_current" "$ea_tool"
-            ;;
-    esac
+    if [ -z "$ea_current" ]; then
+        printf '%s ______ ______\n' "$ea_tool"
+        exit 1
+    fi
+    printf '%s %s %s true\n' "$ea_tool" "$ea_current" "$ea_dir/.tool-versions"
     exit 0
 }
 
@@ -345,15 +333,15 @@ case "$verb" in
                     install) case "$*" in *" asdf install "*) exit 1 ;; esac ;;
                     where) case "$*" in *" asdf where "*) exit 1 ;; esac ;;
                 esac
-                # The three asdf read commands the launcher's resolution
-                # assertion drives. The sandbox mirrors the host path, so the
-                # workdir `-w` names carries the very .tool-versions the
-                # launcher read, and every answer is derived from it: a tool the
+                # The one asdf read the launcher's resolution assertion makes.
+                # The sandbox mirrors the host path, so the workdir `-w` names
+                # carries the very .tool-versions the launcher read, and the
+                # answer is derived from it rather than defaulted: a tool the
                 # declaring file does not name is asdf's own refusal, which is
                 # what makes a resolution outside the declared set reachable
                 # without a sandbox.
                 case "$*" in
-                    *" -- asdf current "*|*" -- asdf where "*|*" -- asdf which "*)
+                    *" -- asdf current "*)
                         exec_asdf "$@"
                         ;;
                 esac

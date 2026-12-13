@@ -2221,10 +2221,14 @@ toolchain_failed() {
 
 # toolchain_resolves asserts, in the directory that declares it, that the
 # version which would run is one the declaring file names (spec 0008, D3):
-# `asdf current` must name that file and a version it declares, and `asdf which`
-# must resolve inside that version's install tree. Anything else -- `system`,
-# another version, no version at all -- is refused, which is what makes a
-# versionless fallback unable to pass as a repository's pin.
+# `asdf current` must name that file with a version it declares. Anything else
+# -- `system`, another version, no version at all -- is refused, which is what
+# makes a versionless fallback unable to pass as a repository's pin. `asdf
+# current` is the whole assertion and the only read here that takes a tool:
+# `asdf which` takes a *command*, and a tool name is not one -- asdf 0.20.2's
+# shims are `node`, `cargo`, `go` and `python`, never `nodejs` -- so a `which`
+# leg on the tool refuses a correct install (D3, amended). The tree is already
+# proved by the install loop's `asdf where <tool> <version>`.
 toolchain_resolves() {
     tr_dir=$1
     tr_file=$2
@@ -2235,9 +2239,11 @@ toolchain_resolves() {
     # shellcheck disable=SC2086
     set -- $tr_versions
     tr_pair=$1
-    tr_current=$(run_in_sandbox "$tr_dir" asdf current "$tr_tool" </dev/null 2>&1) || tr_current=
-    # asdf pads its columns, so the row is read by fields: the tool, the version
-    # that would run, and the file that supplied it.
+    tr_current=$(run_in_sandbox "$tr_dir" asdf current "$tr_tool" </dev/null 2>&1) || :
+    # asdf prints a header row above the tool's row and pads the columns, so the
+    # row is found by its first field and read by the next two: the version that
+    # would run, and the file that supplied it. A tool with no declaration at all
+    # answers `tool ______ ______`, which names no file and is refused below.
     tr_got_version=
     tr_got_file=
     while IFS= read -r tr_line; do
@@ -2250,8 +2256,12 @@ toolchain_resolves() {
     done <<EOF
 $tr_current
 EOF
+    # The answer quoted back is the tool's own row, without asdf's header and
+    # without a status column the reader does not need.
     tr_answer='asdf current answered nothing'
-    if [ -n "$tr_current" ]; then
+    if [ -n "$tr_got_file" ]; then
+        tr_answer="asdf current $tr_tool answered '$tr_tool $tr_got_version $tr_got_file'"
+    elif [ -n "$tr_current" ]; then
         tr_answer="asdf current $tr_tool answered '$tr_current'"
     fi
     if [ "$tr_got_file" != "$tr_file" ]; then
@@ -2270,17 +2280,6 @@ EOF
         toolchain_unresolved "$tr_dir" "$tr_file" "$tr_tool" "$tr_got_version" "$tr_versions" \
             "$tr_answer, and $tr_file declares $tr_versions"
     fi
-    tr_tree=$(run_in_sandbox "$tr_dir" asdf where "$tr_tool" "$tr_got_version" </dev/null 2>/dev/null) || tr_tree=
-    tr_tree=$(printf '%s\n' "$tr_tree" | sed -n '1p')
-    tr_which=$(run_in_sandbox "$tr_dir" asdf which "$tr_tool" </dev/null 2>/dev/null) || tr_which=
-    tr_which=$(printf '%s\n' "$tr_which" | sed -n '1p')
-    if [ -n "$tr_tree" ] && [ -n "$tr_which" ]; then
-        case "$tr_which" in
-            "$tr_tree"/*) return 0 ;;
-        esac
-    fi
-    toolchain_unresolved "$tr_dir" "$tr_file" "$tr_tool" "$tr_got_version" "$tr_versions" \
-        "asdf which $tr_tool answered '${tr_which:-nothing}' and $tr_file declares $tr_versions"
 }
 
 # toolchain_unresolved refuses a resolution that is not the declaring file's:

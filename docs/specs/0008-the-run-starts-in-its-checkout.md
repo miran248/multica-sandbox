@@ -203,13 +203,26 @@ create no sandbox and take no part in it.
 
 **D3 — the assertion names the version that would run.** After a pair's
 install, in the directory that declares it: `asdf current <tool>` must name that
-file, and `asdf which <tool>` must resolve inside an install tree named by
-`asdf where <tool> <version>` for a version that file declares. A resolution
-outside the declared set — `system`, another version, no version at all — fails
-the run: the pair is uninstalled, the sandbox removed, and the message names the
-declaration file, the pinned version and the version or path that answered.
-`asdf where` stays the install assertion (spec 0005 D6); this is the resolution
-assertion beside it, and it is what makes `system` unable to pass as a pin.
+file, with a version the file declares. A resolution outside the declared set —
+`system`, another version, no version at all — fails the run: the pair is
+uninstalled, the sandbox removed, and the message names the declaration file,
+the pinned version and the version that answered. `asdf where` stays the install
+assertion (spec 0005 D6); this is the resolution assertion beside it, and it is
+what makes `system` unable to pass as a pin.
+
+> **Amended in place by [MIR-670](https://multica.ai/miran248/issues/MIR-670).**
+> The assertion's first draft put `asdf which <tool>` beside `asdf current`,
+> resolving inside the tree `asdf where <tool> <version>` names. That leg is
+> withdrawn: `asdf which` takes a *command*, never a tool, and asdf 0.20.2 — the
+> image's pin — answers `unknown command: nodejs` to it for every tool this
+> harness installs, because a plugin's shims are `node`, `cargo`, `go`,
+> `python` and never the plugin's own name. Measured on the shared cache: it
+> refused a correct `nodejs 26.12.0` install, so it would have failed every run
+> in a repository that declares one rather than proving the pin. Restoring it
+> would need a plugin-to-command table in the harness — a second carrier of
+> knowledge that the next plugin invalidates — and what it could still prove
+> where a command has no shim is D7's limit, not this decision's. `asdf
+> current`'s file and version, beside `asdf where`'s tree, are the assertion.
 
 **D4 — the fallback is the launcher's, per run, and absence for a declaring
 run.** The image ships no `/home/agent/.tool-versions`. After `env create` and
@@ -270,11 +283,10 @@ launcher suite against the fake sandbox and the image test against the tree.
   installed, and the start line names both files.
 - **The fallback.** A run whose declaration set is empty writes the three
   `system` lines; a run with any declaration clears the file and writes none.
-- **The resolution assertion.** An install that succeeds while
-  `asdf current`/`asdf which` resolves outside the declared set stops the run
-  before the preflight and the agent, names the file, the pin and what answered,
-  and leaves no sandbox behind — the shape of the three failure cases spec 0005
-  already has.
+- **The resolution assertion.** An install that succeeds while `asdf current`
+  names another file or another version stops the run before the preflight and
+  the agent, names the file, the pin and what answered, and leaves no sandbox
+  behind — the shape of the three failure cases spec 0005 already has.
 - **The image.** `tests/image.sh` asserts the image ships no
   `/home/agent/.tool-versions`, and that the shims directory and
   `ASDF_DATA_DIR` are unchanged.
