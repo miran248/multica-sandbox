@@ -79,7 +79,6 @@ version.
 | `/usr/local/bin/{terraform,wrangler,hcloud,scw,kubectl}` | the infrastructure CLIs |
 | `/usr/local/bin/asdf` | the toolchain manager, pinned; a run installs through it |
 | `/usr/local/bin/just` | the task runner, pinned |
-| `/home/agent/.tool-versions` | the fallback: `nodejs`, `golang` and `python` as `system`, no version |
 | `/var/lib/sbx/asdf` | the cache's guest path and the `shims` dir that leads PATH |
 | `/usr/local/go`, `/usr/bin/node`, Python | the base template's own tools, shadowed by asdf where a repository declares a version |
 | `/usr/bin/dockerd`, `/usr/bin/containerd`, `/usr/bin/runc` | the in-sandbox Docker Engine from the template |
@@ -88,6 +87,9 @@ version.
 The base template's tools arrive with the template, not with the build: the
 image asserts and labels their versions as the template's, never as a toolchain
 it installed, and asdf shadows them wherever a repository declares a version.
+The image carries no fallback `.tool-versions` either: the launcher writes
+`/home/agent/.tool-versions` per run, and only for a run that declares no
+toolchain anywhere (spec 0008, D4).
 
 What a run installs: exactly the `tool version` pairs its workdir's
 `.tool-versions` names, into the host cache mounted read-write at
