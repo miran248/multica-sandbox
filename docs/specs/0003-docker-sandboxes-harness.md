@@ -455,6 +455,8 @@ database, start a `kubectl port-forward`, or run any image tool
 `hcloud`, `scw`, `git`, `gh`, `jq`, `rg`, `just`, asdf and the toolchains it
 manages). Its stdout and stderr stream to the run's log. A non-zero exit fails
 the run before Pi starts; the sandbox is removed and the launch exits non-zero.
+Its stdin is closed: the preflight is a step before the agent, so the run's input
+is not its interface (spec 0009's D1 and D3).
 When it is absent, the launcher starts Pi directly and the agent takes over.
 
 > **Amended in place by [spec 0008](0008-the-run-starts-in-its-checkout.md).**
@@ -629,6 +631,14 @@ a declared level instead of passing it to `pi --thinking <level>`.
 4. **Exec.** `sbx env exec -i --name <name> <overlays> -- pi "$@"`, with stdin,
    stdout and stderr attached. The shim exits with Pi's status; `sbx` reserves
    125 for "could not run the command" and 127 for a missing executable.
+
+> **Amended in place by [spec 0009](0009-the-run-keeps-its-input.md).** The run's
+> stdin and stdout in step 4 are Pi's alone. Steps 3 and every other pre-agent
+> exec carry their own closed stdin and send their output to the launcher's
+> stderr, because a daemon-started run hands Pi its work over stdin and reads the
+> run's stdout — a step that shares either takes the run's input or writes into
+> its stream. A pre-agent step that cannot do what it claims removes the sandbox
+> and exits before Pi, naming the step, the file it read and what it read.
 5. **Remove.** On normal exit, `INT`, `TERM` or `HUP`, the launcher removes the
    custom-secret entries the run registered, then runs `sbx rm --force <name>`,
    then removes the run record and the run overlay, and keeps the agent dir.
