@@ -18,6 +18,19 @@
 #   SBX_SECRET_FAIL   if 1, `sbx secret set-custom` fails
 #   SBX_CREATE_PLAN   file whose contents `sbx env create` prints as its plan
 #   SBX_PREFLIGHT_STATUS / SBX_EXEC_STATUS   preflight / Pi exit status
+#   SBX_EXEC_CONSUME  if 1, an `env exec` the launcher issues without `-i` takes
+#                     its caller's stdin, the way the sbx client did on the host:
+#                     a pre-agent step that inherits the run's input eats it, and
+#                     the agent's `-i` exec is the one that keeps it. Unset, no
+#                     exec reads stdin, so every case means what it meant.
+#   SBX_EXEC_STDIN_LOG  one line per `env exec` while that mode is on, in the
+#                     order the run issued them: `read <args>` for the exec that
+#                     kept the input, `drained <args> :: <first line>` for the
+#                     one that took it, `closed <args>` for one the launcher gave
+#                     no input at all
+#   SBX_HOME_FALLBACK_READ  the content `/home/agent/.tool-versions` reads back
+#                     as in the seed step: the step prints it and exits 4, which
+#                     is what a file that did not read back as written answers
 #   SBX_TOOLCHAIN_FAIL  `plugin`, `install` or `where`: that toolchain step of
 #                       the run's `asdf` sequence exits 1 and the others pass
 #   SBX_ASDF_RESOLVE    `system`: `asdf current` answers the image's versionless
@@ -284,11 +297,45 @@ case "$verb" in
                 ;;
             exec)
                 printf '%s\n' "$*" >> "${SBX_EXEC_LOG:-/dev/null}"
+                # The consuming mode models the client rather than the command:
+                # an exec the launcher gives no `-i` takes its caller's stdin
+                # before anything in the sandbox reads it, which is how the
+                # release lost the run's first frame on the host (spec 0009).
+                # The `-i` exec is the agent's, so it keeps the input.
+                if [ "${SBX_EXEC_CONSUME:-0}" = "1" ]; then
+                    case " $* " in
+                        *" -i "*)
+                            printf 'read %s\n' "$*" >> "${SBX_EXEC_STDIN_LOG:-/dev/null}"
+                            ;;
+                        *)
+                            if IFS= read -r drained; then
+                                cat >/dev/null
+                                printf 'drained %s :: %s\n' "$*" "$drained" \
+                                    >> "${SBX_EXEC_STDIN_LOG:-/dev/null}"
+                            else
+                                printf 'closed %s\n' "$*" \
+                                    >> "${SBX_EXEC_STDIN_LOG:-/dev/null}"
+                            fi
+                            ;;
+                    esac
+                fi
                 case "$*" in
                     *".multica/preflight"*)
                         exit "${SBX_PREFLIGHT_STATUS:-0}"
                         ;;
                     *" -- rm -f /home/agent/.tool-versions"*)
+                        exit 0
+                        ;;
+                    *"cat /home/agent/.tool-versions"*)
+                        # The seed step writes the file and reads it back in one
+                        # exec (spec 0009, D2), so what a file holding something
+                        # else would answer is the mode below: the step prints
+                        # what it read and refuses, which the launcher turns into
+                        # a run that stops before the preflight and the agent.
+                        if [ -n "${SBX_HOME_FALLBACK_READ:-}" ]; then
+                            printf '%s' "$SBX_HOME_FALLBACK_READ"
+                            exit 4
+                        fi
                         exit 0
                         ;;
                     *"> /home/agent/.tool-versions"*)

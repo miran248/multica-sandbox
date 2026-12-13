@@ -2112,6 +2112,13 @@ exec_pi() {
 # from the directory named by its first argument: the run root for the preflight,
 # the declaring directory for a toolchain step, so a relative path and a
 # `.tool-versions` resolve where the caller means (spec 0008, D1/D3).
+#
+# It owns the pre-agent stdio too (spec 0009, D1): every exec it issues carries a
+# closed stdin, and that exec's stdout goes to the launcher's stderr, where every
+# other lifecycle note is. So no step between `env create` and Pi can read the
+# frames the daemon sends or write into the stream the daemon parses, and a step
+# added tomorrow inherits that by going through this function. `exec_pi` is the
+# one exec that carries the run's input and its stdout.
 run_in_sandbox() {
     ris_dir=$1
     shift
@@ -2123,7 +2130,7 @@ run_in_sandbox() {
         set -- "$ris_layer" "$@"
     done
     set -- env exec --name "$SANDBOX" -w "$ris_dir" "$@"
-    sbx "$@"
+    sbx "$@" </dev/null >&2
 }
 
 run_preflight() {
@@ -2131,17 +2138,41 @@ run_preflight() {
 }
 
 # seed_home_fallback owns /home/agent/.tool-versions for this run (spec 0008,
-# D4). The image ships none, so the file is cleared here first: a `system` line
-# must not sit behind a declaration to be mistaken for it. Only a run whose
-# declaration set is empty gets the three versionless lines back, which is the
-# one place `system` answers at all -- spec 0005's fourth user story keeps
-# working, and the start line says so rather than a repository claiming it.
+# D4) and proves what it wrote (spec 0009, D2). The image ships none, so the
+# file is cleared here first: a `system` line must not sit behind a declaration
+# to be mistaken for it. Only a run whose declaration set is empty gets the
+# three versionless lines back, which is the one place `system` answers at all --
+# spec 0005's fourth user story keeps working, and the start line says so rather
+# than a repository claiming it.
+#
+# What the file holds is then read back, and the readback must equal what this
+# run meant to write: the three lines, or nothing at all. One step in the sandbox
+# writes the content, reads the file and compares the two, so a file that does
+# not read back as written is refused here -- the sandbox removed and the run
+# stopped before the preflight and the agent -- rather than handing Pi a fallback
+# nobody confirmed. The step prints what it read, and the message below carries
+# that with the file and the content the run meant to write.
 seed_home_fallback() {
     run_in_sandbox "$RUN_ROOT" rm -f "$TOOL_VERSIONS_HOME"
+    # The content is the step's argv, so a run whose declaration set is not empty
+    # hands it none and the step only asserts that the cleared file is empty.
     if [ -s "$DECLARATIONS_FILE" ]; then
-        return 0
+        set --
+    else
+        set -- "nodejs system" "golang system" "python system"
     fi
-    run_in_sandbox "$RUN_ROOT" sh -c "printf 'nodejs system\\ngolang system\\npython system\\n' > $TOOL_VERSIONS_HOME"
+    shf_status=0
+    shf_got=$(run_in_sandbox "$RUN_ROOT" sh -c "\
+want=\$(printf '%s\n' \"\$@\"); \
+[ -n \"\$want\" ] && printf '%s\n' \"\$want\" > $TOOL_VERSIONS_HOME; \
+got=\$(cat $TOOL_VERSIONS_HOME 2>/dev/null) || got=; \
+[ \"\$got\" = \"\$want\" ] && exit 0; \
+printf '%s' \"\$got\"; exit 4" \
+        seed "$@" 2>&1) || shf_status=$?
+    if [ "$shf_status" != "0" ]; then
+        remove_sandbox
+        die "$TOOL_VERSIONS_HOME did not read back as written: it read '$shf_got' and this run meant to write '${*:-nothing}'; the sandbox was removed and Pi did not start"
+    fi
 }
 
 # start_line prints the one line a run reads about its own toolchain (D5):
@@ -2195,14 +2226,13 @@ install_toolchains() {
                 *"$SEP$it_tool $it_version$SEP"*) continue ;;
             esac
             it_pairs="$it_pairs$it_tool $it_version$SEP"
-            # The install step is not interactive: it never reads the run's input.
-            if ! run_in_sandbox "$it_dir" flock "$ASDF_LOCK" asdf plugin add "$it_tool" </dev/null; then
+            if ! run_in_sandbox "$it_dir" flock "$ASDF_LOCK" asdf plugin add "$it_tool"; then
                 toolchain_failed "$it_dir" "$it_tool" "$it_version" "asdf plugin add $it_tool"
             fi
-            if ! run_in_sandbox "$it_dir" flock "$ASDF_LOCK" asdf install "$it_tool" "$it_version" </dev/null; then
+            if ! run_in_sandbox "$it_dir" flock "$ASDF_LOCK" asdf install "$it_tool" "$it_version"; then
                 toolchain_failed "$it_dir" "$it_tool" "$it_version" "asdf install $it_tool $it_version"
             fi
-            if ! run_in_sandbox "$it_dir" asdf where "$it_tool" "$it_version" </dev/null; then
+            if ! run_in_sandbox "$it_dir" asdf where "$it_tool" "$it_version"; then
                 toolchain_failed "$it_dir" "$it_tool" "$it_version" "asdf where $it_tool $it_version"
             fi
         done
@@ -2214,7 +2244,7 @@ toolchain_failed() {
     # A failed install can leave a partial tree behind, and `asdf where` would
     # then pass on the next run: remove the pair so the shared cache keeps no
     # half-installed toolchain (spec 0005, D6).
-    run_in_sandbox "$1" asdf uninstall "$2" "$3" </dev/null >/dev/null 2>&1 || true
+    run_in_sandbox "$1" asdf uninstall "$2" "$3" >/dev/null 2>&1 || true
     remove_sandbox
     die "the declared toolchain $2 $3 could not be installed: $4 failed in the sandbox; the sandbox was removed and Pi did not start"
 }
@@ -2239,7 +2269,7 @@ toolchain_resolves() {
     # shellcheck disable=SC2086
     set -- $tr_versions
     tr_pair=$1
-    tr_current=$(run_in_sandbox "$tr_dir" asdf current "$tr_tool" </dev/null 2>&1) || :
+    tr_current=$(run_in_sandbox "$tr_dir" asdf current "$tr_tool" 2>&1) || :
     # asdf prints a header row above the tool's row and pads the columns, so the
     # row is found by its first field and read by the next two: the version that
     # would run, and the file that supplied it. A tool with no declaration at all
@@ -2292,7 +2322,7 @@ toolchain_unresolved() {
     tu_version=$4
     tu_declared=$5
     tu_answer=$6
-    run_in_sandbox "$tu_dir" asdf uninstall "$tu_tool" "$tu_version" </dev/null >/dev/null 2>&1 || true
+    run_in_sandbox "$tu_dir" asdf uninstall "$tu_tool" "$tu_version" >/dev/null 2>&1 || true
     remove_sandbox
     die "the declared toolchain $tu_tool $tu_declared in $tu_file does not resolve to it: $tu_answer; the pair was uninstalled, the sandbox was removed and Pi did not start"
 }
