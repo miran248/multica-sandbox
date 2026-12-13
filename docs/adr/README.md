@@ -59,15 +59,18 @@ edit.
   [MIR-477](https://multica.ai/miran248/issues/MIR-477),
   [MIR-483](https://multica.ai/miran248/issues/MIR-483),
   [MIR-504](https://multica.ai/miran248/issues/MIR-504),
-  [MIR-511](https://multica.ai/miran248/issues/MIR-511) and
-  [MIR-650](https://multica.ai/miran248/issues/MIR-650) — revisions 2–8, the
+  [MIR-511](https://multica.ai/miran248/issues/MIR-511),
+  [MIR-650](https://multica.ai/miran248/issues/MIR-650) and
+  [MIR-677](https://multica.ai/miran248/issues/MIR-677) — revisions 2–9, the
   ones its own status line records. Supersedes ADR 0001 and ADR 0002; the
   contract is [spec 0003](../specs/0003-docker-sandboxes-harness.md), the
   toolchain revision's is [spec 0005](../specs/0005-declared-toolchains.md), the
   version revision's is
-  [spec 0007](../specs/0007-the-image-version-story.md), and the run-root
+  [spec 0007](../specs/0007-the-image-version-story.md), the run-root
   revision's is
-  [spec 0008](../specs/0008-the-run-starts-in-its-checkout.md).
+  [spec 0008](../specs/0008-the-run-starts-in-its-checkout.md), and the
+  run-input revision's is
+  [spec 0009](../specs/0009-the-run-keeps-its-input.md).
 - [0001 — One sandbox namespace per epic on Docker
   Compose](0001-per-epic-sandbox.md)
   ([MIR-178](https://multica.ai/miran248/issues/MIR-178)) — accepted; superseded

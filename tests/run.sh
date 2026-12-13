@@ -92,6 +92,7 @@ new_case() {
     unset SBX_TOOLCHAIN_FAIL
     unset SBX_ASDF_RESOLVE
     unset SBX_EXEC_SLEEP SBX_RM_FAIL FAKE_IDENTIFIER FAKE_LINKED_IDENTIFIER FAKE_PROJECT_ID
+    unset SBX_EXEC_CONSUME SBX_EXEC_STDIN_LOG SBX_HOME_FALLBACK_READ
     unset SBX_IMAGE_DIR SBX_TEMPLATE_TAG SBX_TEMPLATE_DIGEST
     unset SBX_PI_VERSION SBX_PI_MODELS SBX_DOCKER_PLATFORM
     unset SBX_PI_RPC_STATE SBX_PI_RPC_MODELS SBX_PI_RPC_STATUS SBX_RPC_REQUESTS
@@ -511,6 +512,9 @@ run_in() {
         SBX_TOOLCHAIN_FAIL="${SBX_TOOLCHAIN_FAIL:-}" \
         SBX_ASDF_RESOLVE="${SBX_ASDF_RESOLVE:-}" \
         SBX_EXEC_SLEEP="${SBX_EXEC_SLEEP:-0}" \
+        SBX_EXEC_CONSUME="${SBX_EXEC_CONSUME:-0}" \
+        SBX_EXEC_STDIN_LOG="${SBX_EXEC_STDIN_LOG:-}" \
+        SBX_HOME_FALLBACK_READ="${SBX_HOME_FALLBACK_READ:-}" \
         SBX_RM_FAIL="${SBX_RM_FAIL:-0}" \
         MULTICA_PI_SBX_KEEP="${MULTICA_PI_SBX_KEEP:-0}" \
         SBX_IMAGE_DIR="${SBX_IMAGE_DIR:-}" \
@@ -2277,6 +2281,35 @@ case_stream() {
     RUN_STDIN=$CASE/stdin MULTICA_TASK_ID=aaaaaaaa run_in "$HOME/work/repo"
     assert_status 0
     assert_out_contains "hello-stdin"
+
+    # The run's input is the agent's alone, and the fake can now take it: in the
+    # consuming mode an `env exec` the launcher issues without `-i` drains the
+    # caller's stdin, which is what the release met on the host. The workdir
+    # holds no checkout and declares nothing, so the fallback seed step is the
+    # one exec between `env create` and Pi -- and a launcher that hands it the
+    # run's input loses the first line before Pi reads it (spec 0009, D1).
+    new_case stream_preagent
+    mkdir -p "$HOME/work/tooling"
+    write_pin
+    printf 'hello-stdin\n' > "$CASE/stdin"
+    SBX_EXEC_CONSUME=1 SBX_EXEC_STDIN_LOG=$CASE/exec.stdin \
+    RUN_STDIN=$CASE/stdin SBX_TICKET=mir-334 MULTICA_TASK_ID=d1d1d1d1 \
+        run_in "$HOME/work/tooling"
+    assert_status 0
+    # The line Pi saw, never the redirect that was meant to carry it.
+    assert_out_contains "hello-stdin"
+    assert_err_contains "declarations: none"
+    # And the same run's execs, in the order it issued them: every exec before
+    # the agent is `closed` -- given no input at all -- and the agent's is the
+    # one that read it. A later pre-agent step that re-opens the stream fails
+    # here instead of shipping (D1).
+    if [ ! -s "$CASE/exec.stdin" ]; then
+        not_ok "the consuming mode recorded no exec: $(cat "$CASE/exec.stdin" 2>/dev/null)"
+    elif grep -v '^closed ' "$CASE/exec.stdin" | grep -v -F -e ' -- pi' -q; then
+        not_ok "an exec before the agent took the run's stdin: $(cat "$CASE/exec.stdin")"
+    else
+        ok "no exec before the agent was given the run's stdin"
+    fi
 }
 
 case_signal() {
@@ -4614,6 +4647,26 @@ EOF
     assert_exec_not_contains "golang system"
     assert_exec_not_contains "python system"
     assert_err_contains "declarations: $repo/.tool-versions (nodejs 26.12.0)"
+
+    # The readback is the assertion rather than the write: a file that does not
+    # read back as written stops the run before the preflight and the agent,
+    # naming the file, what it read and what it meant to write, and leaves no
+    # sandbox (spec 0009, D2/D4). The fake answers the seed step as a file
+    # holding something else would, in the shape a fresh task's workdir has.
+    new_case toolchains_fallback_readback
+    make_repo "$HOME/work/repo"
+    write_pin
+    write_layers
+    printf '#!/bin/sh\nexit 0\n' > "$HOME/work/repo/.multica/preflight"
+    SBX_HOME_FALLBACK_READ='nodejs system' MULTICA_TASK_ID=d2d2d2d2 \
+        run_in "$HOME/work/repo"
+    assert_status 1
+    assert_err_contains "/home/agent/.tool-versions did not read back as written"
+    assert_err_contains "it read 'nodejs system'"
+    assert_err_contains "this run meant to write 'nodejs system golang system python system'"
+    assert_sbx_contains "rm --force sbx-multica-sandbox-mir-334-d2d2d2d2"
+    assert_exec_not_contains ".multica/preflight"
+    assert_exec_not_contains " -- pi"
 
     # Several versions on one line are several pairs, as asdf reads them.
     new_case toolchains_multi
