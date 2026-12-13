@@ -91,13 +91,15 @@ The image carries no fallback `.tool-versions` either: the launcher writes
 `/home/agent/.tool-versions` per run, and only for a run that declares no
 toolchain anywhere (spec 0008, D4).
 
-What a run installs: exactly the `tool version` pairs its workdir's
-`.tool-versions` names, into the host cache mounted read-write at
-`/var/lib/sbx/asdf`. `ASDF_DATA_DIR` is that path and PATH begins with its
-`shims` directory, so an installed tool wins over the base template's. The run
-adds each plugin from the asdf index and asserts each install before the agent
-starts; a declaration it cannot satisfy fails the run, naming the tool and the
-version. The manager itself is the only toolchain the build installs.
+What a run installs: exactly the `tool version` pairs the declarations it can
+see name — the run root's `.tool-versions` and each checkout's under the workdir
+— into the host cache mounted read-write at `/var/lib/sbx/asdf`. `ASDF_DATA_DIR`
+is that path and PATH begins with its `shims` directory, so an installed tool
+wins over the base template's. The run adds each plugin from the asdf index,
+asserts each install, and asserts in the directory that declares it that the
+version which would run is one the file names, before the agent starts; a
+declaration it cannot satisfy fails the run, naming the tool and the version.
+The manager itself is the only toolchain the build installs.
 
 The image extends the pinned `docker/sandbox-templates:shell-docker` template
 (the engine-enabled variant). It carries the non-root `agent` user with
