@@ -457,6 +457,13 @@ manages). Its stdout and stderr stream to the run's log. A non-zero exit fails
 the run before Pi starts; the sandbox is removed and the launch exits non-zero.
 When it is absent, the launcher starts Pi directly and the agent takes over.
 
+> **Amended in place by [spec 0008](0008-the-run-starts-in-its-checkout.md).**
+> `<workdir>` in the command above is the run root: the workdir's own checkout,
+> the single checkout the workdir holds, or the workdir itself. The preflight is
+> looked for at the run root, which is what makes it the repository's in a
+> Multica shape, and the run's install reads the run root's and every checkout's
+> `.tool-versions` for the same reason.
+
 Installing a toolchain is not the preflight's step. The launcher installs and
 asserts every pair the workdir's `.tool-versions` declares before the preflight
 starts, so a preflight that needs a declared toolchain finds it on `PATH` and a
@@ -640,6 +647,13 @@ The run record is `$XDG_STATE_HOME/sbx/runs/<name>.json`: name, full task id,
 host PID, start time and overlay path, written before create and removed after
 `sbx rm`. A run record is stale when its PID is gone, it is older than 24 hours,
 or it names another sandbox.
+
+> **Amended in place by [spec 0008](0008-the-run-starts-in-its-checkout.md).**
+> The record carries two more fields than this list names: `run_root`, the
+> directory the session, the preflight and the install were placed in, and
+> `declarations`, each declaring file with the pairs it produced. Both are
+> written before create and removed with the record; neither is read by the
+> stale check.
 
 `bin/multica-pi-sbx gc [--dry-run]` is the sweep. It lists `sbx ls --json`,
 selects names matching `sbx-<repo-key>-<ticket>-<run8>`, and removes a sandbox

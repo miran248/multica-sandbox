@@ -109,6 +109,14 @@ that declares nothing, a shim left behind by an earlier run delegates to the
 image's binary. No version number goes into that file; the versions the image
 does assert and label are the base template's own (D7).
 
+> **Amended in place by [spec 0008](0008-the-run-starts-in-its-checkout.md).**
+> The decision stands — `system` is still what a repository that declares
+> nothing answers with, and the file still carries no version digit — and its
+> author moves. The image ships no such file; the launcher writes it per run,
+> and only for a run whose declaration set is empty. A run that declares
+> anything gets no fallback file at all, so `system` cannot answer where a
+> declaration exists.
+
 **D5 — rust comes from the index's `rust` plugin, run as it ships.** Its install
 is rustup-init with `--default-toolchain $ASDF_INSTALL_VERSION --profile
 default`, and its `exec-env` points `RUSTUP_HOME` and `CARGO_HOME` at the install
@@ -126,6 +134,17 @@ launcher reads `<workdir>/.tool-versions` on the host and, per pair:
 assertion. A failure removes the sandbox and exits naming the pair, so asdf's
 silent "declared but no plugin ⇒ exit 0" is unreachable. `--probe` and
 `--list-models` create no sandbox and take no part in it.
+
+> **Amended in place by [spec 0008](0008-the-run-starts-in-its-checkout.md).**
+> The file read is the run's declaration set, not one path: the run root's
+> `.tool-versions` and each checkout's under the workdir, each pair installed
+> once and each step run in the directory that declares it. Beside
+> `asdf where`, the run asserts that the version which would run is one the file
+> names — `asdf current` names the declaring file, with a version it declares —
+> and anything else fails the run, naming the file, the pinned version and what
+> answered. (`asdf which` is no part of it: it takes a command, not a tool; see
+> that spec's D3 amendment.) The order — after create, before the preflight and
+> the agent — is unchanged.
 
 **D7 — what leaves the image, and what leaves the launcher with it.** The Rust
 stage and its copies, `rustup component add`, pnpm in every form, the manifest's

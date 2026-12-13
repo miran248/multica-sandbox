@@ -79,7 +79,6 @@ version.
 | `/usr/local/bin/{terraform,wrangler,hcloud,scw,kubectl}` | the infrastructure CLIs |
 | `/usr/local/bin/asdf` | the toolchain manager, pinned; a run installs through it |
 | `/usr/local/bin/just` | the task runner, pinned |
-| `/home/agent/.tool-versions` | the fallback: `nodejs`, `golang` and `python` as `system`, no version |
 | `/var/lib/sbx/asdf` | the cache's guest path and the `shims` dir that leads PATH |
 | `/usr/local/go`, `/usr/bin/node`, Python | the base template's own tools, shadowed by asdf where a repository declares a version |
 | `/usr/bin/dockerd`, `/usr/bin/containerd`, `/usr/bin/runc` | the in-sandbox Docker Engine from the template |
@@ -88,14 +87,19 @@ version.
 The base template's tools arrive with the template, not with the build: the
 image asserts and labels their versions as the template's, never as a toolchain
 it installed, and asdf shadows them wherever a repository declares a version.
+The image carries no fallback `.tool-versions` either: the launcher writes
+`/home/agent/.tool-versions` per run, and only for a run that declares no
+toolchain anywhere (spec 0008, D4).
 
-What a run installs: exactly the `tool version` pairs its workdir's
-`.tool-versions` names, into the host cache mounted read-write at
-`/var/lib/sbx/asdf`. `ASDF_DATA_DIR` is that path and PATH begins with its
-`shims` directory, so an installed tool wins over the base template's. The run
-adds each plugin from the asdf index and asserts each install before the agent
-starts; a declaration it cannot satisfy fails the run, naming the tool and the
-version. The manager itself is the only toolchain the build installs.
+What a run installs: exactly the `tool version` pairs the declarations it can
+see name — the run root's `.tool-versions` and each checkout's under the workdir
+— into the host cache mounted read-write at `/var/lib/sbx/asdf`. `ASDF_DATA_DIR`
+is that path and PATH begins with its `shims` directory, so an installed tool
+wins over the base template's. The run adds each plugin from the asdf index,
+asserts each install, and asserts in the directory that declares it that the
+version which would run is one the file names, before the agent starts; a
+declaration it cannot satisfy fails the run, naming the tool and the version.
+The manager itself is the only toolchain the build installs.
 
 The image extends the pinned `docker/sandbox-templates:shell-docker` template
 (the engine-enabled variant). It carries the non-root `agent` user with
