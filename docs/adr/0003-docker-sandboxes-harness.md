@@ -80,14 +80,6 @@ state.
    `sbx env create`, then `sbx env exec -- pi "$@"`, then `sbx rm`. Pi and the
    in-image Multica CLI run inside; nothing runs the harness on the host. A
    sandbox belongs to a run, not to a ticket, a chat or an epic.
-   **Run-root revision.** The session, the preflight and the toolchain install
-   are placed in the run root — the workdir's own checkout, the single checkout
-   the workdir holds, or the workdir — and the install reads the run root's and
-   every checkout's `.tool-versions`, asserting that the version which would run
-   is one the file names. The mount stays the workdir, because a checkout lands
-   inside it after `env create`. The image ships no
-   `/home/agent/.tool-versions`; the launcher writes it for a run that declares
-   nothing and writes none for a run that declares anything.
 2. **The mount set is closed: four paths at their own absolute path, one at a
    fixed guest path.** The task workdir, `MULTICA_TASK_CONFIG_ROOT`, the session
    dir and the agent dir are mounted read-write at the same absolute path inside
@@ -631,3 +623,54 @@ would leave the derivation that cannot be reproduced. Two identities for one
 image means every reader has to know which half to trust, and the half that is
 reproducible is the version. A rebuild that deserves its own name is a commit
 that says so, and release-please turns it into the next version.
+
+## Run-root revision
+
+Revision 8, from [MIR-650](https://multica.ai/miran248/issues/MIR-650), where
+[spec 0008](../specs/0008-the-run-starts-in-its-checkout.md) carries the
+contract. It changes where a run's steps are placed and who writes the toolchain
+fallback, and nothing else: one sandbox per run, the closed mount set, the five
+scopes, the egress rule, the preflight's place in the run, the probes, the
+orphan sweep, the digest pin and the toolchain cache all stand as written.
+
+**The steps are placed in the run root.** The run root is the workdir's own
+checkout, the single checkout the workdir holds, or the workdir. The preflight
+and the toolchain install are placed in it, and so is the session: decision 1's
+`sbx env exec -- pi` gains `-w <run_root>`, because the shell opened at the run
+overlay's `workspace:` and that field names the workdir. Decision 2's mount set
+does not move — the workspace stays the workdir, because a checkout lands inside
+it after `env create` and the overlay cannot name a path that does not exist yet
+— so `-w` is the only carrier of the cwd, and it names a path inside a mount the
+sandbox already carries at its identical absolute path.
+
+**The declarations are the run's, and so is the fallback.** The install reads the
+run root's `.tool-versions` and every checkout's under the workdir, and asserts
+in each declaring directory that the version which would run is one the file
+names. The image ships no `/home/agent/.tool-versions`: the launcher writes it
+per run, and only for a run whose declaration set is empty, so `system` is the
+answer where nothing is declared and is unreachable where a declaration exists.
+The run record gains the two fields that make the result attributable, `run_root`
+and `declarations`.
+
+### Rejected alternative — a copy of the checkout's declaration at `$HOME`
+
+Making the workdir print the repository's version is the tempting half of the
+fix, and the copy is a second carrier: edit the checkout's file mid-run and the
+copy is stale, and the readback then names a file the repository never wrote.
+The launcher writes one declaration, the one it read, and nothing derived from it
+survives the run.
+
+### Rejected alternative — removing `system` outright
+
+It closes the silent answer in one line and breaks a repository that declares
+nothing, which spec 0005's fourth user story exists to keep working. The defect
+is not that `system` exists; it is that a run that declares something could still
+reach it. Moving the file's authorship to the launcher separates the two cases.
+
+### Rejected alternative — selecting the root from the project's resources
+
+`.multica/project/resources.json` names a project's repositories, is written by
+the runtime, and is not a contract this repository can hold a change to. It also
+answers the wrong question: it lists what the project holds, while the root is
+which checkout this run already has. Counting the checkouts the workdir holds
+reads the one fact the run owns.

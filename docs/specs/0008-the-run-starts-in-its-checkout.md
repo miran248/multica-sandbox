@@ -18,14 +18,19 @@ declaration. Measured in a live sandbox of this shape on 2026-12-12:
 | what | measurement |
 | --- | --- |
 | `node --version` in the workdir | `v22.22.1`, exit 0 — the base template's |
-| the checkout beside it declares | `nodejs 26.12.0` |
-| `asdf current nodejs` there | names `/home/agent/.tool-versions` as the source, `system` as the version |
+| `node --version` in the checkout beside it | `v26.12.0`, the version that checkout declares |
+| the checkout's `.tool-versions` | `nodejs 26.12.0` |
+| `asdf current nodejs` in the workdir | names `/home/agent/.tool-versions` as the source, `system` as the version |
 | the run's install reads | `<workdir>/.tool-versions`, which does not exist |
 
-Four facts compose it, and every one of them is the harness's own:
+Five facts compose it, and every one of them is the harness's own:
 
-- the session, the preflight and the install are placed with `-w <workdir>`
-  (`bin/multica-pi-sbx:1996`), so the shell opens where no repository is;
+- the preflight and the toolchain install are placed with `-w <workdir>`
+  (`bin/multica-pi-sbx:1996`, `run_in_sandbox`), so each reads the workdir's
+  file and looks for the workdir's `.multica/preflight`;
+- the session is placed nowhere: `exec_pi` runs `env exec -i --name <name>` with
+  no `-w` (`bin/multica-pi-sbx:1981`), so the shell opens at the run overlay's
+  `workspace:` (`bin/multica-pi-sbx:1805`), which is the workdir;
 - the install reads `<workdir>/.tool-versions` (`bin/multica-pi-sbx:2012`), so a
   checkout's declaration is never installed — whether the run resolves at all
   depends on an earlier run's hand-install into the shared host cache;
@@ -68,18 +73,22 @@ survives as the answer for a repository that declares no toolchain — spec 0005
 fourth user story — and is unreachable from a run that has a declaration to be
 mistaken for.
 
-Which file answers, in each shape the harness meets:
+Which file answers, in each shape this specification's A2 names:
 
 | where the probe runs | what answers | how the run learns it |
 | --- | --- | --- |
-| the run root, a run that declares nothing | the launcher's `/home/agent/.tool-versions`, `system` for `nodejs`, `golang`, `python` | the start line says no declaration was found; `asdf current` names that file |
-| the run root, a run that declares anything | no file, so asdf refuses and names the tool and `.tool-versions` | the refusal is the answer; a shim exits 126 rather than delegating |
-| a checkout under the run root | that checkout's own `.tool-versions`, the nearest file | `asdf current` names it; a version this run did not install is asdf's own refusal naming the tool and the file |
-| a directory that is neither | the run's home file, as the first two rows leave it | the same as the row above |
+| inside a checkout — the run root itself whenever the root is the checkout | that checkout's own `.tool-versions`, which D2 installed | `asdf current` names that file; a version this run could not install is asdf's own refusal naming the tool and the file |
+| the workdir, when it is the run root and it declares | the workdir's own `.tool-versions` | the same; `asdf current` names it |
+| the workdir, when it is the run root, declares nothing and holds no checkout — a task's first run | `/home/agent/.tool-versions`, written by the launcher: `system` for `nodejs`, `golang` and `python` | the start line says no declaration was found, and `asdf current` names that file |
+| the workdir, when it is the run root, declares nothing and holds checkouts | nothing at the workdir; each checkout's own file answers inside it | the start line names each checkout's file |
+| a directory that is neither | the run's `$HOME` file, exactly as the rows above leave it | the same file, or asdf's refusal naming the tool and `.tool-versions` when there is none |
 
-The image's fallback may name nothing there, because the image ships none: the
-only `system` file a run can reach is the one the launcher wrote for a run with
-no declaration.
+The image's fallback may name nothing in any of these, because the image ships
+none. `$HOME` holds a declaration in exactly one case — a run whose declaration
+set is empty, where it is the launcher's `system` file — and for every other run
+that file is absent, so a directory outside every declaration is asdf's refusal
+naming the tool and `.tool-versions`, and the base template's binary only where
+no shim exists at all (D7).
 
 The image and the launcher are host state, so the released change reaches a live
 sandbox only through the release's host step: rebuild and load the image, and
@@ -175,12 +184,14 @@ one that names a project's repositories rather than the ticket's).
 **D1 — one run root, resolved on the host, used by three steps.** The run root
 is, in order: the workdir itself when it is a Git work tree; the single
 directory directly under the workdir that is one (a `.git` entry, directory or
-file, excluding dot-directories); the workdir otherwise. The session, the
-preflight and the install are all placed in it. The run overlay's `workspace:`
-stays the workdir and the mount set is unchanged: the parent is the mount
-because the checkout lands inside it after `env create`, and `-w` names a path
-inside that mount, which the sandbox already carries at its identical absolute
-path.
+file, excluding dot-directories); the workdir otherwise. The preflight and the
+install are placed in it — `run_in_sandbox` takes the run root where it takes
+`<workdir>` today — and so is the session: `exec_pi` gains `-w <run_root>`,
+which it carries nowhere today, so that the shell stops opening at the overlay's
+`workspace:` just because that field names the workdir. The overlay's `workspace:` stays the
+workdir and the mount set is unchanged: the parent is the mount because the
+checkout lands inside it after `env create`, and `-w` names a path inside that
+mount, which the sandbox already carries at its identical absolute path.
 
 **D2 — the declaration set, not one file.** The set is the run root's
 `.tool-versions` and every checkout's, each read on the host, deduplicated by

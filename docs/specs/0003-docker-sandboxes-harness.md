@@ -648,6 +648,13 @@ host PID, start time and overlay path, written before create and removed after
 `sbx rm`. A run record is stale when its PID is gone, it is older than 24 hours,
 or it names another sandbox.
 
+> **Amended in place by [spec 0008](0008-the-run-starts-in-its-checkout.md).**
+> The record carries two more fields than this list names: `run_root`, the
+> directory the session, the preflight and the install were placed in, and
+> `declarations`, each declaring file with the pairs it produced. Both are
+> written before create and removed with the record; neither is read by the
+> stale check.
+
 `bin/multica-pi-sbx gc [--dry-run]` is the sweep. It lists `sbx ls --json`,
 selects names matching `sbx-<repo-key>-<ticket>-<run8>`, and removes a sandbox
 when its own run record is missing or stale, or when the sandbox is stopped. It

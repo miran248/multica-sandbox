@@ -108,6 +108,7 @@ writes `/home/agent/.tool-versions` naming each tool it carries as `system`
 that declares nothing, a shim left behind by an earlier run delegates to the
 image's binary. No version number goes into that file; the versions the image
 does assert and label are the base template's own (D7).
+
 > **Amended in place by [spec 0008](0008-the-run-starts-in-its-checkout.md).**
 > The decision stands — `system` is still what a repository that declares
 > nothing answers with, and the file still carries no version digit — and its
@@ -133,6 +134,7 @@ launcher reads `<workdir>/.tool-versions` on the host and, per pair:
 assertion. A failure removes the sandbox and exits naming the pair, so asdf's
 silent "declared but no plugin ⇒ exit 0" is unreachable. `--probe` and
 `--list-models` create no sandbox and take no part in it.
+
 > **Amended in place by [spec 0008](0008-the-run-starts-in-its-checkout.md).**
 > The file read is the run's declaration set, not one path: the run root's
 > `.tool-versions` and each checkout's under the workdir, each pair installed
