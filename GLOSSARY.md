@@ -50,13 +50,17 @@ per-run **sandbox**, and the `msbx` service box is retired.
   placeholder and one source. The launcher writes each placeholder into the run
   overlay and registers the entry on the run's sandbox alone.
 - **Preflight** — the optional `.multica/preflight` at a repository root. It
-  runs inside the sandbox after create and before Pi, from the task workdir,
-  and a non-zero exit fails the run.
+  runs inside the sandbox after create and before Pi, from the run root, and a
+  non-zero exit fails the run.
 - **Image pin** — the digest of the one locally built image, recorded in
   `image.json` and named by every run with `pullPolicy: never`. A tag is never
   the pin.
-- **Task workdir** — the checkout a run works in, mounted at its identical
-  absolute host path. It must be under `$HOME` and never under `~/projects`.
+- **Task workdir** — the directory the runtime hands a run, mounted at its
+  identical absolute host path. It must be under `$HOME` and never under
+  `~/projects`. It holds the run's checkouts rather than being one, so it is not
+  always the repository: the **run root** — where the shell, the preflight and
+  the toolchain install are placed — is the workdir when it is a checkout, the
+  single checkout it holds, else the workdir.
 - **Agent dir** — the persistent per-agent Pi home under
   `$XDG_STATE_HOME/sbx/agents/<agent-name>`, mounted at its identical host path
   and the only run data that survives a sandbox removal.

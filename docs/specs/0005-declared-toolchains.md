@@ -140,10 +140,11 @@ silent "declared but no plugin ⇒ exit 0" is unreachable. `--probe` and
 > `.tool-versions` and each checkout's under the workdir, each pair installed
 > once and each step run in the directory that declares it. Beside
 > `asdf where`, the run asserts that the version which would run is one the file
-> names — `asdf current` names the declaring file and `asdf which` resolves
-> inside a declared version's tree — and anything else fails the run, naming the
-> file, the pinned version and what answered. The order — after create, before
-> the preflight and the agent — is unchanged.
+> names — `asdf current` names the declaring file, with a version it declares —
+> and anything else fails the run, naming the file, the pinned version and what
+> answered. (`asdf which` is no part of it: it takes a command, not a tool; see
+> that spec's D3 amendment.) The order — after create, before the preflight and
+> the agent — is unchanged.
 
 **D7 — what leaves the image, and what leaves the launcher with it.** The Rust
 stage and its copies, `rustup component add`, pnpm in every form, the manifest's
