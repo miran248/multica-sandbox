@@ -29,7 +29,7 @@ Five facts compose it, and every one of them is the harness's own:
   (`bin/multica-pi-sbx:1996`, `run_in_sandbox`), so each reads the workdir's
   file and looks for the workdir's `.multica/preflight`;
 - the session is placed nowhere: `exec_pi` runs `env exec -i --name <name>` with
-  no `-w` (`bin/multica-pi-sbx:1981`), so the shell opens at the run overlay's
+  no `-w` (`bin/multica-pi-sbx:1982`), so the shell opens at the run overlay's
   `workspace:` (`bin/multica-pi-sbx:1805`), which is the workdir;
 - the install reads `<workdir>/.tool-versions` (`bin/multica-pi-sbx:2012`), so a
   checkout's declaration is never installed — whether the run resolves at all
@@ -80,7 +80,7 @@ Which file answers, in each shape this specification's A2 names:
 | inside a checkout — the run root itself whenever the root is the checkout | that checkout's own `.tool-versions`, which D2 installed | `asdf current` names that file; a version this run could not install is asdf's own refusal naming the tool and the file |
 | the workdir, when it is the run root and it declares | the workdir's own `.tool-versions` | the same; `asdf current` names it |
 | the workdir, when it is the run root, declares nothing and holds no checkout — a task's first run | `/home/agent/.tool-versions`, written by the launcher: `system` for `nodejs`, `golang` and `python` | the start line says no declaration was found, and `asdf current` names that file |
-| the workdir, when it is the run root, declares nothing and holds checkouts | nothing at the workdir; each checkout's own file answers inside it | the start line names each checkout's file |
+| the workdir, when it is the run root, declares nothing and holds checkouts | inside a declaring checkout, that checkout's own `.tool-versions`; at the workdir, nothing of its own — the launcher's `$HOME` file when no checkout declares | the start line names each checkout's file, or says no declaration was found |
 | a directory that is neither | the run's `$HOME` file, exactly as the rows above leave it | the same file, or asdf's refusal naming the tool and `.tool-versions` when there is none |
 
 The image's fallback may name nothing in any of these, because the image ships
