@@ -4,11 +4,12 @@ Status: accepted. Revision 9 (2026-12-13) makes the run's stdin and stdout the
 agent's alone and requires a pre-agent step's effect to be read back, as
 "Run-input revision" records. It rides
 [MIR-677](https://multica.ai/miran248/issues/MIR-677) and the contract is
-[spec 0009](../specs/0009-the-run-keeps-its-input.md). Revision 8 (2026-12-13) places a run's session, preflight and
-toolchain install in its checkout, and makes the toolchain fallback the
-launcher's per-run write rather than the image's, as "Run-root revision"
-records. It rides [MIR-650](https://multica.ai/miran248/issues/MIR-650) and the
-contract is [spec 0008](../specs/0008-the-run-starts-in-its-checkout.md).
+[spec 0009](../specs/0009-the-run-keeps-its-input.md). Revision 8 (2026-12-13)
+places a run's session, preflight and toolchain install in its checkout, and
+makes the toolchain fallback the launcher's per-run write rather than the
+image's, as "Run-root revision" records. It rides
+[MIR-650](https://multica.ai/miran248/issues/MIR-650) and the contract is
+[spec 0008](../specs/0008-the-run-starts-in-its-checkout.md).
 Revision 7 (2026-12-09) makes the image tag the repository
 version release-please owns — `sbx-pi:<version>` read from a committed file, with
 `next_image_tag`'s counter deleted — and requires every declared pin to be

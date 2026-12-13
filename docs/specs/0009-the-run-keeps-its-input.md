@@ -53,7 +53,7 @@ recorded on [MIR-674](https://multica.ai/miran248/issues/MIR-674) by the host's
 own run `01a270b7-ced0-7d2e-ab52-3e1799bd0a9f`:
 
 - `sbx-workdir-mir-674-a1b2c3d4`, a task workdir with no checkout: start line
-  `run root: …/task/workdir; declarations: none — the image's nodejs, golang and
+  `run root: …/task/workdir; declarations: none -- the image's nodejs, golang and
   python answer as system`, and Pi ran `pwd`, `node --version`, `asdf current`,
   `git clone`;
 - `sbx-workdir-mir-674-e5f6a7b8`, the same workdir once it held a checkout: start
@@ -253,8 +253,12 @@ released commit and pinned by the digest the build asserts — never by re-taggi
 the same commit. The pin is then read back: its `pi_version` must be what that
 build wrote, not what the revert left. The rollback's own artifacts stay where
 they are until a daemon-started run reaches `first_output_received` and finishes
-a turn; the re-pin is the step after that run, and the record it came from is
-`~/.config/sbx/rollback/image.json`.
+a turn: the launcher it restored,
+`~/bin/multica-pi-sbx.pre-mir674-8f67c59`; the kept 1.8.0 pair,
+`~/bin/multica-pi-sbx.new-1.8.0-20261213-2255` and
+`~/.local/state/sbx/image.json.new-1.8.0-20261213-2255`; and the record it came
+from, `~/.config/sbx/rollback/image.json`. The re-pin is the step after that
+run, and it is taken from that record.
 
 **D7 — what the harness cannot see.** The daemon's stream is the platform's: the
 launcher passes it and never parses it, so a frame the daemon does not send, or
