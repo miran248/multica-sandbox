@@ -233,6 +233,16 @@ anything has no such file, so `system` is reachable only where no declaration
 exists to be mistaken for it; inside a checkout the checkout's file is nearer
 anyway and wins.
 
+> **Amended in place by [MIR-677](https://multica.ai/miran248/issues/MIR-677),
+> whose contract is
+> [spec 0009](0009-the-run-keeps-its-input.md).** The file this decision writes
+> is read back in the same sandbox and compared with what the run intended —
+> the three versionless lines, or nothing at all. A file that does not read back
+> as written removes the sandbox and stops the run before the preflight and the
+> agent, naming `/home/agent/.tool-versions`, the content it meant to write and
+> the content it read (spec 0009 D2). The write, the shapes it answers and the
+> declaration set it is derived from stand as written above.
+
 **D5 — the run is told, once, and the record carries it.** Before the preflight
 the launcher prints one line: `run root: <path>; declarations: <file>
 (nodejs 26.12.0), <file> (shellcheck 0.10.0)`, or `declarations: none — the

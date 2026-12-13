@@ -1,6 +1,10 @@
 # 0003 — One Docker Sandbox per run, Pi inside, and the `msbx` box retired
 
-Status: accepted. Revision 8 (2026-12-13) places a run's session, preflight and
+Status: accepted. Revision 9 (2026-12-13) makes the run's stdin and stdout the
+agent's alone and requires a pre-agent step's effect to be read back, as
+"Run-input revision" records. It rides
+[MIR-677](https://multica.ai/miran248/issues/MIR-677) and the contract is
+[spec 0009](../specs/0009-the-run-keeps-its-input.md). Revision 8 (2026-12-13) places a run's session, preflight and
 toolchain install in its checkout, and makes the toolchain fallback the
 launcher's per-run write rather than the image's, as "Run-root revision"
 records. It rides [MIR-650](https://multica.ai/miran248/issues/MIR-650) and the
@@ -674,3 +678,43 @@ the runtime, and is not a contract this repository can hold a change to. It also
 answers the wrong question: it lists what the project holds, while the root is
 which checkout this run already has. Counting the checkouts the workdir holds
 reads the one fact the run owns.
+
+## Run-input revision
+
+Revision 9, from [MIR-677](https://multica.ai/miran248/issues/MIR-677), where
+[spec 0009](../specs/0009-the-run-keeps-its-input.md) carries the contract. It
+changes which step owns the run's streams, and what a preparation step owes when
+it cannot do what it claims, and nothing else: one sandbox per run, the closed
+mount set, the five scopes, the run root, the declaration set, the per-run
+fallback's authorship, the egress rule, the probes, the orphan sweep, the digest
+pin and the toolchain cache all stand as written.
+
+**The run's streams belong to the agent.** Decision 2's exec is the only place
+the run's stdin and stdout are opened. Every pre-agent step — the preflight, the
+fallback's write, the toolchain install, its assertion — carries its own closed
+stdin and sends its output to the launcher's stderr, because a daemon-started run
+hands Pi its work over stdin and reads the run's stdout: a step that shares
+either takes the run's first frame or writes into the stream the daemon parses.
+The release that added the first such step in this shape stopped every
+daemon-started run, so the rule is structural: the one function every pre-agent
+step goes through owns it, and a step added later inherits it.
+
+**A preparation step states its effect, or the run refuses.** The fallback file
+is read back after it is written and compared with what the run intended; a step
+that cannot do what it claims removes the sandbox and exits before Pi, naming the
+step, the file it read and what it read. The idle watchdog is the daemon's last
+resort, never the harness's diagnostic.
+
+### Rejected alternative — a wrapper that buffers the run's stdin
+
+Replaying the run's input from a buffer in front of Pi would make the run start
+while hiding the defect: a second reader of the stream, a delay before the first
+turn, and no step left to name when the next frame goes missing. The stream is
+the agent's, and a step that needs one takes its own.
+
+### Rejected alternative — a watchdog in the launcher
+
+By the time Pi is waiting, the launcher has exec'd and holds no stream. The only
+process that can see the silence is the daemon, whose idle watchdog is the
+platform's; a harness that killed its own exec would be a second, disagreeing
+timeout.
