@@ -1,6 +1,11 @@
 # 0003 — One Docker Sandbox per run, Pi inside, and the `msbx` box retired
 
-Status: accepted. Revision 7 (2026-12-09) makes the image tag the repository
+Status: accepted. Revision 8 (2026-12-13) places a run's session, preflight and
+toolchain install in its checkout, and makes the toolchain fallback the
+launcher's per-run write rather than the image's, as "Run-root revision"
+records. It rides [MIR-650](https://multica.ai/miran248/issues/MIR-650) and the
+contract is [spec 0008](../specs/0008-the-run-starts-in-its-checkout.md).
+Revision 7 (2026-12-09) makes the image tag the repository
 version release-please owns — `sbx-pi:<version>` read from a committed file, with
 `next_image_tag`'s counter deleted — and requires every declared pin to be
 asserted at build time, as "Version revision" records. It rides
@@ -75,6 +80,14 @@ state.
    `sbx env create`, then `sbx env exec -- pi "$@"`, then `sbx rm`. Pi and the
    in-image Multica CLI run inside; nothing runs the harness on the host. A
    sandbox belongs to a run, not to a ticket, a chat or an epic.
+   **Run-root revision.** The session, the preflight and the toolchain install
+   are placed in the run root — the workdir's own checkout, the single checkout
+   the workdir holds, or the workdir — and the install reads the run root's and
+   every checkout's `.tool-versions`, asserting that the version which would run
+   is one the file names. The mount stays the workdir, because a checkout lands
+   inside it after `env create`. The image ships no
+   `/home/agent/.tool-versions`; the launcher writes it for a run that declares
+   nothing and writes none for a run that declares anything.
 2. **The mount set is closed: four paths at their own absolute path, one at a
    fixed guest path.** The task workdir, `MULTICA_TASK_CONFIG_ROOT`, the session
    dir and the agent dir are mounted read-write at the same absolute path inside

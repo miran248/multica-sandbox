@@ -457,6 +457,13 @@ manages). Its stdout and stderr stream to the run's log. A non-zero exit fails
 the run before Pi starts; the sandbox is removed and the launch exits non-zero.
 When it is absent, the launcher starts Pi directly and the agent takes over.
 
+> **Amended in place by [spec 0008](0008-the-run-starts-in-its-checkout.md).**
+> `<workdir>` in the command above is the run root: the workdir's own checkout,
+> the single checkout the workdir holds, or the workdir itself. The preflight is
+> looked for at the run root, which is what makes it the repository's in a
+> Multica shape, and the run's install reads the run root's and every checkout's
+> `.tool-versions` for the same reason.
+
 Installing a toolchain is not the preflight's step. The launcher installs and
 asserts every pair the workdir's `.tool-versions` declares before the preflight
 starts, so a preflight that needs a declared toolchain finds it on `PATH` and a
