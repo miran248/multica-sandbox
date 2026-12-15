@@ -89,8 +89,9 @@ decision: [ADR 0007](docs/adr/0007-the-task-local-checkout.md).
 
 ## The git identity a run commits with
 
-The launcher resolves it and the entrypoint writes it; a run never sets one
-(spec 0003's eleventh amendment, [ADR 0010](docs/adr/0010-the-run-commits-as-the-account.md)).
+The launcher resolves it and the entrypoint writes it into git config and exports
+it to the environment; a run never sets one (spec 0003's eleventh amendment,
+[ADR 0010](docs/adr/0010-the-run-commits-as-the-account.md)).
 
 - **Precedence**: `SBX_GIT_NAME`/`SBX_GIT_EMAIL` (a run by hand, and the tests),
   else `multica user profile get`'s `git_name`/`git_email`, else the host's
@@ -98,7 +99,9 @@ The launcher resolves it and the entrypoint writes it; a run never sets one
   `resolve_git_identity` in `bin/multica-pi-sbx` is the only resolver.
 - **One writer**: the overlay carries `SBX_GIT_NAME`/`SBX_GIT_EMAIL`, and
   `image/entrypoint.sh` writes `git config --global user.name`/`user.email` in
-  the sandbox before Pi starts. No other file writes a git identity.
+  the sandbox and exports `GIT_AUTHOR_NAME`, `GIT_AUTHOR_EMAIL`,
+  `GIT_COMMITTER_NAME` and `GIT_COMMITTER_EMAIL` from the same pair before Pi
+  starts. No other file writes a git identity.
 - **Absence starts the run**: no identity resolved emits nothing and the
   entrypoint says so on stderr. The launcher must not refuse over it.
 - **Trap — a run that sets one reintroduces the defect.** `git config user.*` in
@@ -109,7 +112,9 @@ The launcher resolves it and the entrypoint writes it; a run never sets one
   merge failed with `Committer identity unknown`.
 - **The check**: `tests/run.sh`'s `case_git_identity` pins the four precedence
   steps and the absent case; `tests/image.sh` drives the real entrypoint and
-  asserts the written rows, and the absent case's stderr line.
+  asserts the written rows, the four exported values, the absent case's stderr
+  line, and its regression commits through `git -c user.*` asserting the
+  resolved author and committer.
 
 ## The shell a run gets
 

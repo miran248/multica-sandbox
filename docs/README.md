@@ -19,7 +19,8 @@
   resolves to a session key, not a ticket, and exports nothing. It also resolves
   the run's git identity — the profile's git fields, else the host's global git
   config, else the profile's name and address — and the entrypoint writes it
-  into the sandbox's config, so no run sets one (spec 0003's eleventh
+  into the sandbox's config and exports the four standard Git identity
+  variables from it before Pi starts, so no run sets one (spec 0003's eleventh
   amendment, [ADR 0010](adr/0010-the-run-commits-as-the-account.md)).
 - Image: [image/README.md](../image/README.md) — the one locally built image
   and `image/manifest.json`, its only version source.
