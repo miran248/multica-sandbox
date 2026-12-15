@@ -448,29 +448,114 @@ check "the current digest keeps an extension the dir grew itself" \
 
 # ---------------------------------------------------------------------------
 # The git identity: the launcher resolves it, the entrypoint writes it where git
-# reads it, and no run has to invent one.
+# reads it and exports the four standard variables before Pi starts, and no run
+# has to invent one.
 # ---------------------------------------------------------------------------
+
+# The fixture Pi records the four identity variables as it sees them; `unset`
+# means the variable was absent, so an exported empty value cannot pass as an
+# absent identity. With FIXTURE_COMMIT_REPO set it also makes the override
+# commit the regression asserts.
+GIT_PI=$WORK/pi-git/pi
+mkdir -p "$WORK/pi-git"
+cat > "$GIT_PI" <<'EOF'
+#!/bin/sh
+{
+    if [ "${GIT_AUTHOR_NAME+x}" = x ]; then
+        printf 'GIT_AUTHOR_NAME=set:%s\n' "$GIT_AUTHOR_NAME"
+    else
+        printf 'GIT_AUTHOR_NAME=unset\n'
+    fi
+    if [ "${GIT_AUTHOR_EMAIL+x}" = x ]; then
+        printf 'GIT_AUTHOR_EMAIL=set:%s\n' "$GIT_AUTHOR_EMAIL"
+    else
+        printf 'GIT_AUTHOR_EMAIL=unset\n'
+    fi
+    if [ "${GIT_COMMITTER_NAME+x}" = x ]; then
+        printf 'GIT_COMMITTER_NAME=set:%s\n' "$GIT_COMMITTER_NAME"
+    else
+        printf 'GIT_COMMITTER_NAME=unset\n'
+    fi
+    if [ "${GIT_COMMITTER_EMAIL+x}" = x ]; then
+        printf 'GIT_COMMITTER_EMAIL=set:%s\n' "$GIT_COMMITTER_EMAIL"
+    else
+        printf 'GIT_COMMITTER_EMAIL=unset\n'
+    fi
+} > "$FIXTURE_ENV_FILE"
+if [ -n "${FIXTURE_COMMIT_REPO:-}" ]; then
+    cd "$FIXTURE_COMMIT_REPO" || exit 1
+    printf 'fixture\n' > fixture.txt
+    git add fixture.txt
+    git -c user.name=planner -c user.email=planner@multica.local commit -m fixture >/dev/null
+fi
+exit 0
+EOF
+chmod 0755 "$GIT_PI"
 
 GIT_HOME=$WORK/home-git
 mkdir -p "$GIT_HOME"
-HOME=$GIT_HOME SBX_PI_BIN=$WORK/pi/pi \
+GIT_ENV=$WORK/git-env.out
+env -u GIT_AUTHOR_NAME -u GIT_AUTHOR_EMAIL \
+    -u GIT_COMMITTER_NAME -u GIT_COMMITTER_EMAIL \
+    HOME="$GIT_HOME" SBX_PI_BIN="$GIT_PI" \
     SBX_GIT_NAME="Miran" SBX_GIT_EMAIL="miran@248.sh" \
+    FIXTURE_ENV_FILE="$GIT_ENV" \
     "$ENTRYPOINT" --version > /dev/null 2>&1
 check "the entrypoint writes the run's git name" \
     test "$(git config --file "$GIT_HOME/.gitconfig" user.name)" = "Miran"
 check "the entrypoint writes the run's git email" \
     test "$(git config --file "$GIT_HOME/.gitconfig" user.email)" = "miran@248.sh"
+check "the entrypoint exports the author name" \
+    grep -Fxq 'GIT_AUTHOR_NAME=set:Miran' "$GIT_ENV"
+check "the entrypoint exports the author email" \
+    grep -Fxq 'GIT_AUTHOR_EMAIL=set:miran@248.sh' "$GIT_ENV"
+check "the entrypoint exports the committer name" \
+    grep -Fxq 'GIT_COMMITTER_NAME=set:Miran' "$GIT_ENV"
+check "the entrypoint exports the committer email" \
+    grep -Fxq 'GIT_COMMITTER_EMAIL=set:miran@248.sh' "$GIT_ENV"
+
+COMMIT_HOME=$WORK/home-commit
+COMMIT_REPO=$WORK/commit-repo
+mkdir -p "$COMMIT_HOME" "$COMMIT_REPO"
+git init -q "$COMMIT_REPO"
+env -u GIT_AUTHOR_NAME -u GIT_AUTHOR_EMAIL \
+    -u GIT_COMMITTER_NAME -u GIT_COMMITTER_EMAIL \
+    HOME="$COMMIT_HOME" SBX_PI_BIN="$GIT_PI" \
+    SBX_GIT_NAME="Miran" SBX_GIT_EMAIL="miran@248.sh" \
+    FIXTURE_ENV_FILE="$WORK/commit-env.out" \
+    FIXTURE_COMMIT_REPO="$COMMIT_REPO" \
+    "$ENTRYPOINT" --version > /dev/null 2>&1
+check "a git -c override commit keeps the resolved author" \
+    test "$(git -C "$COMMIT_REPO" log -1 --format='%an <%ae>')" = "Miran <miran@248.sh>"
+check "a git -c override commit keeps the resolved committer" \
+    test "$(git -C "$COMMIT_REPO" log -1 --format='%cn <%ce>')" = "Miran <miran@248.sh>"
 
 BARE_HOME=$WORK/home-no-git
 mkdir -p "$BARE_HOME"
-HOME=$BARE_HOME SBX_PI_BIN=$WORK/pi/pi "$ENTRYPOINT" --version \
-    > /dev/null 2> "$WORK/no-git.err"
+ABSENT_ENV=$WORK/no-git.env
+env -u SBX_GIT_NAME -u SBX_GIT_EMAIL \
+    -u GIT_AUTHOR_NAME -u GIT_AUTHOR_EMAIL \
+    -u GIT_COMMITTER_NAME -u GIT_COMMITTER_EMAIL \
+    HOME="$BARE_HOME" SBX_PI_BIN="$GIT_PI" \
+    FIXTURE_ENV_FILE="$ABSENT_ENV" \
+    "$ENTRYPOINT" --version > /dev/null 2> "$WORK/no-git.err"
 check "an absent identity writes no git name" \
     test -z "$(git config --file "$BARE_HOME/.gitconfig" user.name 2>/dev/null)"
 check "an absent identity writes no git email" \
     test -z "$(git config --file "$BARE_HOME/.gitconfig" user.email 2>/dev/null)"
 check "an absent identity is reported rather than invented" \
     grep -Fq 'no git identity' "$WORK/no-git.err"
+check "an absent identity exports no author name" \
+    grep -Fxq 'GIT_AUTHOR_NAME=unset' "$ABSENT_ENV"
+check "an absent identity exports no author email" \
+    grep -Fxq 'GIT_AUTHOR_EMAIL=unset' "$ABSENT_ENV"
+check "an absent identity exports no committer name" \
+    grep -Fxq 'GIT_COMMITTER_NAME=unset' "$ABSENT_ENV"
+check "an absent identity exports no committer email" \
+    grep -Fxq 'GIT_COMMITTER_EMAIL=unset' "$ABSENT_ENV"
+printf '%s\n' 'sbx-entrypoint: the launcher resolved no git identity; a run must not set its own' > "$WORK/want-no-git.err"
+check "an absent identity keeps the warning byte-identical" \
+    cmp -s "$WORK/no-git.err" "$WORK/want-no-git.err"
 
 printf '# %s passed, %s failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]
