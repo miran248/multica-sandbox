@@ -1,6 +1,7 @@
 # 0010 — The run commits as the account, resolved host-side
 
-- Status: Accepted, 2026-12-12 (directed by miran)
+- Status: Accepted, 2026-12-12 (directed by miran); amended in place by [spec
+  0010](../specs/0010-the-run-identity-beats-config-overrides.md) on 2026-12-15
 - Supersedes: nothing
 
 ## Context
@@ -33,7 +34,10 @@ and a hard failure in one afternoon.
   `git_name`/`git_email`, then the host's global git config, then the profile's
   `name`/`email`. The launcher emits `SBX_GIT_NAME`/`SBX_GIT_EMAIL` into the run
   overlay; `image/entrypoint.sh` writes `git config --global user.name` and
-  `user.email` in the sandbox before Pi starts.
+  `user.email` in the sandbox before Pi starts, and exports `GIT_AUTHOR_NAME`,
+  `GIT_AUTHOR_EMAIL`, `GIT_COMMITTER_NAME` and `GIT_COMMITTER_EMAIL` from the
+  same pair before it execs Pi, so the environment outranks a per-command config
+  override while the config remains the fallback for tools that read it.
 - **Absence starts the run.** No identity resolved emits nothing and the
   entrypoint says so on stderr; the launcher takes no run offline over a field a
   project may not have set.
@@ -60,7 +64,8 @@ and a hard failure in one afternoon.
 ## Consequences
 
 - A run's commits carry the account's name and address without the run doing
-  anything, and the entrypoint's line is the only write.
+  anything; the entrypoint's config write and its four exported variables are
+  the only writes, and the exports outrank a `git -c user.*` override.
 - The host's global git config now reaches a sandbox as data. It was already
   the account's own value, and nothing else from `$HOME` is mounted.
 - `AGENTS.md` carries the trap and the check is `case_git_identity` in
@@ -68,3 +73,16 @@ and a hard failure in one afternoon.
 - Commits that already carry a made-up author stay as they are: a co-author
   trailer is not authorship, and rewriting a released branch is worse than the
   record.
+
+## Amendment — the exported identity beats a per-command config override
+
+Amended in place by [spec
+0010](../specs/0010-the-run-identity-beats-config-overrides.md)
+([MIR-860](https://multica.ai/miran248/issues/MIR-860)). The entrypoint still
+writes the global config, and before it execs Pi it also exports
+`GIT_AUTHOR_NAME`, `GIT_AUTHOR_EMAIL`, `GIT_COMMITTER_NAME` and
+`GIT_COMMITTER_EMAIL` from `SBX_GIT_NAME`/`SBX_GIT_EMAIL`. Git reads the
+environment before every config scope, so a run's `git -c user.*` can no longer
+replace the account's pair. An absent identity exports none of the four and
+keeps its stderr line. No wrapper, hook, alias or `--author` blocker is added,
+and the resolver, the precedence and the `SBX_GIT_*` names stand as written.

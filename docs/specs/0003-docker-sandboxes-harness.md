@@ -3229,8 +3229,11 @@ written before the agent starts.
   and `email`, which always exist.
 - **One writer, the entrypoint.** The launcher emits `SBX_GIT_NAME` and
   `SBX_GIT_EMAIL` into the run overlay; `image/entrypoint.sh` writes them with
-  `git config --global user.name` / `user.email` in the sandbox. One place
-  reads the account, one place writes the config, and a run reads neither.
+  `git config --global user.name` / `user.email` in the sandbox and exports
+  `GIT_AUTHOR_NAME`, `GIT_AUTHOR_EMAIL`, `GIT_COMMITTER_NAME` and
+  `GIT_COMMITTER_EMAIL` from the same pair before it execs Pi (spec 0010). One
+  place reads the account, one place writes both mechanisms, and a run reads
+  neither.
 - **Absence is not a refusal.** The run still starts with no identity emitted;
   the entrypoint says so on stderr. A launcher that refused here would take the
   whole harness offline over a field a project may not have set.
@@ -3254,5 +3257,14 @@ written before the agent starts.
 `tests/run.sh` (`case_git_identity`) pins the four precedence steps and the
 absent case against a fixture host `~/.gitconfig` and a fake `multica user
 profile get`; `tests/image.sh` drives the real entrypoint and asserts the
-written `user.name`/`user.email`, and that an absent identity writes neither and
-says so.
+written `user.name`/`user.email`, the four exported values, and that an absent
+identity writes neither and says so. Its regression commits through
+`git -c user.*` and asserts the resolved author and committer, failing when the
+exports are removed (spec 0010).
+
+Amended in place by [spec 0010](0010-the-run-identity-beats-config-overrides.md)
+([MIR-860](https://multica.ai/miran248/issues/MIR-860)): the entrypoint exports
+the four standard Git identity variables before it execs Pi, so the account's
+pair outranks a `git -c user.*` or worktree config override, and keeps the
+global config write as the fallback. The resolver, the precedence and the
+`SBX_GIT_*` names above are unchanged.
