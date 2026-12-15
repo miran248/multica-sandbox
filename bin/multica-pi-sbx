@@ -77,6 +77,7 @@ note() {
 
 die() {
     printf '%s: %s\n' "$NAME" "$*" >&2
+    cleanup_staged_extensions 2>/dev/null || :
     exit 1
 }
 
@@ -859,6 +860,108 @@ extract_session() {
         esac
         prev=$arg
     done
+}
+
+# cleanup_staged_extensions removes the extension copies stage_extension_args
+# placed in the mount set, and their list under RUN_DIR.
+cleanup_staged_extensions() {
+    cse_file=${RUN_DIR:-}/extensions
+    [ -n "${RUN_DIR:-}" ] || return 0
+    [ -f "$cse_file" ] || return 0
+    while IFS= read -r cse_path; do
+        [ -n "$cse_path" ] || continue
+        rm -f "$cse_path" || :
+        rmdir "$(dirname "$cse_path")" 2>/dev/null || :
+    done < "$cse_file"
+    rm -f "$cse_file" || :
+}
+
+# stage_extension_file prints the path to hand Pi inside the sandbox for one
+# --extension value: the value itself when it is not a host file outside the
+# mount set, and a private copy under the task config root (else the agent dir)
+# when it is. The copy is recorded in RUN_DIR/extensions for removal at the end
+# of the run.
+stage_extension_file() {
+    sef_path=$1
+    sef_index=$2
+    case "$sef_path" in
+        /*) ;;
+        *) printf '%s' "$sef_path"; return 0 ;;
+    esac
+    [ -f "$sef_path" ] || { printf '%s' "$sef_path"; return 0; }
+    for sef_root in "$workdir" "$CONFIG_MOUNT" "$SESSION_DIR" "$AGENT_DIR"; do
+        [ -n "$sef_root" ] || continue
+        case "$sef_path" in
+            "$sef_root"/*) printf '%s' "$sef_path"; return 0 ;;
+        esac
+    done
+    sef_base=${CONFIG_MOUNT:-}
+    if [ -z "$sef_base" ]; then
+        sef_base=${AGENT_DIR:-}
+    fi
+    [ -n "$sef_base" ] || { printf '%s' "$sef_path"; return 0; }
+    sef_dir=$sef_base/.multica-pi-mcp
+    mkdir -p "$sef_dir" || return 1
+    chmod 700 "$sef_dir" || return 1
+    sef_dest=$sef_dir/$SANDBOX-$sef_index-$(basename "$sef_path")
+    cp "$sef_path" "$sef_dest" || return 1
+    chmod 600 "$sef_dest" || return 1
+    printf '%s\n' "$sef_dest" >> "$RUN_DIR/extensions" || return 1
+    printf '%s' "$sef_dest"
+}
+
+# stage_extension_args rewrites the run's argv so every --extension value that
+# names a host file outside the closed mount set points at its staged copy
+# instead. The daemon writes Pi's managed MCP extension under its own host
+# TMPDIR, which the sandbox does not mount, so Pi exits at startup because the
+# extension path does not exist. Staging into the task config root (or the agent
+# dir) adds no mount row and lets the managed extension load unchanged. Values
+# already inside the mount set, relative paths and paths with no host file pass
+# through untouched.
+stage_extension_args() {
+    sea_has=0
+    for sea_arg in "$@"; do
+        case "$sea_arg" in
+            --extension|--extension=*) sea_has=1 ;;
+        esac
+    done
+    [ "$sea_has" = 1 ] || return 0
+    sea_quoted=
+    sea_expect=0
+    sea_index=0
+    for sea_arg in "$@"; do
+        if [ "$sea_expect" = 1 ]; then
+            sea_expect=0
+            if ! sea_rewritten=$(stage_extension_file "$sea_arg" "$sea_index"); then
+                cleanup_staged_extensions
+                return 1
+            fi
+            sea_quoted="$sea_quoted $(env_shell_quote --extension) $(env_shell_quote "$sea_rewritten")"
+            sea_index=$((sea_index + 1))
+            continue
+        fi
+        case "$sea_arg" in
+            --extension)
+                sea_expect=1
+                ;;
+            --extension=*)
+                sea_value=${sea_arg#--extension=}
+                if ! sea_rewritten=$(stage_extension_file "$sea_value" "$sea_index"); then
+                    cleanup_staged_extensions
+                    return 1
+                fi
+                sea_quoted="$sea_quoted $(env_shell_quote --extension) $(env_shell_quote "$sea_rewritten")"
+                sea_index=$((sea_index + 1))
+                ;;
+            *)
+                sea_quoted="$sea_quoted $(env_shell_quote "$sea_arg")"
+                ;;
+        esac
+    done
+    if [ "$sea_expect" = 1 ]; then
+        sea_quoted="$sea_quoted $(env_shell_quote --extension)"
+    fi
+    printf '%s' "$sea_quoted"
 }
 
 # resolve_ticket prints the ticket key, SEP-separated from the marker issue's
@@ -1943,6 +2046,7 @@ remove_sandbox() {
     remove_recorded_secrets "$SANDBOX"
     sbx rm --force "$SANDBOX" >/dev/null 2>&1 || note "could not remove sandbox $SANDBOX"
     rm -f "$RECORD"
+    cleanup_staged_extensions
     rm -rf "$RUN_DIR"
 }
 
@@ -2500,6 +2604,17 @@ cmd_run() {
     mkdir -p "$RUN_DIR"
     chmod 700 "$RUN_DIR"
     declarations "$DECLARATIONS_FILE"
+
+    # Host-side --extension files (the daemon's managed MCP extension) are
+    # staged into the mount set before the sandbox exists, so Pi can load them.
+    if sea_quoted=$(stage_extension_args "$@"); then
+        if [ -n "$sea_quoted" ]; then
+            eval "set -- $sea_quoted"
+        fi
+    else
+        cleanup_staged_extensions
+        die "could not stage the run's --extension arguments into the mount set"
+    fi
 
     write_overlay
     write_record

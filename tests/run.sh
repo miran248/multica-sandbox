@@ -4109,6 +4109,50 @@ case_mounts() {
     assert_overlay_mount "$HOME/.cache/sbx/asdf" /var/lib/sbx/asdf
 }
 
+# Pi's managed MCP extension is written by the daemon under the host TMPDIR,
+# which is outside the sandbox's closed mount set. The launcher stages such a
+# host --extension file into the task config root and rewrites the argument,
+# while files already inside the mount set and paths with no host file pass
+# through untouched.
+case_extension_args() {
+    new_case extension_args
+    make_repo "$HOME/work/repo"
+    write_pin
+    write_layers
+    mkdir -p "$CASE/configroot" "$CASE/hosttmp/multica-pi-mcp-1234"
+    configroot=$(cd "$CASE/configroot" && pwd -P)
+    ext=$CASE/hosttmp/multica-pi-mcp-1234/mcp-extension.mjs
+    printf '%s\n' 'export default function (pi) {}' > "$ext"
+    inside=$configroot/inside.mjs
+    printf '%s\n' '// already mounted' > "$inside"
+
+    MULTICA_PI_SBX_KEEP=1 MULTICA_TASK_CONFIG_ROOT=$configroot \
+    MULTICA_TASK_ID=abcd1234-0000-1111 \
+        run_in "$HOME/work/repo" \
+        --extension "$ext" \
+        --extension="$inside" \
+        --extension missing-relative.mjs \
+        --extension "$CASE/missing-host.mjs" \
+        --model deepseek/deepseek-v4-flash
+    assert_status 0
+    staged=$configroot/.multica-pi-mcp/sbx-multica-sandbox-mir-334-00001111-0-mcp-extension.mjs
+    assert_file_exists "$staged"
+    assert_file_contains "$staged" 'export default function (pi) {}'
+    assert_exec_contains "--extension $staged"
+    assert_exec_not_contains "--extension $ext"
+    assert_exec_contains "--extension $inside"
+    assert_exec_contains "--extension missing-relative.mjs"
+    assert_exec_contains "--extension $CASE/missing-host.mjs"
+
+    MULTICA_TASK_CONFIG_ROOT=$configroot \
+    MULTICA_TASK_ID=abcd1234-0000-2222 \
+        run_in "$HOME/work/repo" --extension "$ext"
+    assert_status 0
+    staged2=$configroot/.multica-pi-mcp/sbx-multica-sandbox-mir-334-00002222-0-mcp-extension.mjs
+    assert_exec_contains "--extension $staged2"
+    assert_file_absent "$staged2"
+}
+
 # The checkout a run is handed is task-local over a read-only cache (MIR-470,
 # spec 0003's fourth amendment, ADR 0007). The fixture is the daemon's shape -- a
 # bare cache with a branch and its origin, plus a linked worktree -- and Git runs
@@ -5287,6 +5331,7 @@ case_project_refusals
 case_environment_failures
 case_credentials
 case_mounts
+case_extension_args
 case_task_local_checkout
 case_checkout_continuity
 case_checkout_mode_env
