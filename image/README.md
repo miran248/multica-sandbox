@@ -129,9 +129,11 @@ image rebuild.
    output open after Pi exits.
 4. Run `gh auth setup-git` when `GH_TOKEN` is present, so HTTPS remotes push.
 5. Write the run's git identity into the sandbox's global git config from
-   `SBX_GIT_NAME`/`SBX_GIT_EMAIL`, which the launcher resolved from the account
-   (spec 0003's eleventh amendment). With neither set it writes nothing and
-   says so on stderr; a run never sets an identity of its own.
+   `SBX_GIT_NAME`/`SBX_GIT_EMAIL`, which the launcher resolved from the account,
+   and export `GIT_AUTHOR_NAME`, `GIT_AUTHOR_EMAIL`, `GIT_COMMITTER_NAME` and
+   `GIT_COMMITTER_EMAIL` from the same pair before it execs Pi (spec 0003's
+   eleventh amendment, spec 0010). With neither set it writes and exports
+   nothing and says so on stderr; a run never sets an identity of its own.
 6. `exec` the real Pi binary with the run's argv.
 
 Sessions do not live in the agent dir; the daemon passes `--session` in its own
