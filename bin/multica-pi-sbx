@@ -3919,7 +3919,7 @@ validate_manifest() {
         pi_web_access_version pi_web_access_url pi_web_access_sha256 \
         multica_version terraform_version wrangler_version \
         wrangler_url wrangler_sha256 hcloud_version \
-        scw_version kubectl_version probe_provider probe_api_key_env \
+        scw_version kubectl_version codegraph_version probe_provider probe_api_key_env \
         probe_api_key; do
         [ -n "$(json_string "$file" "$key")" ] || die "$file: $key is missing"
     done
@@ -3944,7 +3944,7 @@ validate_manifest() {
         docker/sandbox-templates:shell-docker@sha256:*) ;;
         *) die "$file: base is not the engine-enabled shell-docker template; a Debian base has no in-sandbox Docker Engine" ;;
     esac
-    for tool in pi multica terraform hcloud scw kubectl asdf just; do
+    for tool in pi multica terraform hcloud scw kubectl codegraph asdf just; do
         for arch in amd64 arm64; do
             url=$(json_string "$file" "${tool}_url_${arch}")
             sha=$(json_string "$file" "${tool}_sha256_${arch}")
@@ -4380,8 +4380,9 @@ image_build() {
         --build-arg "WRANGLER_SHA256=$(json_string "$manifest" wrangler_sha256)" \
         --build-arg "HCLOUD_VERSION=$(json_string "$manifest" hcloud_version)" \
         --build-arg "SCW_VERSION=$(json_string "$manifest" scw_version)" \
-        --build-arg "KUBECTL_VERSION=$(json_string "$manifest" kubectl_version)"
-    for tool in pi multica terraform hcloud scw kubectl asdf just; do
+        --build-arg "KUBECTL_VERSION=$(json_string "$manifest" kubectl_version)" \
+        --build-arg "CODEGRAPH_VERSION=$(json_string "$manifest" codegraph_version)"
+    for tool in pi multica terraform hcloud scw kubectl codegraph asdf just; do
         uarg=$(printf '%s' "$tool" | tr '[:lower:]' '[:upper:]')
         for a in amd64 arm64; do
             aarg=$(printf '%s' "$a" | tr '[:lower:]' '[:upper:]')

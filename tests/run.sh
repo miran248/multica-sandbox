@@ -4876,12 +4876,17 @@ deepseek  deepseek-v4-pro   1M       384K     yes       no"
 # same way: the build must pass the manifest's own value as its build arg.
 PI_VERSION=$(sed -n 's/^  "pi_version": *"\([^"]*\)".*/\1/p' "$HERE/../image/manifest.json")
 WRANGLER_SHA256=$(sed -n 's/^  "wrangler_sha256": *"\([^"]*\)".*/\1/p' "$HERE/../image/manifest.json")
+CODEGRAPH_VERSION=$(sed -n 's/^  "codegraph_version": *"\([^"]*\)".*/\1/p' "$HERE/../image/manifest.json")
+CODEGRAPH_SHA256_AMD64=$(sed -n 's/^  "codegraph_sha256_amd64": *"\([^"]*\)".*/\1/p' "$HERE/../image/manifest.json")
+CODEGRAPH_SHA256_ARM64=$(sed -n 's/^  "codegraph_sha256_arm64": *"\([^"]*\)".*/\1/p' "$HERE/../image/manifest.json")
 # The image tag is the repository version release-please maintains, read from
 # the tree rather than restated here, so a release bumps no test.
 RELEASE_VERSION=$(sed -n 's/^[[:space:]]*"\."[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' \
     "$HERE/../.release-please-manifest.json")
-if [ -z "$PI_VERSION" ] || [ -z "$WRANGLER_SHA256" ] || [ -z "$RELEASE_VERSION" ]; then
-    printf 'not ok - image - the manifest carries no pi_version or wrangler_sha256, or the tree carries no release-please version\n'
+if [ -z "$PI_VERSION" ] || [ -z "$WRANGLER_SHA256" ] || [ -z "$RELEASE_VERSION" ] \
+    || [ -z "$CODEGRAPH_VERSION" ] || [ -z "$CODEGRAPH_SHA256_AMD64" ] \
+    || [ -z "$CODEGRAPH_SHA256_ARM64" ]; then
+    printf 'not ok - image - the manifest carries no pi_version, wrangler_sha256 or codegraph pin, or the tree carries no release-please version\n'
     exit 1
 fi
 
@@ -4939,6 +4944,20 @@ case_image_check() {
     SBX_IMAGE_DIR=$CASE/bad-image run_in "$HOME" image check
     assert_status 1
     assert_err_contains "wrangler_url is missing"
+
+    # CodeGraph's pins are part of the same manifest contract, including the
+    # amd64 keys this host does not build.
+    sed 's#"codegraph_sha256_amd64": *"[^"]*"#"codegraph_sha256_amd64": ""#' \
+        "$HERE/../image/manifest.json" > "$CASE/bad-image/manifest.json"
+    SBX_IMAGE_DIR=$CASE/bad-image run_in "$HOME" image check
+    assert_status 1
+    assert_err_contains "codegraph_sha256_amd64 is not a sha256 checksum"
+
+    sed '/"codegraph_version":/d' \
+        "$HERE/../image/manifest.json" > "$CASE/bad-image/manifest.json"
+    SBX_IMAGE_DIR=$CASE/bad-image run_in "$HOME" image check
+    assert_status 1
+    assert_err_contains "codegraph_version is missing"
 }
 
 case_image_build() {
@@ -4969,6 +4988,11 @@ case_image_build() {
     assert_file_contains "$CASE/docker.log" "--build-arg PI_VERSION=$PI_VERSION"
     assert_file_contains "$CASE/docker.log" "--build-arg WRANGLER_URL=https://registry.npmjs.org/wrangler/-/wrangler-"
     assert_file_contains "$CASE/docker.log" "--build-arg WRANGLER_SHA256=$WRANGLER_SHA256"
+    assert_file_contains "$CASE/docker.log" "--build-arg CODEGRAPH_VERSION=$CODEGRAPH_VERSION"
+    assert_file_contains "$CASE/docker.log" "--build-arg CODEGRAPH_URL_AMD64=https://github.com/colbymchenry/codegraph/releases/download/v$CODEGRAPH_VERSION/codegraph-linux-x64.tar.gz"
+    assert_file_contains "$CASE/docker.log" "--build-arg CODEGRAPH_SHA256_AMD64=$CODEGRAPH_SHA256_AMD64"
+    assert_file_contains "$CASE/docker.log" "--build-arg CODEGRAPH_URL_ARM64=https://github.com/colbymchenry/codegraph/releases/download/v$CODEGRAPH_VERSION/codegraph-linux-arm64.tar.gz"
+    assert_file_contains "$CASE/docker.log" "--build-arg CODEGRAPH_SHA256_ARM64=$CODEGRAPH_SHA256_ARM64"
     assert_file_contains "$CASE/docker.log" "--tag sbx-pi:$RELEASE_VERSION"
     assert_file_contains "$CASE/docker.log" "image save sbx-pi:$RELEASE_VERSION -o"
     # The deletion's proof: the local listing is never read, so a tag of the old
