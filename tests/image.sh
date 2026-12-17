@@ -74,6 +74,8 @@ check "the probe key is a placeholder" contains '"probe_api_key": "image-probe"'
 for tool in \
     '/usr/local/bin/multica' \
     '/usr/local/bin/pi' \
+    '/usr/local/bin/codegraph' \
+    '/opt/codegraph' \
     '/opt/sbx/pi-packages' \
     '/opt/sbx/agent/baseline'; do
     check "Dockerfile carries $tool" contains "$tool" "$DOCKERFILE"
@@ -126,6 +128,28 @@ check "the build verifies wrangler's checksum" \
 check "the build installs wrangler from the verified tarball" \
     contains 'npm install -g --ignore-scripts --no-audit --no-fund /tmp/wrangler.tgz' "$DOCKERFILE"
 
+# The CodeGraph CLI is a per-arch self-contained tarball, verified against the
+# manifest checksum, unpacked under /opt/codegraph with a wrapper on PATH, and
+# asserted as both root and the agent user.
+check "the build downloads CodeGraph's tarball" \
+    contains 'curl -fsSL "$url" -o /tmp/codegraph.tar.gz' "$DOCKERFILE"
+check "the build verifies CodeGraph's checksum" \
+    contains 'echo "$sha  /tmp/codegraph.tar.gz" | sha256sum -c -' "$DOCKERFILE"
+check "the build extracts CodeGraph under /opt/codegraph" \
+    contains 'tar -xzf /tmp/codegraph.tar.gz -C /opt/codegraph --strip-components=1' "$DOCKERFILE"
+check "the build installs the CodeGraph wrapper on PATH" \
+    contains 'exec /opt/codegraph/bin/codegraph "$@"' "$DOCKERFILE"
+check "the build asserts CodeGraph's version" \
+    contains 'codegraph --version | grep -F "$CODEGRAPH_VERSION"' "$DOCKERFILE"
+check "the agent user asserts CodeGraph's version" \
+    contains 'test "$(codegraph --version)" = "$CODEGRAPH_VERSION"' "$DOCKERFILE"
+check "the agent user sees CodeGraph's tree as read-only" \
+    contains 'test ! -w /opt/codegraph' "$DOCKERFILE"
+check "the image labels CodeGraph's version" \
+    contains 'com.sbx.codegraph.version="$CODEGRAPH_VERSION"' "$DOCKERFILE"
+check "CodeGraph's install tree is read-only" \
+    contains 'chmod -R a-w /opt/sbx/pi /opt/sbx/pi-packages /opt/codegraph' "$DOCKERFILE"
+
 check "the build asserts Pi's version" contains 'test "$(pi --version)" = "$PI_VERSION"' "$DOCKERFILE"
 check "the build asserts pi-web-access's version" contains 'pi-web-access/package.json' "$DOCKERFILE"
 check "the image label names both pinned packages" contains 'com.sbx.pi.packages="$PI_SUBAGENTS_VERSION $PI_WEB_ACCESS_VERSION"' "$DOCKERFILE"
@@ -155,6 +179,12 @@ check "just installs outside the shims directory" \
 for key in asdf_version asdf_url_amd64 asdf_sha256_amd64 asdf_url_arm64 \
     asdf_sha256_arm64 just_version just_url_amd64 just_sha256_amd64 \
     just_url_arm64 just_sha256_arm64; do
+    check "the manifest pins $key" contains "\"$key\":" "$MANIFEST"
+done
+# Both architecture pins are declared and asserted here even on an arm64 host;
+# the amd64 build is not verified on this host (AGENTS.md).
+for key in codegraph_version codegraph_url_amd64 codegraph_sha256_amd64 \
+    codegraph_url_arm64 codegraph_sha256_arm64; do
     check "the manifest pins $key" contains "\"$key\":" "$MANIFEST"
 done
 

@@ -4,10 +4,10 @@ One image, built locally from this directory, loaded with
 `sbx template load`, and pinned by digest. It serves every repository and all
 five seats (`general`, `planner`, `implementer`, `reviewer`, `release`): Pi, the
 pinned Pi packages, the baseline agent dir and role overlays, the Linux Multica
-CLI, the infrastructure CLIs, the toolchain manager and `just`. It owns no
-toolchain version: a run installs the ones its repository declares. There is
-no registry, no per-repository image and no pull; everything the image installs
-happens at build time, and a toolchain is not the harness.
+CLI, the infrastructure CLIs, the CodeGraph CLI, the toolchain manager and
+`just`. It owns no toolchain version: a run installs the ones its repository
+declares. There is no registry, no per-repository image and no pull; everything
+the image installs happens at build time, and a toolchain is not the harness.
 
 ```
 image/
@@ -77,6 +77,8 @@ version.
 | `/usr/local/bin/pi` | the entrypoint, which execs the pinned Pi |
 | `/usr/local/bin/multica` | the in-image Multica CLI at the workspace version |
 | `/usr/local/bin/{terraform,wrangler,hcloud,scw,kubectl}` | the infrastructure CLIs |
+| `/opt/codegraph` | the pinned CodeGraph CLI bundle with its bundled `node` and `lib/`, read-only |
+| `/usr/local/bin/codegraph` | the CodeGraph CLI wrapper; index state lives in a checkout's `.codegraph/` and the run's `$HOME` |
 | `/usr/local/bin/asdf` | the toolchain manager, pinned; a run installs through it |
 | `/usr/local/bin/just` | the task runner, pinned |
 | `/var/lib/sbx/asdf` | the cache's guest path and the `shims` dir that leads PATH |
@@ -147,9 +149,10 @@ rm -rf "$XDG_STATE_HOME/sbx/agents/<agent-name>"
 
 - No registry push or pull; it is built and loaded locally.
 - No per-repository image and no toolbox catalog.
-- No Node, Rust or pnpm version it owns: the manager, `just` and the base
-  template's own tools are the only versions the build asserts, and Pi's
-  version check is off.
+- No Node, Rust or pnpm version it owns on PATH: the manager, `just` and the
+  base template's own tools are the only versions the build asserts, and Pi's
+  version check is off. CodeGraph's bundled `node` stays private to
+  `/opt/codegraph`.
 - No host mount beyond the run's task paths, the read-only credential
   directories and the toolchain cache; there is no `$HOME`, `~/.ssh`,
   `~/.config` or host Docker socket beyond them.

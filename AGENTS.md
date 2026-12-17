@@ -10,6 +10,7 @@ This file is the repository's memory of executable facts, traps and routes; agen
   routes; `docs/adr/` for decisions; `docs/specs/` for contracts. Nothing is
   injected into a run's prompt from outside its repository.
 - This repository owns the launcher, the image and the spec. A project's stack is declared in its own repository and started by its `.multica/preflight` inside the sandbox.
+- Code discovery: `codegraph` is in the image — run `codegraph init -y` once in a checkout, then use `codegraph explore`, `query` or `context` against the index under `.codegraph/`.
 
 ## How to check a change
 

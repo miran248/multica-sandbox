@@ -66,6 +66,11 @@
   "kubectl_sha256_amd64": "dbb78632a3ce9f64c5dbe98bf4200d3063ef67f806745cdf95caf0e1497f4ca8",
   "kubectl_url_arm64": "https://dl.k8s.io/release/v1.37.4/bin/linux/arm64/kubectl",
   "kubectl_sha256_arm64": "266da77a984d697e61062c7e37ddfee81b95804913ea7e564a9188a04784d871",
+  "codegraph_version": "1.6.0",
+  "codegraph_url_amd64": "https://github.com/colbymchenry/codegraph/releases/download/v1.6.0/codegraph-linux-x64.tar.gz",
+  "codegraph_sha256_amd64": "de3391f79ed42622d937e6cd5b7642a7ea8bb7d1473607e80b879ba73ef216b0",
+  "codegraph_url_arm64": "https://github.com/colbymchenry/codegraph/releases/download/v1.6.0/codegraph-linux-arm64.tar.gz",
+  "codegraph_sha256_arm64": "6dc935a7b8f1a61e688a578b98ea34680eb2e36d7b91db079d64f4011f1a668f",
   "probe_provider": "deepseek",
   "probe_api_key_env": "DEEPSEEK_API_KEY",
   "probe_api_key": "image-probe"

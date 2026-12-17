@@ -87,6 +87,11 @@ ARG KUBECTL_URL_AMD64
 ARG KUBECTL_SHA256_AMD64
 ARG KUBECTL_URL_ARM64
 ARG KUBECTL_SHA256_ARM64
+ARG CODEGRAPH_VERSION
+ARG CODEGRAPH_URL_AMD64
+ARG CODEGRAPH_SHA256_AMD64
+ARG CODEGRAPH_URL_ARM64
+ARG CODEGRAPH_SHA256_ARM64
 ARG BUILT_AT
 
 ENV LANG=C.UTF-8 \
@@ -250,6 +255,27 @@ RUN set -eux; \
     rm -f /tmp/wrangler.tgz; \
     rm -rf /root/.npm
 
+# The CodeGraph CLI, a self-contained bundle verified against the manifest
+# checksum for the target arch and unpacked under /opt/codegraph. The wrapper is
+# the only entry on PATH; the install tree is read-only, so a run's index lives
+# in the checkout's .codegraph/ and its other state under the run's $HOME.
+RUN set -eux; \
+    case "$TARGETARCH" in \
+        amd64) url="$CODEGRAPH_URL_AMD64"; sha="$CODEGRAPH_SHA256_AMD64" ;; \
+        arm64) url="$CODEGRAPH_URL_ARM64"; sha="$CODEGRAPH_SHA256_ARM64" ;; \
+        *) echo "sbx: unsupported architecture $TARGETARCH" >&2; exit 1 ;; \
+    esac; \
+    curl -fsSL "$url" -o /tmp/codegraph.tar.gz; \
+    echo "$sha  /tmp/codegraph.tar.gz" | sha256sum -c -; \
+    mkdir -p /opt/codegraph; \
+    tar -xzf /tmp/codegraph.tar.gz -C /opt/codegraph --strip-components=1; \
+    test -x /opt/codegraph/bin/codegraph; \
+    test -x /opt/codegraph/node; \
+    printf '%s\n' '#!/bin/sh' 'exec /opt/codegraph/bin/codegraph "$@"' > /usr/local/bin/codegraph; \
+    chmod 0755 /usr/local/bin/codegraph; \
+    rm /tmp/codegraph.tar.gz; \
+    codegraph --version | grep -F "$CODEGRAPH_VERSION"
+
 # The baseline agent dir and the role overlays. The entrypoint seeds the
 # per-agent dir from `baseline/` whenever the image digest changes, applies
 # `roles/<role>/`, and points Pi's home (`~/.pi`) at the mounted agent dir; the
@@ -263,8 +289,9 @@ RUN set -eux; \
     chmod 0755 /usr/local/bin/sbx-entrypoint; \
     ln -sf /usr/local/bin/sbx-entrypoint /usr/local/bin/pi
 
-# Pi's assets and packages are read-only: a run cannot install or update.
-RUN chmod -R a-w /opt/sbx/pi /opt/sbx/pi-packages
+# Pi's assets and packages and the CodeGraph bundle are read-only: a run cannot
+# install or update.
+RUN chmod -R a-w /opt/sbx/pi /opt/sbx/pi-packages /opt/codegraph
 
 # Every version is asserted against the manifest, not assumed. A missing or
 # moved tool fails the build, so the image cannot silently lose a tool.
@@ -288,6 +315,10 @@ RUN set -eux; \
     hcloud version | grep -F "$HCLOUD_VERSION"; \
     scw version | grep -F "$SCW_VERSION"; \
     kubectl version --client | grep -F "v$KUBECTL_VERSION"; \
+    codegraph --version | grep -F "$CODEGRAPH_VERSION"; \
+    test -x /usr/local/bin/codegraph; \
+    test -x /opt/codegraph/bin/codegraph; \
+    test -d /opt/codegraph/lib; \
     test -x /opt/sbx/pi/pi; \
     test -d /opt/sbx/pi-packages/node_modules/pi-subagents; \
     test -d /opt/sbx/pi-packages/node_modules/pi-web-access; \
@@ -326,6 +357,7 @@ LABEL org.opencontainers.image.title="sbx-pi" \
       com.sbx.hcloud.version="$HCLOUD_VERSION" \
       com.sbx.scw.version="$SCW_VERSION" \
       com.sbx.kubectl.version="$KUBECTL_VERSION" \
+      com.sbx.codegraph.version="$CODEGRAPH_VERSION" \
       com.sbx.built_at="$BUILT_AT"
 
 # Root-run assertions can leave config files under the agent home; the tools
@@ -346,6 +378,8 @@ RUN set -eux; \
     terraform version >/dev/null; \
     wrangler --version >/dev/null; \
     kubectl version --client >/dev/null; \
+    test "$(codegraph --version)" = "$CODEGRAPH_VERSION"; \
+    test ! -w /opt/codegraph; \
     docker compose version >/dev/null
 
 WORKDIR /home/agent
