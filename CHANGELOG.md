@@ -1,5 +1,32 @@
 # Changelog
 
+## [1.1.0](https://github.com/miran248/multica-sandbox/compare/v1.0.0...v1.1.0) (2026-12-17)
+
+
+### Features
+
+* **image:** add CodeGraph CLI 1.6.0 to the harness image, MIR-933 ([#113](https://github.com/miran248/multica-sandbox/issues/113)) ([8b69edb](https://github.com/miran248/multica-sandbox/commit/8b69edb466f0c5163a85689d1702b82ff2896555))
+* **image:** bump the harness Multica CLI to 0.15.1, MIR-768 ([32ce7e3](https://github.com/miran248/multica-sandbox/commit/32ce7e3cf9d76e5bc1c59aecd10cbe702b44d2bf))
+* **image:** bump the harness Multica CLI to 0.16.0, MIR-769 ([f3a098f](https://github.com/miran248/multica-sandbox/commit/f3a098fd609b02efd16b412859a48774f8804548))
+
+
+### Bug Fixes
+
+* **identity:** resolve the run's git identity host-side, never in the run ([#97](https://github.com/miran248/multica-sandbox/issues/97)) ([85f00be](https://github.com/miran248/multica-sandbox/commit/85f00be92a13dd1ecd4bff0ac2a94ceff8520800))
+* **launcher:** stage host --extension files into the mount set, MIR-769 ([5b04d86](https://github.com/miran248/multica-sandbox/commit/5b04d86fff4588d8ddfaf4b211621c586fe5aadb))
+
+
+### Documentation
+
+* **spec:** the Multica DSH runtime on 0.3.0-rc.2, MIR-874 ([#111](https://github.com/miran248/multica-sandbox/issues/111)) ([#112](https://github.com/miran248/multica-sandbox/issues/112)) ([2ac4c18](https://github.com/miran248/multica-sandbox/commit/2ac4c18db3a24d9d4cbd3c667409a73a9ff400a3))
+
+
+### Miscellaneous Chores
+
+* **release:** release the exported Git identity slice, MIR-872 ([#110](https://github.com/miran248/multica-sandbox/issues/110)) ([51d901f](https://github.com/miran248/multica-sandbox/commit/51d901f3cb8c5297fd55380ab93e770d32f4ef7a))
+* **release:** release the run-input slice, MIR-680 ([#107](https://github.com/miran248/multica-sandbox/issues/107)) ([e36b696](https://github.com/miran248/multica-sandbox/commit/e36b6962c92241b5119d405277f54628cc8718ab))
+* **release:** release the run-root slice, MIR-673 ([#103](https://github.com/miran248/multica-sandbox/issues/103)) ([736f146](https://github.com/miran248/multica-sandbox/commit/736f14661b19e1cb83f6b4b0cd14792f2f6ba9f7))
+
 ## 1.0.0 (2026-12-10)
 
 
