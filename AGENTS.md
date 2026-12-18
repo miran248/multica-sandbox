@@ -119,7 +119,7 @@ it to the environment; a run never sets one (spec 0003's eleventh amendment,
 
 ## The shell a run gets
 
-Pi's built-in `bash` tool takes `command` and `timeout` — through 1.8.0 — and
+Pi's built-in `bash` tool takes `command` and `timeout` — through 1.10.0 — and
 starts a fresh shell at the session's working directory, so before this image a
 run could only name a directory with a `cd` prefix: 87% of the sandboxed bash
 calls recorded on this host start with one, and 33–37% cd to the directory the

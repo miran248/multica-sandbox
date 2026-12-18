@@ -1326,17 +1326,19 @@ case_ticket_sources() {
     assert_file_contains "$CASE/overlay.yaml" 'MULTICA_TICKET: "mir-334"'
     assert_file_not_contains "$CASE/overlay.yaml" 'mir-999'
 
-    # The issue a run serves can carry links, and the CLI serialises them
-    # before the issue's own fields, so the first identifier in the payload
-    # belongs to blocked_by/blocking. The run must be named for, and export,
-    # the issue it serves rather than a ticket linked to it.
-    new_case ticket_linked
+    # The launcher asks for the compact projected read the in-image CLI
+    # answers server-side: only identifier and project_id are needed, and the
+    # projection drops the linked issues' payload rather than making the
+    # launcher parse past it. The run is still named for the issue it serves.
+    new_case ticket_projected
     make_repo "$HOME/work/repo"
     write_pin
     write_layers
     FAKE_LINKED_IDENTIFIER=MIR-111 MULTICA_TASK_ID=88888888 \
         run_in "$HOME/work/repo"
     assert_status 0
+    assert_file_contains "$CASE/multica.log" \
+        "issue get 01a2294e-356d-7b73-9258-85053846ccbf --compact --fields identifier,project_id --output json"
     assert_sbx_contains "sbx-multica-sandbox-mir-334-88888888"
     assert_file_contains "$CASE/overlay.yaml" 'MULTICA_TICKET: "mir-334"'
     assert_file_not_contains "$CASE/overlay.yaml" 'mir-111'

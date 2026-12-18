@@ -978,7 +978,7 @@ resolve_ticket() {
             cli=${MULTICA_CLI_PATH:-multica}
             if command -v "$cli" >/dev/null 2>&1; then
                 out=$(make_temp)
-                "$cli" issue get "$issue_id" --output json >"$out" 2>/dev/null || : >"$out"
+                "$cli" issue get "$issue_id" --compact --fields identifier,project_id --output json >"$out" 2>/dev/null || : >"$out"
                 ident=$(json_top_string "$out" identifier)
                 issue_project=$(json_top_string "$out" project_id)
                 rm -f "$out"

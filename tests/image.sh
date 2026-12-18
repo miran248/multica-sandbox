@@ -128,6 +128,26 @@ check "the build verifies wrangler's checksum" \
 check "the build installs wrangler from the verified tarball" \
     contains 'npm install -g --ignore-scripts --no-audit --no-fund /tmp/wrangler.tgz' "$DOCKERFILE"
 
+# Every artifact URL names the version its pin declares. A bump that moves a
+# version without its URL (or the reverse) fails here before the build tries to
+# fetch an artifact the manifest did not describe.
+for tool in asdf just pi multica terraform hcloud scw kubectl codegraph; do
+    version=$(sed -n "s/^  \"${tool}_version\": *\"\([^\"]*\)\".*/\1/p" "$MANIFEST")
+    for arch in amd64 arm64; do
+        url=$(sed -n "s/^  \"${tool}_url_${arch}\": *\"\([^\"]*\)\".*/\1/p" "$MANIFEST")
+        printf '%s\n' "$url" > "$WORK/url"
+        check "the manifest's ${tool}_url_${arch} names the declared $version" \
+            contains "$version" "$WORK/url"
+    done
+done
+for pkg in pi_subagents pi_web_access wrangler; do
+    version=$(sed -n "s/^  \"${pkg}_version\": *\"\([^\"]*\)\".*/\1/p" "$MANIFEST")
+    url=$(sed -n "s/^  \"${pkg}_url\": *\"\([^\"]*\)\".*/\1/p" "$MANIFEST")
+    printf '%s\n' "$url" > "$WORK/url"
+    check "the manifest's ${pkg}_url names the declared $version" \
+        contains "$version" "$WORK/url"
+done
+
 # The CodeGraph CLI is a per-arch self-contained tarball, verified against the
 # manifest checksum, unpacked under /opt/codegraph with a wrapper on PATH, and
 # asserted as both root and the agent user.
@@ -151,6 +171,7 @@ check "CodeGraph's install tree is read-only" \
     contains 'chmod -R a-w /opt/sbx/pi /opt/sbx/pi-packages /opt/codegraph' "$DOCKERFILE"
 
 check "the build asserts Pi's version" contains 'test "$(pi --version)" = "$PI_VERSION"' "$DOCKERFILE"
+check "the build asserts pi-subagents's version" contains 'pi-subagents/package.json' "$DOCKERFILE"
 check "the build asserts pi-web-access's version" contains 'pi-web-access/package.json' "$DOCKERFILE"
 check "the image label names both pinned packages" contains 'com.sbx.pi.packages="$PI_SUBAGENTS_VERSION $PI_WEB_ACCESS_VERSION"' "$DOCKERFILE"
 check "the build asserts terraform" contains 'terraform version | grep -F "Terraform v$TERRAFORM_VERSION"' "$DOCKERFILE"
@@ -342,6 +363,10 @@ check "the build refuses a writer under the baseline" \
 # guideline would tell the model to use it, but this extension adds no prompt
 # text at all: a plain leading `cd DIR && CMD` is applied as the spawn directory
 # and the first such call, once per process, says where it ran.
+# Pi 1.10.0's only breaking change is codemode's reachesTools; the extension
+# uses none of it, so it and the pinned packages keep loading under the pin.
+check "the extension uses no API Pi 1.10.0 broke" \
+    lacks 'reachesTools' "$EXTENSION"
 check "the extension delegates to the built-in bash factory" \
     contains 'createBashTool(ctx.cwd' "$EXTENSION"
 check "the extension takes a workdir" \
