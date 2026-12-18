@@ -87,7 +87,7 @@ a launcher change at all.
 
 It is rejected because it is a second copy of the same secrets, keyed by an agent
 record instead of the credential group, and it drifts on the first rotation: a
-value rotated in `~/.config/sbx/**` leaves the platform's copy stale with nothing
+value rotated in `~/.config/multica-sbx/**` leaves the platform's copy stale with nothing
 to reconcile them, and a value rotated in the platform leaves every sandbox
 holding the old one. The copy also outlives the file it was taken from — a
 credential removed from the host is still readable from the agent record, which is
@@ -99,7 +99,7 @@ only host-read path today is reading the files. Every seat stays at zero.
 
 ### A sandbox with explicit host access
 
-A sandbox that mounts the host's `~/.config/sbx` would need no resolver at all,
+A sandbox that mounts the host's `~/.config/multica-sbx` would need no resolver at all,
 and would give the host seat exact parity with the other four.
 
 It is rejected because it inverts the product. The closed mount set and the

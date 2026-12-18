@@ -161,9 +161,9 @@ description, output schema and constrained-sampling declaration.
 ## The credentials a run borrows
 
 Five scopes, merged `global → workspace → project → repo → run`, all outside
-every checkout: `~/.config/sbx/global.yaml`, then
-`~/.config/sbx/workspaces/<MULTICA_WORKSPACE_ID>.yaml`, then
-`~/.config/sbx/projects/<MULTICA_PROJECT_ID>.yaml`, then the repository's file
+every checkout: `~/.config/multica-sbx/global.yaml`, then
+`~/.config/multica-sbx/workspaces/<MULTICA_WORKSPACE_ID>.yaml`, then
+`~/.config/multica-sbx/projects/<MULTICA_PROJECT_ID>.yaml`, then the repository's file
 keyed by the normalized `origin`, then the run's generated overlay. The three
 scoped credential groups — workspace, project, repository — carry the same
 surfaces: `env:`, a `.secrets.yaml` sidecar and `kube/`, `aws/`, `gcloud/`
@@ -175,6 +175,13 @@ refuses before a sandbox exists. Contract:
 [spec 0003's seventh amendment](docs/specs/0003-docker-sandboxes-harness.md#amendment--the-config-surface-is-five-scopes-with-one-surface-set);
 decision: [ADR 0003](docs/adr/0003-docker-sandboxes-harness.md), revision 5.
 
+- **The credential root is `${XDG_CONFIG_HOME:-$HOME/.config}/multica-sbx`, never
+  `~/.config/sbx`.** Docker Sandboxes 0.57.0's sensitive-state mount guard
+  rejects a mount source under `~/.config/sbx` with 403 unless
+  `mounts.allowSensitiveState` is enabled; this harness keeps that setting at
+  its secure default `false` and resolves every layer, sidecar, credential
+  directory and rollback record under the new root. Never add a fallback to the
+  old path.
 - **A run without `MULTICA_WORKSPACE_ID` fails**, naming the variable, before
   the pin is read. A by-hand run passes `--workspace <uuid>`; no verb falls back
   to the host-global layer. Do not add a fallback to make one run start.
@@ -350,7 +357,8 @@ a probe variant.
 - The host seat's shell is filled by `~/bin/multica-dsh`, not by a search: a
   resolved credential value never enters a comment, a file or a commit — report
   the name and the scope that supplied it — and a name missing from the shell is
-  answered by `multica-pi-sbx env --print`, not by opening `~/.config/sbx`. The
+  answered by `multica-pi-sbx env --print`, not by opening
+  `~/.config/multica-sbx`. The
   readback prints a proxied name's declared placeholder and never a sidecar's
   value, and the wrapper exports no proxied name at all: there is no proxy on the
   host to substitute one. Raw `sbx` state reads stay allowed for

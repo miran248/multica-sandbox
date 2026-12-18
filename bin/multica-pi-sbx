@@ -171,7 +171,7 @@ require_tmp_root() {
 }
 
 config_root() {
-    printf '%s' "${XDG_CONFIG_HOME:-$HOME/.config}/sbx"
+    printf '%s' "${XDG_CONFIG_HOME:-$HOME/.config}/multica-sbx"
 }
 
 # asdf_cache is the host side of the toolchain cache: one directory, shared by

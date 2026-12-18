@@ -88,12 +88,12 @@ no ambient checkout. The sandbox has its own Docker daemon.
 
 Five `sbxenv.yaml` layers, merged in order (later overrides earlier):
 
-1. `~/.config/sbx/global.yaml` — shared host defaults.
-2. `~/.config/sbx/workspaces/<MULTICA_WORKSPACE_ID>.yaml` — the workspace's
+1. `~/.config/multica-sbx/global.yaml` — shared host defaults.
+2. `~/.config/multica-sbx/workspaces/<MULTICA_WORKSPACE_ID>.yaml` — the workspace's
    layer, keyed by the daemon's workspace id. Optional, and `env:` only.
-3. `~/.config/sbx/projects/<MULTICA_PROJECT_ID>.yaml` — the project's layer,
+3. `~/.config/multica-sbx/projects/<MULTICA_PROJECT_ID>.yaml` — the project's layer,
    keyed by the run's project. Optional, and `env:` only.
-4. `~/.config/sbx/credentials/<owner>/<repo>.yaml` — the repository's layer,
+4. `~/.config/multica-sbx/credentials/<owner>/<repo>.yaml` — the repository's layer,
    keyed by the normalized `origin`.
 5. `$XDG_STATE_HOME/sbx/runs/<name>/sbxenv.yaml` — generated per run, keyed by
    the sandbox name.
@@ -119,19 +119,23 @@ host lifecycle command.
 | read-only directory | kubectl, AWS, gcloud — tools that sign or run an exec plugin | `kube/`, `aws/`, `gcloud/` mounted read-only at their host paths, pointed at by `KUBECONFIG`, `AWS_*` and `CLOUDSDK_CONFIG` |
 | environment | the model provider key, and any other non-proxied value | the explicit `env:` of the run overlay |
 
-The group lives outside every checkout and is created by
-`multica-pi-sbx bootstrap`:
+The group lives outside every checkout, under
+`${XDG_CONFIG_HOME:-$HOME/.config}/multica-sbx` — not `~/.config/sbx`, whose
+sensitive-state mount guard in Docker Sandboxes 0.57.0 rejects every sandbox
+mount source with 403 unless `mounts.allowSensitiveState` is enabled; that
+setting stays at its secure default `false`. `multica-pi-sbx bootstrap` creates
+it:
 
 | Path | Mode |
 | --- | --- |
-| `~/.config/sbx/global.yaml` | 0600 |
-| `~/.config/sbx/workspaces/<MULTICA_WORKSPACE_ID>.yaml` | 0600 |
-| `~/.config/sbx/workspaces/<MULTICA_WORKSPACE_ID>.secrets.yaml` | 0600 |
-| `~/.config/sbx/projects/<MULTICA_PROJECT_ID>.yaml` | 0600 |
-| `~/.config/sbx/projects/<MULTICA_PROJECT_ID>.secrets.yaml` | 0600 |
-| `~/.config/sbx/credentials/<owner>/<repo>.yaml` | 0600 |
-| `~/.config/sbx/credentials/<owner>/<repo>.secrets.yaml` | 0600 |
-| `~/.config/sbx/workspaces/<id>/`, `projects/<id>/` and `credentials/<owner>/<repo>/`, each with `kube/`, `aws/`, `gcloud/` | 0700 |
+| `~/.config/multica-sbx/global.yaml` | 0600 |
+| `~/.config/multica-sbx/workspaces/<MULTICA_WORKSPACE_ID>.yaml` | 0600 |
+| `~/.config/multica-sbx/workspaces/<MULTICA_WORKSPACE_ID>.secrets.yaml` | 0600 |
+| `~/.config/multica-sbx/projects/<MULTICA_PROJECT_ID>.yaml` | 0600 |
+| `~/.config/multica-sbx/projects/<MULTICA_PROJECT_ID>.secrets.yaml` | 0600 |
+| `~/.config/multica-sbx/credentials/<owner>/<repo>.yaml` | 0600 |
+| `~/.config/multica-sbx/credentials/<owner>/<repo>.secrets.yaml` | 0600 |
+| `~/.config/multica-sbx/workspaces/<id>/`, `projects/<id>/` and `credentials/<owner>/<repo>/`, each with `kube/`, `aws/`, `gcloud/` | 0700 |
 
 The per-repository file bootstrap creates declares the built-in `github` proxy
 source — `command: gh auth token`, approved for `api.github.com` and
@@ -205,7 +209,7 @@ loads it with `sbx template load`, resolves the digest and records `pi --version
 `pullPolicy: never`; a moved tag is refused. A rebuild without a version bump
 reuses the tag and produces a new digest, and on a host whose pin already names
 a digest it needs `--force`: the pin is replaced and the previous image and
-digest are recorded in `$XDG_CONFIG_HOME/sbx/rollback/image.json`. The tag is
+digest are recorded in `$XDG_CONFIG_HOME/multica-sbx/rollback/image.json`. The tag is
 `sbx-pi:<version>` — the repository version
 [spec 0007](docs/specs/0007-the-image-version-story.md) defines, read from
 `.release-please-manifest.json`, which release-please maintains. There is no
@@ -395,7 +399,7 @@ permanently, the four delivery seats — `planner`, `implementer`, `reviewer`,
 hold that split. The DSH profile and `~/bin/dsh` are therefore kept, not held
 as a temporary rollback; rollback of a delivery seat is one
 `multica agent update <id> --runtime-id <dsh>` plus re-pinning `1.6.0-11` from
-the record at `$XDG_CONFIG_HOME/sbx/rollback/`, which stays as the image
+the record at `$XDG_CONFIG_HOME/multica-sbx/rollback/`, which stays as the image
 rollback for those four seats. The retired `sbx-run` is not a rollback path.
 The ordered cutover and readback are in the spec; MIR-366 settles the host
 seat, and MIR-363 narrows the retirement the MIR-357 amendment left open to
