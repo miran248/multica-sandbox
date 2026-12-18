@@ -257,7 +257,7 @@ a turn: the launcher it restored,
 `~/bin/multica-pi-sbx.pre-mir674-8f67c59`; the kept 1.8.0 pair,
 `~/bin/multica-pi-sbx.new-1.8.0-20261213-2255` and
 `~/.local/state/sbx/image.json.new-1.8.0-20261213-2255`; and the record it came
-from, `~/.config/sbx/rollback/image.json`. The re-pin is the step after that
+from, `~/.config/multica-sbx/rollback/image.json`. The re-pin is the step after that
 run, and it is taken from that record.
 
 **D7 — what the harness cannot see.** The daemon's stream is the platform's: the

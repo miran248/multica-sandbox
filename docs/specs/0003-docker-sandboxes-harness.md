@@ -333,14 +333,14 @@ files in the order given, with Compose `-f` semantics:
 later scalars override earlier ones, nested mappings merge by key, and most
 lists append. The launcher passes five files in this order:
 
-1. `~/.config/sbx/global.yaml` — the shared host defaults.
-2. `~/.config/sbx/workspaces/<MULTICA_WORKSPACE_ID>.yaml` — the workspace
+1. `~/.config/multica-sbx/global.yaml` — the shared host defaults.
+2. `~/.config/multica-sbx/workspaces/<MULTICA_WORKSPACE_ID>.yaml` — the workspace
    layer, keyed by the daemon's workspace id (the sixth amendment). Optional: an
    absent file merges nothing.
-3. `~/.config/sbx/projects/<MULTICA_PROJECT_ID>.yaml` — the project layer,
+3. `~/.config/multica-sbx/projects/<MULTICA_PROJECT_ID>.yaml` — the project layer,
    keyed by the run's project (the seventh amendment). Optional: an absent file
    merges nothing.
-4. `~/.config/sbx/credentials/<owner>/<repo>.yaml` — the per-repository layer,
+4. `~/.config/multica-sbx/credentials/<owner>/<repo>.yaml` — the per-repository layer,
    keyed by the normalized `origin` (`github.com/miran248/multica-sandbox` →
    `<owner>/<repo>` lowercased, `.git` stripped, non-alphanumerics `-`).
 5. `$XDG_STATE_HOME/sbx/runs/<name>/sbxenv.yaml` — the generated run overlay.
@@ -388,16 +388,20 @@ path is the contract.
 
 ### Credential groups
 
-Five layers, all outside every checkout. The credential files, the sidecars and
-the run overlay are mode 0600; the scoped credential directories are 0700, the
-only traversable mode that keeps them private:
+Five layers, all outside every checkout, rooted at
+`${XDG_CONFIG_HOME:-$HOME/.config}/multica-sbx` — never `~/.config/sbx`, which
+Docker Sandboxes 0.57.0's sensitive-state mount guard rejects as a mount source
+with 403 unless `mounts.allowSensitiveState` is enabled; that setting stays at
+its secure default `false`. The credential files, the sidecars and the run
+overlay are mode 0600; the scoped credential directories are 0700, the only
+traversable mode that keeps them private:
 
 | Layer | Path | Reaches |
 | --- | --- | --- |
-| global | `~/.config/sbx/global.yaml` | every repository of every workspace |
-| workspace | `~/.config/sbx/workspaces/<MULTICA_WORKSPACE_ID>.yaml` | every project of one workspace |
-| project | `~/.config/sbx/projects/<MULTICA_PROJECT_ID>.yaml` | every repository of one project |
-| per-repository | `~/.config/sbx/credentials/<owner>/<repo>.yaml` | one repository |
+| global | `~/.config/multica-sbx/global.yaml` | every repository of every workspace |
+| workspace | `~/.config/multica-sbx/workspaces/<MULTICA_WORKSPACE_ID>.yaml` | every project of one workspace |
+| project | `~/.config/multica-sbx/projects/<MULTICA_PROJECT_ID>.yaml` | every repository of one project |
+| per-repository | `~/.config/multica-sbx/credentials/<owner>/<repo>.yaml` | one repository |
 | scoped directories | `workspaces/<id>/`, `projects/<id>/` and `credentials/<owner>/<repo>/`, each with `kube/`, `aws/`, `gcloud/` | read-only mounts, at the most specific scope that carries one |
 
 Precedence follows specificity: a repository's layer wins over the project one,
@@ -731,9 +735,9 @@ and the launcher renews an expired session from the keychain token:
    `sbx login` is the one interactive step; keep a read-scoped Docker access
    token as the keychain item so a run renews it. Re-running it installs the
    global egress rule, creates the credential layout
-   (`~/.config/sbx/global.yaml`,
-   `~/.config/sbx/workspaces/<MULTICA_WORKSPACE_ID>.yaml`,
-   `~/.config/sbx/credentials/<owner>/<repo>.yaml`, the `kube/`, `aws/` and
+   (`~/.config/multica-sbx/global.yaml`,
+   `~/.config/multica-sbx/workspaces/<MULTICA_WORKSPACE_ID>.yaml`,
+   `~/.config/multica-sbx/credentials/<owner>/<repo>.yaml`, the `kube/`, `aws/` and
    `gcloud/` directories) with the files mode 0600 and the directories 0700,
    and writes the built-in `github` proxy source (`command: gh auth token`)
    into the per-repository file. A custom proxy host is declared in the sidecar
@@ -766,7 +770,7 @@ The rollback boundary is the host, not an archive. The DSH profile and
 `~/bin/dsh` are kept, not held as a temporary rollback, because `general` runs
 the Dsh harness on the host permanently (MIR-366). Rollback of a delivery seat
 is one `multica agent update <id> --runtime-id <dsh>` plus re-pinning
-`1.6.0-11` from the record at `$XDG_CONFIG_HOME/sbx/rollback/`, which stays as
+`1.6.0-11` from the record at `$XDG_CONFIG_HOME/multica-sbx/rollback/`, which stays as
 the image rollback for the four Pi seats. The `msbx` configuration and state
 (`~/.config/msbx`, `~/.local/state/msbx`) are archived there and removed only
 after the first green ticket.
@@ -921,7 +925,7 @@ its subcommands (`sbx login`, `sbx env`, `sbx exec`, `sbx rm`, `sbx ls`,
 `sbx prune`, `sbx template`, `sbx secret`, `sbx policy`, `sbx port`), the
 `SBX_*` values that configure `sbx` itself, the sandbox name
 `sbx-<repo-key>-<ticket>-<run8>`, and the state and config under
-`$XDG_STATE_HOME/sbx/` and `~/.config/sbx/`. `sbx login` is unchanged and stays
+`$XDG_STATE_HOME/sbx/` and `~/.config/multica-sbx/`. `sbx login` is unchanged and stays
 the one interactive host step. `SBX_PROJECT`, `SBX_TICKET` and `SBX_RUN` are the
 launcher's contract inputs and keep their names: they name the substrate, not
 the command.
@@ -1081,7 +1085,7 @@ standing harness, not a rollback that expires. MIR-363 narrows the retirement
 this amendment left open to this correction: no ticket removes the pair.
 Rollback of a delivery seat is one
 `multica agent update <id> --runtime-id <dsh>` plus re-pinning `1.6.0-11` from
-the record at `$XDG_CONFIG_HOME/sbx/rollback/`, which stays as the image
+the record at `$XDG_CONFIG_HOME/multica-sbx/rollback/`, which stays as the image
 rollback for the four Pi seats. The retired `sbx-run` is not a rollback path.
 
 ### Proposed breakdown (MIR-357)
@@ -1582,7 +1586,7 @@ with a declaration surface beside it and one registration per run.
 
 ### The fourth layer
 
-`~/.config/sbx/workspaces/<MULTICA_WORKSPACE_ID>.yaml` merges second:
+`~/.config/multica-sbx/workspaces/<MULTICA_WORKSPACE_ID>.yaml` merges second:
 `global → workspace → per-repository → run`. `MULTICA_WORKSPACE_ID` is already
 in the run overlay's `MULTICA_*` allowlist, so the launcher keys the layer
 without asking the daemon for anything.
@@ -1638,8 +1642,8 @@ where `sbx` reads configuration. The declaration lives beside the layer
 instead:
 
 ```
-~/.config/sbx/workspaces/<MULTICA_WORKSPACE_ID>.secrets.yaml
-~/.config/sbx/credentials/<owner>/<repo>.secrets.yaml
+~/.config/multica-sbx/workspaces/<MULTICA_WORKSPACE_ID>.secrets.yaml
+~/.config/multica-sbx/credentials/<owner>/<repo>.secrets.yaml
 ```
 
 mode 0600 — refused at any other mode, wider or narrower, and refused inside a
@@ -1726,7 +1730,7 @@ That is a stated limit, not a claim that removal cannot be missed.
 
 ### Bootstrap and the retired advice
 
-`bootstrap` creates `~/.config/sbx/workspaces/` (0700) beside the existing
+`bootstrap` creates `~/.config/multica-sbx/workspaces/` (0700) beside the existing
 layout and, given an id from `MULTICA_WORKSPACE_ID` or `--workspace`, scaffolds
 that workspace's layer and sidecar at 0600 from commented skeletons, never
 overwriting an existing file. `--check` reports the directory and the resolved
@@ -1964,7 +1968,7 @@ beneath all of them.
 
 ### The project layer
 
-`~/.config/sbx/projects/<MULTICA_PROJECT_ID>.yaml` merges third, between the
+`~/.config/multica-sbx/projects/<MULTICA_PROJECT_ID>.yaml` merges third, between the
 workspace and the repository, with its `.secrets.yaml` sidecar beside it and
 `projects/<id>/{kube,aws,gcloud}/` beside the workspace directories.
 
@@ -2771,7 +2775,7 @@ are stated here because the catalog is a second repository and a second release:
 > A resolved credential value never enters a comment, a file or a commit — report
 > the name and the scope that supplied it.
 > A name missing from your shell is answered by `multica-pi-sbx env --print`, not
-> by opening `~/.config/sbx`.
+> by opening `~/.config/multica-sbx`.
 
 One prohibition and one pointer, because the wrapper already injects the values:
 nothing needs explaining at run time, and a paragraph of explanation would be a
@@ -2807,7 +2811,7 @@ credential does this scope carry".
 1. As the host seat, I want the credential group a sandbox already receives, so
    that my work does not begin with a search for state the launcher resolved.
 2. As the host seat, I want a name that is missing from my shell answered by one
-   command, so that I report the gap instead of reading `~/.config/sbx` by hand.
+   command, so that I report the gap instead of reading `~/.config/multica-sbx` by hand.
 3. As the host seat, I want the four tool configuration paths exported, so that
    `kubectl`, `aws` and `gcloud` answer from the scope that owns them without
    flags.

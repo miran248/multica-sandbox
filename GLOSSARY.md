@@ -34,8 +34,9 @@ per-run **sandbox**, and the `msbx` service box is retired.
   outside every checkout: the sandbox name, the mount set, the image pin and
   the run's environment. It is the last layer of the global → workspace →
   project → repo → run merge.
-- **Credential group** — the credentials for one credential scope: a workspace
-  file keyed by `MULTICA_WORKSPACE_ID`, a project file keyed by the run's
+- **Credential group** — the credentials for one credential scope, rooted at
+  `${XDG_CONFIG_HOME:-$HOME/.config}/multica-sbx` (never `~/.config/sbx`): a
+  workspace file keyed by `MULTICA_WORKSPACE_ID`, a project file keyed by the run's
   project, a per-repository file keyed by the normalized `origin`, and `kube/`,
   `aws/` and `gcloud/` directories at each of those three levels. The three
   groups carry the same surfaces — they differ in specificity, not capability.

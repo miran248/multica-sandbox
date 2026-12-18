@@ -173,14 +173,14 @@ EOF
 }
 
 write_layers() {
-    mkdir -p "$HOME/.config/sbx/credentials/miran248"
-    cat > "$HOME/.config/sbx/global.yaml" <<'EOF'
+    mkdir -p "$HOME/.config/multica-sbx/credentials/miran248"
+    cat > "$HOME/.config/multica-sbx/global.yaml" <<'EOF'
 schemaVersion: "1"
 agent: shell
 env:
   GLOBAL_FLAG: "one"
 EOF
-    cat > "$HOME/.config/sbx/credentials/miran248/multica-sandbox.yaml" <<'EOF'
+    cat > "$HOME/.config/multica-sbx/credentials/miran248/multica-sandbox.yaml" <<'EOF'
 schemaVersion: "1"
 agent: shell
 env:
@@ -199,22 +199,22 @@ EOF
 # write_workspace_layer ID writes the workspace layer a run merges, carrying one
 # workspace fact as environment.
 write_workspace_layer() {
-    mkdir -p "$HOME/.config/sbx/workspaces"
-    cat > "$HOME/.config/sbx/workspaces/$1.yaml" <<'EOF'
+    mkdir -p "$HOME/.config/multica-sbx/workspaces"
+    cat > "$HOME/.config/multica-sbx/workspaces/$1.yaml" <<'EOF'
 schemaVersion: "1"
 agent: shell
 env:
   CLOUDFLARE_ACCOUNT_ID: "acct-workspace-one"
 EOF
-    chmod 600 "$HOME/.config/sbx/workspaces/$1.yaml"
+    chmod 600 "$HOME/.config/multica-sbx/workspaces/$1.yaml"
 }
 
 # write_workspace_sidecar ID writes the mode-0600 sidecar that declares one
 # custom proxy service for the workspace: an environment variable, its
 # placeholder and the host command that answers the real value.
 write_workspace_sidecar() {
-    mkdir -p "$HOME/.config/sbx/workspaces"
-    cat > "$HOME/.config/sbx/workspaces/$1.secrets.yaml" <<'EOF'
+    mkdir -p "$HOME/.config/multica-sbx/workspaces"
+    cat > "$HOME/.config/multica-sbx/workspaces/$1.secrets.yaml" <<'EOF'
 schemaVersion: "1"
 custom:
   cloudflare:
@@ -223,28 +223,28 @@ custom:
     placeholder: sbx-cs-test-one
     command: security find-generic-password -s sbx-cf -w
 EOF
-    chmod 600 "$HOME/.config/sbx/workspaces/$1.secrets.yaml"
+    chmod 600 "$HOME/.config/multica-sbx/workspaces/$1.secrets.yaml"
 }
 
 # write_project_layer ID writes the project layer a run merges, carrying one
 # project fact as environment: the same surface as the workspace layer, one
 # level more specific.
 write_project_layer() {
-    mkdir -p "$HOME/.config/sbx/projects"
-    cat > "$HOME/.config/sbx/projects/$1.yaml" <<'EOF'
+    mkdir -p "$HOME/.config/multica-sbx/projects"
+    cat > "$HOME/.config/multica-sbx/projects/$1.yaml" <<'EOF'
 schemaVersion: "1"
 agent: shell
 env:
   CLOUDFLARE_ACCOUNT_ID: "acct-project-one"
 EOF
-    chmod 600 "$HOME/.config/sbx/projects/$1.yaml"
+    chmod 600 "$HOME/.config/multica-sbx/projects/$1.yaml"
 }
 
 # write_project_sidecar ID writes the project's custom-secret sidecar: one
 # service the workspace sidecar repeats, so the more specific one wins.
 write_project_sidecar() {
-    mkdir -p "$HOME/.config/sbx/projects"
-    cat > "$HOME/.config/sbx/projects/$1.secrets.yaml" <<'EOF'
+    mkdir -p "$HOME/.config/multica-sbx/projects"
+    cat > "$HOME/.config/multica-sbx/projects/$1.secrets.yaml" <<'EOF'
 schemaVersion: "1"
 custom:
   cloudflare:
@@ -253,14 +253,14 @@ custom:
     placeholder: sbx-cs-project
     command: security find-generic-password -s sbx-project-cf -w
 EOF
-    chmod 600 "$HOME/.config/sbx/projects/$1.secrets.yaml"
+    chmod 600 "$HOME/.config/multica-sbx/projects/$1.secrets.yaml"
 }
 
 # write_repo_sidecar writes the repository-scope sidecar beside the fixture's
 # repository layer: the more specific of the two scopes, so it wins a service
 # name the workspace sidecar repeats.
 write_repo_sidecar() {
-    cat > "$HOME/.config/sbx/credentials/miran248/multica-sandbox.secrets.yaml" <<'EOF'
+    cat > "$HOME/.config/multica-sbx/credentials/miran248/multica-sandbox.secrets.yaml" <<'EOF'
 schemaVersion: "1"
 custom:
   cloudflare:
@@ -269,7 +269,7 @@ custom:
     placeholder: sbx-cs-repo
     command: security find-generic-password -s sbx-repo-cf -w
 EOF
-    chmod 600 "$HOME/.config/sbx/credentials/miran248/multica-sandbox.secrets.yaml"
+    chmod 600 "$HOME/.config/multica-sbx/credentials/miran248/multica-sandbox.secrets.yaml"
 }
 
 # write_env_sidecar ID writes the mode-0600 sidecar the readback's cases resolve:
@@ -277,8 +277,8 @@ EOF
 # second whose source is a literal the fixture owns, so a readback that resolved
 # rather than reported would print it.
 write_env_sidecar() {
-    mkdir -p "$HOME/.config/sbx/workspaces"
-    cat > "$HOME/.config/sbx/workspaces/$1.secrets.yaml" <<'EOF'
+    mkdir -p "$HOME/.config/multica-sbx/workspaces"
+    cat > "$HOME/.config/multica-sbx/workspaces/$1.secrets.yaml" <<'EOF'
 schemaVersion: "1"
 custom:
   cloudflare:
@@ -292,7 +292,7 @@ custom:
     placeholder: sbx-cs-grafana
     value: sbx-secret-value-4310
 EOF
-    chmod 600 "$HOME/.config/sbx/workspaces/$1.secrets.yaml"
+    chmod 600 "$HOME/.config/multica-sbx/workspaces/$1.secrets.yaml"
 }
 
 make_repo() {
@@ -1365,8 +1365,8 @@ case_mount_refusal() {
     new_case mount_outside
     make_repo "$HOME/work/repo"
     write_pin
-    mkdir -p "$HOME/.config/sbx"
-    cat > "$HOME/.config/sbx/global.yaml" <<'EOF'
+    mkdir -p "$HOME/.config/multica-sbx"
+    cat > "$HOME/.config/multica-sbx/global.yaml" <<'EOF'
 schemaVersion: "1"
 agent: shell
 additionalWorkspaces:
@@ -1380,7 +1380,7 @@ EOF
     new_case mount_cred_rw
     make_repo "$HOME/work/repo"
     write_pin
-    cred=$HOME/.config/sbx/credentials/miran248
+    cred=$HOME/.config/multica-sbx/credentials/miran248
     mkdir -p "$cred/multica-sandbox/kube"
     cat > "$cred/multica-sandbox.yaml" <<EOF
 schemaVersion: "1"
@@ -1397,8 +1397,8 @@ EOF
     new_case lifecycle
     make_repo "$HOME/work/repo"
     write_pin
-    mkdir -p "$HOME/.config/sbx"
-    cat > "$HOME/.config/sbx/global.yaml" <<'EOF'
+    mkdir -p "$HOME/.config/multica-sbx"
+    cat > "$HOME/.config/multica-sbx/global.yaml" <<'EOF'
 schemaVersion: "1"
 agent: shell
 lifecycle:
@@ -1415,8 +1415,8 @@ case_mount_refusal_more() {
     new_case mount_flow
     make_repo "$HOME/work/repo"
     write_pin
-    mkdir -p "$HOME/.config/sbx"
-    cat > "$HOME/.config/sbx/global.yaml" <<'EOF'
+    mkdir -p "$HOME/.config/multica-sbx"
+    cat > "$HOME/.config/multica-sbx/global.yaml" <<'EOF'
 schemaVersion: "1"
 agent: shell
 additionalWorkspaces: [{path: /etc}]
@@ -1429,8 +1429,8 @@ EOF
     new_case mount_flow_multiline
     make_repo "$HOME/work/repo"
     write_pin
-    mkdir -p "$HOME/.config/sbx"
-    cat > "$HOME/.config/sbx/global.yaml" <<'EOF'
+    mkdir -p "$HOME/.config/multica-sbx"
+    cat > "$HOME/.config/multica-sbx/global.yaml" <<'EOF'
 schemaVersion: "1"
 agent: shell
 additionalWorkspaces:
@@ -1444,8 +1444,8 @@ EOF
     new_case ports_refused
     make_repo "$HOME/work/repo"
     write_pin
-    mkdir -p "$HOME/.config/sbx"
-    cat > "$HOME/.config/sbx/global.yaml" <<'EOF'
+    mkdir -p "$HOME/.config/multica-sbx"
+    cat > "$HOME/.config/multica-sbx/global.yaml" <<'EOF'
 schemaVersion: "1"
 agent: shell
 ports: ["8080:80"]
@@ -1458,8 +1458,8 @@ EOF
     new_case task_path_ro
     make_repo "$HOME/work/repo"
     write_pin
-    mkdir -p "$HOME/.config/sbx"
-    cat > "$HOME/.config/sbx/global.yaml" <<EOF
+    mkdir -p "$HOME/.config/multica-sbx"
+    cat > "$HOME/.config/multica-sbx/global.yaml" <<EOF
 schemaVersion: "1"
 agent: shell
 additionalWorkspaces:
@@ -1499,17 +1499,17 @@ case_bootstrap() {
     assert_out_contains "sbx login"
     assert_out_contains "egress"
     assert_out_contains "global.yaml"
-    assert_file_absent "$HOME/.config/sbx/global.yaml"
+    assert_file_absent "$HOME/.config/multica-sbx/global.yaml"
     assert_sbx_not_contains "policy allow"
 
     new_case bootstrap_empty
     run_in "$HOME" bootstrap
     assert_status 0
-    assert_file_exists "$HOME/.config/sbx/global.yaml"
-    assert_mode "$HOME/.config/sbx/global.yaml" 600
-    assert_dir_exists "$HOME/.config/sbx/credentials"
-    assert_mode "$HOME/.config/sbx/credentials" 700
-    assert_file_contains "$HOME/.config/sbx/global.yaml" 'schemaVersion: "1"'
+    assert_file_exists "$HOME/.config/multica-sbx/global.yaml"
+    assert_mode "$HOME/.config/multica-sbx/global.yaml" 600
+    assert_dir_exists "$HOME/.config/multica-sbx/credentials"
+    assert_mode "$HOME/.config/multica-sbx/credentials" 700
+    assert_file_contains "$HOME/.config/multica-sbx/global.yaml" 'schemaVersion: "1"'
     assert_sbx_contains "policy allow network --protocol tcp **"
     assert_file_contains "$CASE/policy.rules" "allow|global|**|net:connect:tcp"
     assert_out_contains "sbx login"
@@ -1523,10 +1523,10 @@ case_bootstrap() {
     assert_file_contains "$CASE/policy.rules" "allow|global|**|net:connect:tcp"
 
     # An operator's layer is never overwritten, only its mode is enforced.
-    printf '# operator marker\n' >> "$HOME/.config/sbx/global.yaml"
+    printf '# operator marker\n' >> "$HOME/.config/multica-sbx/global.yaml"
     run_in "$HOME" bootstrap
     assert_status 0
-    assert_file_contains "$HOME/.config/sbx/global.yaml" "# operator marker"
+    assert_file_contains "$HOME/.config/multica-sbx/global.yaml" "# operator marker"
 
     new_case bootstrap_check_ready
     run_in "$HOME" bootstrap
@@ -1538,7 +1538,7 @@ case_bootstrap() {
     make_repo "$HOME/work/repo"
     run_in "$HOME/work/repo" bootstrap
     assert_status 0
-    repo_cred=$HOME/.config/sbx/credentials/miran248
+    repo_cred=$HOME/.config/multica-sbx/credentials/miran248
     assert_file_exists "$repo_cred/multica-sandbox.yaml"
     assert_mode "$repo_cred/multica-sandbox.yaml" 600
     assert_file_contains "$repo_cred/multica-sandbox.yaml" "miran248/multica-sandbox"
@@ -1549,25 +1549,25 @@ case_bootstrap() {
     assert_dir_exists "$repo_cred/multica-sandbox/gcloud"
     assert_mode "$repo_cred/multica-sandbox" 700
     assert_mode "$repo_cred/multica-sandbox/kube" 700
-    assert_file_absent "$HOME/work/repo/.config/sbx/global.yaml"
+    assert_file_absent "$HOME/work/repo/.config/multica-sbx/global.yaml"
 
     new_case bootstrap_repo_flag
     run_in "$HOME" bootstrap --repo acme/widget
     assert_status 0
-    assert_file_exists "$HOME/.config/sbx/credentials/acme/widget.yaml"
-    assert_mode "$HOME/.config/sbx/credentials/acme/widget.yaml" 600
-    assert_dir_exists "$HOME/.config/sbx/credentials/acme/widget/kube"
+    assert_file_exists "$HOME/.config/multica-sbx/credentials/acme/widget.yaml"
+    assert_mode "$HOME/.config/multica-sbx/credentials/acme/widget.yaml" 600
+    assert_dir_exists "$HOME/.config/multica-sbx/credentials/acme/widget/kube"
 
     # The run keys the layer from origin_slug; a `.git` suffix and a URL must
     # land on the same key, not create a second layer the run never reads.
     run_in "$HOME" bootstrap --repo acme/widget.git
     assert_status 0
-    assert_file_exists "$HOME/.config/sbx/credentials/acme/widget.yaml"
-    assert_file_absent "$HOME/.config/sbx/credentials/acme/widget-git.yaml"
+    assert_file_exists "$HOME/.config/multica-sbx/credentials/acme/widget.yaml"
+    assert_file_absent "$HOME/.config/multica-sbx/credentials/acme/widget-git.yaml"
 
     run_in "$HOME" bootstrap --repo https://github.com/acme/gadget.git
     assert_status 0
-    assert_file_exists "$HOME/.config/sbx/credentials/acme/gadget.yaml"
+    assert_file_exists "$HOME/.config/multica-sbx/credentials/acme/gadget.yaml"
 
     run_in "$HOME" bootstrap --repo a/b/c
     assert_status 1
@@ -1862,13 +1862,13 @@ EOF
     assert_err_contains "answered nothing"
 
     new_case bootstrap_mode
-    mkdir -p "$HOME/.config/sbx"
-    printf 'schemaVersion: "1"\nagent: shell\n# keep me\n' > "$HOME/.config/sbx/global.yaml"
-    chmod 644 "$HOME/.config/sbx/global.yaml"
+    mkdir -p "$HOME/.config/multica-sbx"
+    printf 'schemaVersion: "1"\nagent: shell\n# keep me\n' > "$HOME/.config/multica-sbx/global.yaml"
+    chmod 644 "$HOME/.config/multica-sbx/global.yaml"
     run_in "$HOME" bootstrap
     assert_status 0
-    assert_mode "$HOME/.config/sbx/global.yaml" 600
-    assert_file_contains "$HOME/.config/sbx/global.yaml" "# keep me"
+    assert_mode "$HOME/.config/multica-sbx/global.yaml" 600
+    assert_file_contains "$HOME/.config/multica-sbx/global.yaml" "# keep me"
 
     new_case bootstrap_no_sbx
     PATH=/usr/bin:/bin:/usr/sbin:/sbin run_in "$HOME" bootstrap --check
@@ -1897,7 +1897,7 @@ EOF
     assert_status 0
     assert_file_contains "$CASE/install.log" "trust docker/tap"
     assert_file_contains "$CASE/install.log" "install docker/tap/sbx"
-    assert_file_exists "$HOME/.config/sbx/global.yaml"
+    assert_file_exists "$HOME/.config/multica-sbx/global.yaml"
     assert_sbx_contains "policy allow network --protocol tcp **"
 
     new_case bootstrap_check_no_install
@@ -1917,7 +1917,7 @@ EOF
     assert_status 1
     assert_out_contains "sbx: not installed"
     assert_file_absent "$CASE/install.log"
-    assert_file_absent "$HOME/.config/sbx/global.yaml"
+    assert_file_absent "$HOME/.config/multica-sbx/global.yaml"
 
     # An installer or a privilege that is not available falls back to printing
     # the documented command instead of prompting.
@@ -1960,7 +1960,7 @@ EOF
     new_case bootstrap_workspace
     run_in "$HOME" bootstrap --workspace "$FIXTURE_WORKSPACE"
     assert_status 0
-    ws_dir=$HOME/.config/sbx/workspaces
+    ws_dir=$HOME/.config/multica-sbx/workspaces
     ws_layer=$ws_dir/$FIXTURE_WORKSPACE.yaml
     ws_sidecar=$ws_dir/$FIXTURE_WORKSPACE.secrets.yaml
     assert_dir_exists "$ws_dir"
@@ -2007,7 +2007,7 @@ EOF
     run_in "$HOME" bootstrap --workspace "$FIXTURE_WORKSPACE" --project "$FIXTURE_PROJECT"
     assert_status 0
     for group in "workspaces/$FIXTURE_WORKSPACE" "projects/$FIXTURE_PROJECT"; do
-        group_root=$HOME/.config/sbx/$group
+        group_root=$HOME/.config/multica-sbx/$group
         assert_dir_exists "$group_root"
         assert_mode "$group_root" 700
         assert_file_exists "$group_root.yaml"
@@ -2024,7 +2024,7 @@ EOF
     done
 
     # Nothing that exists is overwritten.
-    project_root=$HOME/.config/sbx/projects/$FIXTURE_PROJECT
+    project_root=$HOME/.config/multica-sbx/projects/$FIXTURE_PROJECT
     printf 'env:\n  OPERATOR_MARKER: "one"\n' >> "$project_root.yaml"
     printf '# operator sidecar marker\n' >> "$project_root.secrets.yaml"
     run_in "$HOME" bootstrap --workspace "$FIXTURE_WORKSPACE" --project "$FIXTURE_PROJECT"
@@ -2042,7 +2042,7 @@ EOF
     # No project id: the directory is reported and the input it lacks is named.
     run_in "$HOME" bootstrap --check --workspace "$FIXTURE_WORKSPACE"
     assert_status 0
-    assert_out_contains "$HOME/.config/sbx/projects 700"
+    assert_out_contains "$HOME/.config/multica-sbx/projects 700"
     assert_out_not_contains "projects/$FIXTURE_PROJECT"
     assert_out_contains "pass --project <uuid>"
 
@@ -2057,22 +2057,22 @@ EOF
     run_in "$HOME/work/repo" bootstrap --workspace "$FIXTURE_WORKSPACE" --project "$FIXTURE_PROJECT"
     assert_status 0
     for skeleton in \
-        "$HOME/.config/sbx/global.yaml" \
-        "$HOME/.config/sbx/credentials/miran248/multica-sandbox.yaml" \
-        "$HOME/.config/sbx/workspaces/$FIXTURE_WORKSPACE.yaml" \
-        "$HOME/.config/sbx/workspaces/$FIXTURE_WORKSPACE.secrets.yaml" \
-        "$HOME/.config/sbx/projects/$FIXTURE_PROJECT.yaml" \
-        "$HOME/.config/sbx/projects/$FIXTURE_PROJECT.secrets.yaml"; do
+        "$HOME/.config/multica-sbx/global.yaml" \
+        "$HOME/.config/multica-sbx/credentials/miran248/multica-sandbox.yaml" \
+        "$HOME/.config/multica-sbx/workspaces/$FIXTURE_WORKSPACE.yaml" \
+        "$HOME/.config/multica-sbx/workspaces/$FIXTURE_WORKSPACE.secrets.yaml" \
+        "$HOME/.config/multica-sbx/projects/$FIXTURE_PROJECT.yaml" \
+        "$HOME/.config/multica-sbx/projects/$FIXTURE_PROJECT.secrets.yaml"; do
         if grep -F 'set-custom' "$skeleton" | grep -Fqv -- '--sandbox'; then
             not_ok "$skeleton recommends set-custom without --sandbox"
         else
             ok "$(basename "$skeleton") names no host-wide set-custom"
         fi
     done
-    assert_file_contains "$HOME/.config/sbx/global.yaml" "sbx secret set-custom"
-    assert_file_contains "$HOME/.config/sbx/workspaces/$FIXTURE_WORKSPACE.secrets.yaml" "placeholder:"
-    assert_file_contains "$HOME/.config/sbx/projects/$FIXTURE_PROJECT.secrets.yaml" "placeholder:"
-    assert_file_contains "$HOME/.config/sbx/projects/$FIXTURE_PROJECT.yaml" "env:"
+    assert_file_contains "$HOME/.config/multica-sbx/global.yaml" "sbx secret set-custom"
+    assert_file_contains "$HOME/.config/multica-sbx/workspaces/$FIXTURE_WORKSPACE.secrets.yaml" "placeholder:"
+    assert_file_contains "$HOME/.config/multica-sbx/projects/$FIXTURE_PROJECT.secrets.yaml" "placeholder:"
+    assert_file_contains "$HOME/.config/multica-sbx/projects/$FIXTURE_PROJECT.yaml" "env:"
 }
 
 # The durable temporary root `sbx` runs under (spec 0003's tenth amendment):
@@ -2154,8 +2154,8 @@ case_proxy_validation() {
     new_case proxy_no_binding
     make_repo "$HOME/work/repo"
     write_pin
-    mkdir -p "$HOME/.config/sbx"
-    cat > "$HOME/.config/sbx/global.yaml" <<'EOF'
+    mkdir -p "$HOME/.config/multica-sbx"
+    cat > "$HOME/.config/multica-sbx/global.yaml" <<'EOF'
 schemaVersion: "1"
 agent: shell
 secrets:
@@ -2170,8 +2170,8 @@ EOF
     new_case proxy_no_secret
     make_repo "$HOME/work/repo"
     write_pin
-    mkdir -p "$HOME/.config/sbx"
-    cat > "$HOME/.config/sbx/global.yaml" <<'EOF'
+    mkdir -p "$HOME/.config/multica-sbx"
+    cat > "$HOME/.config/multica-sbx/global.yaml" <<'EOF'
 schemaVersion: "1"
 agent: shell
 bindings:
@@ -2188,8 +2188,8 @@ EOF
     new_case proxy_no_value
     make_repo "$HOME/work/repo"
     write_pin
-    mkdir -p "$HOME/.config/sbx"
-    cat > "$HOME/.config/sbx/global.yaml" <<'EOF'
+    mkdir -p "$HOME/.config/multica-sbx"
+    cat > "$HOME/.config/multica-sbx/global.yaml" <<'EOF'
 schemaVersion: "1"
 agent: shell
 secrets:
@@ -2444,6 +2444,68 @@ case_gc() {
     assert_file_exists "$HOME/.local/state/sbx/runs/sbx-proj-mir-334-0a0a0a0a.json"
 }
 
+case_config_root() {
+    # The credential root is ~/.config/multica-sbx (MIR-943): layers, sidecars,
+    # credential directories, the run record and the rollback record all resolve
+    # there, and nothing reads or mounts the old ~/.config/sbx root.
+    new_case config_root_layers
+    make_repo "$HOME/work/repo"
+    write_pin
+    write_layers
+    write_workspace_layer "$FIXTURE_WORKSPACE"
+    MULTICA_PI_SBX_KEEP=1 MULTICA_TASK_ID=93000001 run_in "$HOME/work/repo"
+    assert_status 0
+    assert_create_layer_order \
+        "$HOME/.config/multica-sbx/global.yaml" \
+        "$HOME/.config/multica-sbx/workspaces/$FIXTURE_WORKSPACE.yaml" \
+        "$HOME/.config/multica-sbx/credentials/miran248/multica-sandbox.yaml" \
+        "$HOME/.local/state/sbx/runs/sbx-multica-sandbox-mir-334-93000001/sbxenv.yaml"
+    assert_file_not_contains "$CASE/overlay.yaml" "$HOME/.config/sbx"
+    record=$HOME/.local/state/sbx/runs/sbx-multica-sandbox-mir-334-93000001.json
+    assert_file_contains "$record" "\"workspace_layer\":\"$HOME/.config/multica-sbx/workspaces/$FIXTURE_WORKSPACE.yaml\""
+
+    # A layer left under the old root is not a fallback: it is neither merged
+    # nor mounted, and its mount source never reaches the overlay.
+    new_case config_root_old_ignored
+    make_repo "$HOME/work/repo"
+    write_pin
+    mkdir -p "$HOME/.config/sbx/workspaces/$FIXTURE_WORKSPACE/kube"
+    : > "$HOME/.config/sbx/workspaces/$FIXTURE_WORKSPACE/kube/config"
+    cat > "$HOME/.config/sbx/global.yaml" <<'EOF'
+schemaVersion: "1"
+agent: shell
+env:
+  OLD_ROOT_FLAG: "stale"
+additionalWorkspaces:
+  - path: /etc
+EOF
+    cat > "$HOME/.config/sbx/workspaces/$FIXTURE_WORKSPACE.yaml" <<EOF
+schemaVersion: "1"
+agent: shell
+env:
+  OLD_WORKSPACE_FLAG: "stale"
+additionalWorkspaces:
+  - path: $HOME/.config/sbx/workspaces/$FIXTURE_WORKSPACE/kube
+    readOnly: true
+EOF
+    chmod 600 "$HOME/.config/sbx/workspaces/$FIXTURE_WORKSPACE.yaml"
+    MULTICA_PI_SBX_KEEP=1 MULTICA_TASK_ID=93000002 run_in "$HOME/work/repo"
+    assert_status 0
+    assert_file_not_contains "$CASE/overlay.yaml" "OLD_ROOT_FLAG"
+    assert_file_not_contains "$CASE/overlay.yaml" "OLD_WORKSPACE_FLAG"
+    assert_file_not_contains "$CASE/overlay.yaml" "$HOME/.config/sbx"
+    record=$HOME/.local/state/sbx/runs/sbx-multica-sandbox-mir-334-93000002.json
+    assert_file_contains "$record" "\"workspace_layer\":\"$HOME/.config/multica-sbx/workspaces/$FIXTURE_WORKSPACE.yaml\""
+
+    # bootstrap writes the layout under the new root and never touches the old.
+    new_case config_root_bootstrap
+    run_in "$HOME" bootstrap --workspace "$FIXTURE_WORKSPACE"
+    assert_status 0
+    assert_file_exists "$HOME/.config/multica-sbx/global.yaml"
+    assert_dir_exists "$HOME/.config/multica-sbx/workspaces"
+    assert_file_absent "$HOME/.config/sbx/global.yaml"
+}
+
 case_workspace_layer() {
     # The fourth layer merges second and carries a workspace fact into the
     # overlay; the run with another workspace id merges none of it (spec 0003's
@@ -2458,16 +2520,16 @@ case_workspace_layer() {
     assert_file_contains "$CASE/overlay.yaml" 'CLOUDFLARE_ACCOUNT_ID: "acct-workspace-one"'
     assert_file_contains "$CASE/overlay.yaml" "MULTICA_WORKSPACE_ID: \"$FIXTURE_WORKSPACE\""
     assert_create_layer_order \
-        "$HOME/.config/sbx/global.yaml" \
-        "$HOME/.config/sbx/workspaces/$FIXTURE_WORKSPACE.yaml" \
-        "$HOME/.config/sbx/credentials/miran248/multica-sandbox.yaml" \
+        "$HOME/.config/multica-sbx/global.yaml" \
+        "$HOME/.config/multica-sbx/workspaces/$FIXTURE_WORKSPACE.yaml" \
+        "$HOME/.config/multica-sbx/credentials/miran248/multica-sandbox.yaml" \
         "$HOME/.local/state/sbx/runs/sbx-multica-sandbox-mir-334-91010001/sbxenv.yaml"
     assert_exec_layer_order \
-        "$HOME/.config/sbx/global.yaml" \
-        "$HOME/.config/sbx/workspaces/$FIXTURE_WORKSPACE.yaml" \
-        "$HOME/.config/sbx/credentials/miran248/multica-sandbox.yaml" \
+        "$HOME/.config/multica-sbx/global.yaml" \
+        "$HOME/.config/multica-sbx/workspaces/$FIXTURE_WORKSPACE.yaml" \
+        "$HOME/.config/multica-sbx/credentials/miran248/multica-sandbox.yaml" \
         "$HOME/.local/state/sbx/runs/sbx-multica-sandbox-mir-334-91010001/sbxenv.yaml"
-    ws_layer=$HOME/.config/sbx/workspaces/$FIXTURE_WORKSPACE.yaml
+    ws_layer=$HOME/.config/multica-sbx/workspaces/$FIXTURE_WORKSPACE.yaml
     record=$HOME/.local/state/sbx/runs/sbx-multica-sandbox-mir-334-91010001.json
     assert_file_contains "$record" "\"workspace_id\":\"$FIXTURE_WORKSPACE\""
     assert_file_contains "$record" "\"workspace_layer\":\"$ws_layer\""
@@ -2494,7 +2556,7 @@ case_workspace_layer() {
         ok "create carried no workspace layer, because this id has none"
     fi
     record=$HOME/.local/state/sbx/runs/sbx-multica-sandbox-mir-334-91010002.json
-    assert_file_contains "$record" "\"workspace_layer\":\"$HOME/.config/sbx/workspaces/$other.yaml\""
+    assert_file_contains "$record" "\"workspace_layer\":\"$HOME/.config/multica-sbx/workspaces/$other.yaml\""
 
     # The layer is optional: an absent file is the closed behaviour and the
     # record still names the path it resolved.
@@ -2505,7 +2567,7 @@ case_workspace_layer() {
     MULTICA_PI_SBX_KEEP=1 MULTICA_TASK_ID=91010003 run_in "$HOME/work/repo"
     assert_status 0
     record=$HOME/.local/state/sbx/runs/sbx-multica-sandbox-mir-334-91010003.json
-    assert_file_contains "$record" "\"workspace_layer\":\"$HOME/.config/sbx/workspaces/$FIXTURE_WORKSPACE.yaml\""
+    assert_file_contains "$record" "\"workspace_layer\":\"$HOME/.config/multica-sbx/workspaces/$FIXTURE_WORKSPACE.yaml\""
 
     # Identity fails closed: no variable, no run, and nothing is asked of sbx.
     new_case workspace_id_unset
@@ -2574,7 +2636,7 @@ case_workspace_custom_secrets() {
     fi
     record=$HOME/.local/state/sbx/runs/$sandbox.json
     assert_file_contains "$record" '"custom_services":["cloudflare"]'
-    assert_file_contains "$record" "\"workspace_layer\":\"$HOME/.config/sbx/workspaces/$FIXTURE_WORKSPACE.yaml\""
+    assert_file_contains "$record" "\"workspace_layer\":\"$HOME/.config/multica-sbx/workspaces/$FIXTURE_WORKSPACE.yaml\""
     # MULTICA_PI_SBX_KEEP keeps the entry, the sandbox and the record together:
     # the registration is logged and no removal follows it.
     assert_file_contains "$CASE/secret.log" "secret set-custom --sandbox $sandbox"
@@ -2671,7 +2733,7 @@ case_sidecar_precedence() {
     write_layers
     write_workspace_layer "$FIXTURE_WORKSPACE"
     write_workspace_sidecar "$FIXTURE_WORKSPACE"
-    cat > "$HOME/.config/sbx/credentials/miran248/multica-sandbox.secrets.yaml" <<'EOF'
+    cat > "$HOME/.config/multica-sbx/credentials/miran248/multica-sandbox.secrets.yaml" <<'EOF'
 schemaVersion: "1"
 custom:
   grafana:
@@ -2680,7 +2742,7 @@ custom:
     placeholder: sbx-cs-grafana
     command: sbxc-read grafana
 EOF
-    chmod 600 "$HOME/.config/sbx/credentials/miran248/multica-sandbox.secrets.yaml"
+    chmod 600 "$HOME/.config/multica-sbx/credentials/miran248/multica-sandbox.secrets.yaml"
     MULTICA_PI_SBX_KEEP=1 MULTICA_TASK_ID=91010102 run_in "$HOME/work/repo"
     assert_status 0
     sandbox=sbx-multica-sandbox-mir-334-91010102
@@ -2702,14 +2764,14 @@ EOF
     write_layers
     write_workspace_layer "$FIXTURE_WORKSPACE"
     write_workspace_sidecar "$FIXTURE_WORKSPACE"
-    cat > "$HOME/.config/sbx/credentials/miran248/multica-sandbox.secrets.yaml" <<'EOF'
+    cat > "$HOME/.config/multica-sbx/credentials/miran248/multica-sandbox.secrets.yaml" <<'EOF'
 schemaVersion: "1"
 custom:
   cloudflare:
     host: api.cloudflare.com
     command: security find-generic-password -s sbx-repo-cf -w
 EOF
-    chmod 600 "$HOME/.config/sbx/credentials/miran248/multica-sandbox.secrets.yaml"
+    chmod 600 "$HOME/.config/multica-sbx/credentials/miran248/multica-sandbox.secrets.yaml"
     MULTICA_TASK_ID=91010109 run_in "$HOME/work/repo"
     assert_status 0
     sandbox=sbx-multica-sandbox-mir-334-91010109
@@ -2771,8 +2833,8 @@ EOF
     write_pin
     write_layers
     write_workspace_layer "$FIXTURE_WORKSPACE"
-    mkdir -p "$HOME/.config/sbx/workspaces"
-    cat > "$HOME/.config/sbx/workspaces/$FIXTURE_WORKSPACE.secrets.yaml" <<'EOF'
+    mkdir -p "$HOME/.config/multica-sbx/workspaces"
+    cat > "$HOME/.config/multica-sbx/workspaces/$FIXTURE_WORKSPACE.secrets.yaml" <<'EOF'
 schemaVersion: "1"
 custom:
   cloudflare:
@@ -2783,7 +2845,7 @@ custom:
     format: "Bearer %s"                 # optional; the default
     command: security find-generic-password -s sbx-cf -w   # the host source
 EOF
-    chmod 600 "$HOME/.config/sbx/workspaces/$FIXTURE_WORKSPACE.secrets.yaml"
+    chmod 600 "$HOME/.config/multica-sbx/workspaces/$FIXTURE_WORKSPACE.secrets.yaml"
     MULTICA_TASK_ID=91010103 run_in "$HOME/work/repo"
     assert_status 0
     sandbox=sbx-multica-sandbox-mir-334-91010103
@@ -2798,8 +2860,8 @@ EOF
     write_pin
     write_layers
     write_workspace_layer "$FIXTURE_WORKSPACE"
-    mkdir -p "$HOME/.config/sbx/workspaces"
-    cat > "$HOME/.config/sbx/workspaces/$FIXTURE_WORKSPACE.secrets.yaml" <<'EOF'
+    mkdir -p "$HOME/.config/multica-sbx/workspaces"
+    cat > "$HOME/.config/multica-sbx/workspaces/$FIXTURE_WORKSPACE.secrets.yaml" <<'EOF'
 schemaVersion: "1"
 custom:
   cloudflare:
@@ -2808,7 +2870,7 @@ custom:
     placeholder: sbx-cs-test-one
     value: the-literal-credential
 EOF
-    chmod 600 "$HOME/.config/sbx/workspaces/$FIXTURE_WORKSPACE.secrets.yaml"
+    chmod 600 "$HOME/.config/multica-sbx/workspaces/$FIXTURE_WORKSPACE.secrets.yaml"
     MULTICA_PI_SBX_KEEP=1 MULTICA_TASK_ID=91010104 run_in "$HOME/work/repo"
     assert_status 0
     sandbox=sbx-multica-sandbox-mir-334-91010104
@@ -2826,7 +2888,7 @@ EOF
     write_layers
     write_workspace_layer "$FIXTURE_WORKSPACE"
     write_workspace_sidecar "$FIXTURE_WORKSPACE"
-    chmod 700 "$HOME/.config/sbx/workspaces/$FIXTURE_WORKSPACE.secrets.yaml"
+    chmod 700 "$HOME/.config/multica-sbx/workspaces/$FIXTURE_WORKSPACE.secrets.yaml"
     MULTICA_TASK_ID=91010105 run_in "$HOME/work/repo"
     assert_status 1
     assert_err_contains "is mode 700"
@@ -2838,8 +2900,8 @@ EOF
     make_repo "$HOME/work/repo"
     write_pin
     write_layers
-    mkdir -p "$HOME/.config/sbx/workspaces"
-    cat > "$HOME/.config/sbx/workspaces/$FIXTURE_WORKSPACE.yaml" <<EOF
+    mkdir -p "$HOME/.config/multica-sbx/workspaces"
+    cat > "$HOME/.config/multica-sbx/workspaces/$FIXTURE_WORKSPACE.yaml" <<EOF
 schemaVersion: "1"
 agent: shell
 env:
@@ -2847,7 +2909,7 @@ env:
   MULTICA_WORKSPACE_ID: "00000000-0000-4000-8000-000000000000"
   CLOUDFLARE_ACCOUNT_ID: "acct-workspace-one"
 EOF
-    chmod 600 "$HOME/.config/sbx/workspaces/$FIXTURE_WORKSPACE.yaml"
+    chmod 600 "$HOME/.config/multica-sbx/workspaces/$FIXTURE_WORKSPACE.yaml"
     MULTICA_PI_SBX_KEEP=1 MULTICA_TASK_ID=91010106 run_in "$HOME/work/repo"
     assert_status 0
     assert_file_contains "$CASE/overlay.yaml" 'CLOUDFLARE_ACCOUNT_ID: "acct-workspace-one"'
@@ -2875,7 +2937,7 @@ case_workspace_refusals() {
     write_pin
     write_layers
     write_workspace_layer "$FIXTURE_WORKSPACE"
-    sidecar=$HOME/.config/sbx/workspaces/$FIXTURE_WORKSPACE.secrets.yaml
+    sidecar=$HOME/.config/multica-sbx/workspaces/$FIXTURE_WORKSPACE.secrets.yaml
     mkdir -p "$(dirname "$sidecar")"
     cat > "$sidecar" <<'EOF'
 schemaVersion: "1"
@@ -2899,7 +2961,7 @@ EOF
     write_layers
     write_workspace_layer "$FIXTURE_WORKSPACE"
     write_workspace_sidecar "$FIXTURE_WORKSPACE"
-    chmod 644 "$HOME/.config/sbx/workspaces/$FIXTURE_WORKSPACE.secrets.yaml"
+    chmod 644 "$HOME/.config/multica-sbx/workspaces/$FIXTURE_WORKSPACE.secrets.yaml"
     MULTICA_TASK_ID=91010011 run_in "$HOME/work/repo"
     assert_status 1
     assert_err_contains "is mode 644"
@@ -2911,8 +2973,8 @@ EOF
     new_case sidecar_in_checkout
     make_repo "$HOME/work/repo"
     write_pin
-    mkdir -p "$HOME/work/repo/cfg/sbx/workspaces"
-    cat > "$HOME/work/repo/cfg/sbx/workspaces/$FIXTURE_WORKSPACE.secrets.yaml" <<'EOF'
+    mkdir -p "$HOME/work/repo/cfg/multica-sbx/workspaces"
+    cat > "$HOME/work/repo/cfg/multica-sbx/workspaces/$FIXTURE_WORKSPACE.secrets.yaml" <<'EOF'
 schemaVersion: "1"
 custom:
   cloudflare:
@@ -2921,7 +2983,7 @@ custom:
     placeholder: sbx-cs-test-one
     command: security find-generic-password -s sbx-cf -w
 EOF
-    chmod 600 "$HOME/work/repo/cfg/sbx/workspaces/$FIXTURE_WORKSPACE.secrets.yaml"
+    chmod 600 "$HOME/work/repo/cfg/multica-sbx/workspaces/$FIXTURE_WORKSPACE.secrets.yaml"
     XDG_CONFIG_HOME=$HOME/work/repo/cfg MULTICA_TASK_ID=91010012 run_in "$HOME/work/repo"
     assert_status 1
     assert_err_contains "is inside the checkout"
@@ -2931,7 +2993,7 @@ EOF
     make_repo "$HOME/work/repo"
     write_pin
     write_layers
-    sidecar=$HOME/.config/sbx/workspaces/$FIXTURE_WORKSPACE.secrets.yaml
+    sidecar=$HOME/.config/multica-sbx/workspaces/$FIXTURE_WORKSPACE.secrets.yaml
     mkdir -p "$(dirname "$sidecar")"
     cat > "$sidecar" <<'EOF'
 schemaVersion: "1"
@@ -2951,7 +3013,7 @@ EOF
     make_repo "$HOME/work/repo"
     write_pin
     write_layers
-    sidecar=$HOME/.config/sbx/workspaces/$FIXTURE_WORKSPACE.secrets.yaml
+    sidecar=$HOME/.config/multica-sbx/workspaces/$FIXTURE_WORKSPACE.secrets.yaml
     mkdir -p "$(dirname "$sidecar")"
     cat > "$sidecar" <<'EOF'
 schemaVersion: "1"
@@ -2976,8 +3038,8 @@ case_workspace_widening() {
     new_case ws_lifecycle
     make_repo "$HOME/work/repo"
     write_pin
-    mkdir -p "$HOME/.config/sbx/workspaces"
-    cat > "$HOME/.config/sbx/workspaces/$FIXTURE_WORKSPACE.yaml" <<'EOF'
+    mkdir -p "$HOME/.config/multica-sbx/workspaces"
+    cat > "$HOME/.config/multica-sbx/workspaces/$FIXTURE_WORKSPACE.yaml" <<'EOF'
 schemaVersion: "1"
 agent: shell
 lifecycle:
@@ -2992,8 +3054,8 @@ EOF
     new_case ws_ports
     make_repo "$HOME/work/repo"
     write_pin
-    mkdir -p "$HOME/.config/sbx/workspaces"
-    cat > "$HOME/.config/sbx/workspaces/$FIXTURE_WORKSPACE.yaml" <<'EOF'
+    mkdir -p "$HOME/.config/multica-sbx/workspaces"
+    cat > "$HOME/.config/multica-sbx/workspaces/$FIXTURE_WORKSPACE.yaml" <<'EOF'
 schemaVersion: "1"
 agent: shell
 ports: ["8080:80"]
@@ -3006,8 +3068,8 @@ EOF
     new_case ws_flow_workspaces
     make_repo "$HOME/work/repo"
     write_pin
-    mkdir -p "$HOME/.config/sbx/workspaces"
-    cat > "$HOME/.config/sbx/workspaces/$FIXTURE_WORKSPACE.yaml" <<'EOF'
+    mkdir -p "$HOME/.config/multica-sbx/workspaces"
+    cat > "$HOME/.config/multica-sbx/workspaces/$FIXTURE_WORKSPACE.yaml" <<'EOF'
 schemaVersion: "1"
 agent: shell
 additionalWorkspaces: [{path: /etc}]
@@ -3020,8 +3082,8 @@ EOF
     new_case ws_workdir_redirect
     make_repo "$HOME/work/repo"
     write_pin
-    mkdir -p "$HOME/.config/sbx/workspaces" "$CASE/elsewhere"
-    cat > "$HOME/.config/sbx/workspaces/$FIXTURE_WORKSPACE.yaml" <<EOF
+    mkdir -p "$HOME/.config/multica-sbx/workspaces" "$CASE/elsewhere"
+    cat > "$HOME/.config/multica-sbx/workspaces/$FIXTURE_WORKSPACE.yaml" <<EOF
 schemaVersion: "1"
 agent: shell
 workspace: $CASE/elsewhere
@@ -3034,8 +3096,8 @@ EOF
     new_case ws_mount_outside
     make_repo "$HOME/work/repo"
     write_pin
-    mkdir -p "$HOME/.config/sbx/workspaces"
-    cat > "$HOME/.config/sbx/workspaces/$FIXTURE_WORKSPACE.yaml" <<'EOF'
+    mkdir -p "$HOME/.config/multica-sbx/workspaces"
+    cat > "$HOME/.config/multica-sbx/workspaces/$FIXTURE_WORKSPACE.yaml" <<'EOF'
 schemaVersion: "1"
 agent: shell
 additionalWorkspaces:
@@ -3049,8 +3111,8 @@ EOF
     new_case ws_in_checkout
     make_repo "$HOME/work/repo"
     write_pin
-    mkdir -p "$HOME/work/repo/cfg/sbx/workspaces"
-    cat > "$HOME/work/repo/cfg/sbx/workspaces/$FIXTURE_WORKSPACE.yaml" <<'EOF'
+    mkdir -p "$HOME/work/repo/cfg/multica-sbx/workspaces"
+    cat > "$HOME/work/repo/cfg/multica-sbx/workspaces/$FIXTURE_WORKSPACE.yaml" <<'EOF'
 schemaVersion: "1"
 agent: shell
 env:
@@ -3077,22 +3139,22 @@ case_project_layer() {
     sandbox=sbx-multica-sandbox-mir-334-91020001
     record=$HOME/.local/state/sbx/runs/$sandbox.json
     overlay=$HOME/.local/state/sbx/runs/$sandbox/sbxenv.yaml
-    project_layer=$HOME/.config/sbx/projects/$FIXTURE_PROJECT.yaml
+    project_layer=$HOME/.config/multica-sbx/projects/$FIXTURE_PROJECT.yaml
     # The more specific scope declares the name, so its value is the one the
     # overlay carries and the workspace's is shadowed.
     assert_file_contains "$CASE/overlay.yaml" 'CLOUDFLARE_ACCOUNT_ID: "acct-project-one"'
     assert_file_not_contains "$CASE/overlay.yaml" 'acct-workspace-one'
     assert_create_layer_order \
-        "$HOME/.config/sbx/global.yaml" \
-        "$HOME/.config/sbx/workspaces/$FIXTURE_WORKSPACE.yaml" \
+        "$HOME/.config/multica-sbx/global.yaml" \
+        "$HOME/.config/multica-sbx/workspaces/$FIXTURE_WORKSPACE.yaml" \
         "$project_layer" \
-        "$HOME/.config/sbx/credentials/miran248/multica-sandbox.yaml" \
+        "$HOME/.config/multica-sbx/credentials/miran248/multica-sandbox.yaml" \
         "$overlay"
     assert_exec_layer_order \
-        "$HOME/.config/sbx/global.yaml" \
-        "$HOME/.config/sbx/workspaces/$FIXTURE_WORKSPACE.yaml" \
+        "$HOME/.config/multica-sbx/global.yaml" \
+        "$HOME/.config/multica-sbx/workspaces/$FIXTURE_WORKSPACE.yaml" \
         "$project_layer" \
-        "$HOME/.config/sbx/credentials/miran248/multica-sandbox.yaml" \
+        "$HOME/.config/multica-sbx/credentials/miran248/multica-sandbox.yaml" \
         "$overlay"
     assert_file_contains "$record" "\"project_id\":\"$FIXTURE_PROJECT\""
     assert_file_contains "$record" "\"project_layer\":\"$project_layer\""
@@ -3112,16 +3174,16 @@ case_project_layer() {
     # The absent scope is skipped without reordering the rest: the sequence is
     # asserted whole rather than by the absence of a `projects/` substring.
     assert_create_layer_order \
-        "$HOME/.config/sbx/global.yaml" \
-        "$HOME/.config/sbx/credentials/miran248/multica-sandbox.yaml" \
+        "$HOME/.config/multica-sbx/global.yaml" \
+        "$HOME/.config/multica-sbx/credentials/miran248/multica-sandbox.yaml" \
         "$HOME/.local/state/sbx/runs/sbx-multica-sandbox-mir-334-91020002/sbxenv.yaml"
     assert_exec_layer_order \
-        "$HOME/.config/sbx/global.yaml" \
-        "$HOME/.config/sbx/credentials/miran248/multica-sandbox.yaml" \
+        "$HOME/.config/multica-sbx/global.yaml" \
+        "$HOME/.config/multica-sbx/credentials/miran248/multica-sandbox.yaml" \
         "$HOME/.local/state/sbx/runs/sbx-multica-sandbox-mir-334-91020002/sbxenv.yaml"
     record=$HOME/.local/state/sbx/runs/sbx-multica-sandbox-mir-334-91020002.json
     assert_file_contains "$record" "\"project_id\":\"$other\""
-    assert_file_contains "$record" "\"project_layer\":\"$HOME/.config/sbx/projects/$other.yaml\""
+    assert_file_contains "$record" "\"project_layer\":\"$HOME/.config/multica-sbx/projects/$other.yaml\""
 
     # The identity the platform does not supply is derived from the ticket: the
     # fake CLI answers `issue get` with the project its issue belongs to, so the
@@ -3235,7 +3297,7 @@ case_project_credentials() {
     make_repo "$HOME/work/repo"
     write_pin
     write_layers
-    ws_dirs=$HOME/.config/sbx/workspaces/$FIXTURE_WORKSPACE
+    ws_dirs=$HOME/.config/multica-sbx/workspaces/$FIXTURE_WORKSPACE
     mkdir -p "$ws_dirs/kube"
     : > "$ws_dirs/kube/config"
     MULTICA_PI_SBX_KEEP=1 MULTICA_TASK_ID=91030001 run_in "$HOME/work/repo"
@@ -3248,8 +3310,8 @@ case_project_credentials() {
     make_repo "$HOME/work/repo"
     write_pin
     write_layers
-    ws_dirs=$HOME/.config/sbx/workspaces/$FIXTURE_WORKSPACE
-    pr_dirs=$HOME/.config/sbx/projects/$FIXTURE_PROJECT
+    ws_dirs=$HOME/.config/multica-sbx/workspaces/$FIXTURE_WORKSPACE
+    pr_dirs=$HOME/.config/multica-sbx/projects/$FIXTURE_PROJECT
     mkdir -p "$ws_dirs/kube" "$pr_dirs/kube"
     : > "$ws_dirs/kube/config"
     : > "$pr_dirs/kube/config"
@@ -3263,9 +3325,9 @@ case_project_credentials() {
     make_repo "$HOME/work/repo"
     write_pin
     write_layers
-    ws_dirs=$HOME/.config/sbx/workspaces/$FIXTURE_WORKSPACE
-    pr_dirs=$HOME/.config/sbx/projects/$FIXTURE_PROJECT
-    cred=$HOME/.config/sbx/credentials/miran248/multica-sandbox
+    ws_dirs=$HOME/.config/multica-sbx/workspaces/$FIXTURE_WORKSPACE
+    pr_dirs=$HOME/.config/multica-sbx/projects/$FIXTURE_PROJECT
+    cred=$HOME/.config/multica-sbx/credentials/miran248/multica-sandbox
     mkdir -p "$ws_dirs/kube" "$pr_dirs/kube" "$cred/kube"
     : > "$ws_dirs/kube/config"
     : > "$pr_dirs/kube/config"
@@ -3276,7 +3338,7 @@ case_project_credentials() {
     assert_overlay_readonly "$cred/kube"
     assert_overlay_unmounted "$ws_dirs/kube"
     assert_overlay_unmounted "$pr_dirs/kube"
-    assert_file_not_contains "$CASE/overlay.yaml" "$HOME/.config/sbx/projects"
+    assert_file_not_contains "$CASE/overlay.yaml" "$HOME/.config/multica-sbx/projects"
 
     # The roles resolve one at a time: the most specific holder of each role wins
     # that role, and the other two are a broader scope's.
@@ -3284,8 +3346,8 @@ case_project_credentials() {
     make_repo "$HOME/work/repo"
     write_pin
     write_layers
-    ws_dirs=$HOME/.config/sbx/workspaces/$FIXTURE_WORKSPACE
-    pr_dirs=$HOME/.config/sbx/projects/$FIXTURE_PROJECT
+    ws_dirs=$HOME/.config/multica-sbx/workspaces/$FIXTURE_WORKSPACE
+    pr_dirs=$HOME/.config/multica-sbx/projects/$FIXTURE_PROJECT
     mkdir -p "$ws_dirs/aws" "$pr_dirs/gcloud"
     : > "$ws_dirs/aws/config"
     : > "$ws_dirs/aws/credentials"
@@ -3316,9 +3378,9 @@ case_env_readback() {
     write_workspace_layer "$FIXTURE_WORKSPACE"
     write_project_layer "$FIXTURE_PROJECT"
     write_env_sidecar "$FIXTURE_WORKSPACE"
-    ws_dirs=$HOME/.config/sbx/workspaces/$FIXTURE_WORKSPACE
-    pr_dirs=$HOME/.config/sbx/projects/$FIXTURE_PROJECT
-    repo_dirs=$HOME/.config/sbx/credentials/miran248/multica-sandbox
+    ws_dirs=$HOME/.config/multica-sbx/workspaces/$FIXTURE_WORKSPACE
+    pr_dirs=$HOME/.config/multica-sbx/projects/$FIXTURE_PROJECT
+    repo_dirs=$HOME/.config/multica-sbx/credentials/miran248/multica-sandbox
     mkdir -p "$ws_dirs/kube" "$pr_dirs/aws" "$repo_dirs/gcloud"
     SBX_LS_ERROR="the daemon is not running"
     export SBX_LS_ERROR
@@ -3354,9 +3416,9 @@ EOF
     new_case env_most_specific_path
     make_repo "$HOME/work/repo"
     write_layers
-    ws_dirs=$HOME/.config/sbx/workspaces/$FIXTURE_WORKSPACE
-    pr_dirs=$HOME/.config/sbx/projects/$FIXTURE_PROJECT
-    repo_dirs=$HOME/.config/sbx/credentials/miran248/multica-sandbox
+    ws_dirs=$HOME/.config/multica-sbx/workspaces/$FIXTURE_WORKSPACE
+    pr_dirs=$HOME/.config/multica-sbx/projects/$FIXTURE_PROJECT
+    repo_dirs=$HOME/.config/multica-sbx/credentials/miran248/multica-sandbox
     mkdir -p "$ws_dirs/kube" "$pr_dirs/kube" "$repo_dirs/kube"
     run_in "$HOME/work/repo" env --workspace "$FIXTURE_WORKSPACE" --project "$FIXTURE_PROJECT"
     assert_status 0
@@ -3393,7 +3455,7 @@ case_env_rendering() {
     write_workspace_layer "$FIXTURE_WORKSPACE"
     write_project_layer "$FIXTURE_PROJECT"
     write_env_sidecar "$FIXTURE_WORKSPACE"
-    ws_dirs=$HOME/.config/sbx/workspaces/$FIXTURE_WORKSPACE
+    ws_dirs=$HOME/.config/multica-sbx/workspaces/$FIXTURE_WORKSPACE
     mkdir -p "$ws_dirs/kube"
     run_in "$HOME/work/repo" env --json --workspace "$FIXTURE_WORKSPACE" --project "$FIXTURE_PROJECT"
     assert_status 0
@@ -3441,7 +3503,7 @@ case_env_export() {
     write_workspace_layer "$FIXTURE_WORKSPACE"
     write_project_layer "$FIXTURE_PROJECT"
     write_env_sidecar "$FIXTURE_WORKSPACE"
-    cat >> "$HOME/.config/sbx/workspaces/$FIXTURE_WORKSPACE.yaml" <<'EOF'
+    cat >> "$HOME/.config/multica-sbx/workspaces/$FIXTURE_WORKSPACE.yaml" <<'EOF'
   QUOTED_FLAG: "it's two words"
 EOF
     run_in "$HOME/work/repo" env --export --workspace "$FIXTURE_WORKSPACE" --project "$FIXTURE_PROJECT"
@@ -3514,7 +3576,7 @@ case_env_scope() {
     make_repo "$HOME/work/repo"
     write_layers
     write_env_sidecar "$FIXTURE_WORKSPACE"
-    pr_dirs=$HOME/.config/sbx/projects/$FIXTURE_PROJECT
+    pr_dirs=$HOME/.config/multica-sbx/projects/$FIXTURE_PROJECT
     mkdir -p "$pr_dirs/aws"
     run_in "$HOME/work/repo" env --role aws --workspace "$FIXTURE_WORKSPACE" --project "$FIXTURE_PROJECT"
     assert_status 0
@@ -3679,9 +3741,9 @@ case_wrapper() {
     write_env_sidecar "$FIXTURE_WORKSPACE"
     MULTICA_PROJECT_ID=$FIXTURE_PROJECT
     export MULTICA_PROJECT_ID
-    ws_dirs=$HOME/.config/sbx/workspaces/$FIXTURE_WORKSPACE
-    pr_dirs=$HOME/.config/sbx/projects/$FIXTURE_PROJECT
-    repo_dirs=$HOME/.config/sbx/credentials/miran248/multica-sandbox
+    ws_dirs=$HOME/.config/multica-sbx/workspaces/$FIXTURE_WORKSPACE
+    pr_dirs=$HOME/.config/multica-sbx/projects/$FIXTURE_PROJECT
+    repo_dirs=$HOME/.config/multica-sbx/credentials/miran248/multica-sandbox
     mkdir -p "$ws_dirs/kube" "$pr_dirs/aws" "$repo_dirs/gcloud"
     install_wrapper
     run_wrapper "$HOME/work/repo" --model deepseek/deepseek-flash --thinking high
@@ -3770,15 +3832,15 @@ case_project_refusals() {
     new_case project_lifecycle
     make_repo "$HOME/work/repo"
     write_pin
-    mkdir -p "$HOME/.config/sbx/projects"
-    cat > "$HOME/.config/sbx/projects/$FIXTURE_PROJECT.yaml" <<'EOF'
+    mkdir -p "$HOME/.config/multica-sbx/projects"
+    cat > "$HOME/.config/multica-sbx/projects/$FIXTURE_PROJECT.yaml" <<'EOF'
 schemaVersion: "1"
 agent: shell
 lifecycle:
   initialize:
     - command: echo no
 EOF
-    chmod 600 "$HOME/.config/sbx/projects/$FIXTURE_PROJECT.yaml"
+    chmod 600 "$HOME/.config/multica-sbx/projects/$FIXTURE_PROJECT.yaml"
     MULTICA_TASK_ID=91040001 run_in "$HOME/work/repo"
     assert_status 1
     assert_err_contains "lifecycle"
@@ -3787,13 +3849,13 @@ EOF
     new_case project_ports
     make_repo "$HOME/work/repo"
     write_pin
-    mkdir -p "$HOME/.config/sbx/projects"
-    cat > "$HOME/.config/sbx/projects/$FIXTURE_PROJECT.yaml" <<'EOF'
+    mkdir -p "$HOME/.config/multica-sbx/projects"
+    cat > "$HOME/.config/multica-sbx/projects/$FIXTURE_PROJECT.yaml" <<'EOF'
 schemaVersion: "1"
 agent: shell
 ports: ["8080:80"]
 EOF
-    chmod 600 "$HOME/.config/sbx/projects/$FIXTURE_PROJECT.yaml"
+    chmod 600 "$HOME/.config/multica-sbx/projects/$FIXTURE_PROJECT.yaml"
     MULTICA_TASK_ID=91040002 run_in "$HOME/work/repo"
     assert_status 1
     assert_err_contains "publishes ports"
@@ -3802,13 +3864,13 @@ EOF
     new_case project_flow_workspaces
     make_repo "$HOME/work/repo"
     write_pin
-    mkdir -p "$HOME/.config/sbx/projects"
-    cat > "$HOME/.config/sbx/projects/$FIXTURE_PROJECT.yaml" <<'EOF'
+    mkdir -p "$HOME/.config/multica-sbx/projects"
+    cat > "$HOME/.config/multica-sbx/projects/$FIXTURE_PROJECT.yaml" <<'EOF'
 schemaVersion: "1"
 agent: shell
 additionalWorkspaces: [{path: /etc}]
 EOF
-    chmod 600 "$HOME/.config/sbx/projects/$FIXTURE_PROJECT.yaml"
+    chmod 600 "$HOME/.config/multica-sbx/projects/$FIXTURE_PROJECT.yaml"
     MULTICA_TASK_ID=91040003 run_in "$HOME/work/repo"
     assert_status 1
     assert_err_contains "flow-style"
@@ -3817,13 +3879,13 @@ EOF
     new_case project_workdir_redirect
     make_repo "$HOME/work/repo"
     write_pin
-    mkdir -p "$HOME/.config/sbx/projects" "$CASE/elsewhere"
-    cat > "$HOME/.config/sbx/projects/$FIXTURE_PROJECT.yaml" <<EOF
+    mkdir -p "$HOME/.config/multica-sbx/projects" "$CASE/elsewhere"
+    cat > "$HOME/.config/multica-sbx/projects/$FIXTURE_PROJECT.yaml" <<EOF
 schemaVersion: "1"
 agent: shell
 workspace: $CASE/elsewhere
 EOF
-    chmod 600 "$HOME/.config/sbx/projects/$FIXTURE_PROJECT.yaml"
+    chmod 600 "$HOME/.config/multica-sbx/projects/$FIXTURE_PROJECT.yaml"
     MULTICA_TASK_ID=91040004 run_in "$HOME/work/repo"
     assert_status 1
     assert_err_contains "redirect the workdir"
@@ -3832,14 +3894,14 @@ EOF
     new_case project_mount_outside
     make_repo "$HOME/work/repo"
     write_pin
-    mkdir -p "$HOME/.config/sbx/projects"
-    cat > "$HOME/.config/sbx/projects/$FIXTURE_PROJECT.yaml" <<'EOF'
+    mkdir -p "$HOME/.config/multica-sbx/projects"
+    cat > "$HOME/.config/multica-sbx/projects/$FIXTURE_PROJECT.yaml" <<'EOF'
 schemaVersion: "1"
 agent: shell
 additionalWorkspaces:
   - path: /etc
 EOF
-    chmod 600 "$HOME/.config/sbx/projects/$FIXTURE_PROJECT.yaml"
+    chmod 600 "$HOME/.config/multica-sbx/projects/$FIXTURE_PROJECT.yaml"
     MULTICA_TASK_ID=91040005 run_in "$HOME/work/repo"
     assert_status 1
     assert_err_contains "outside the closed set"
@@ -3848,14 +3910,14 @@ EOF
     new_case project_in_checkout
     make_repo "$HOME/work/repo"
     write_pin
-    mkdir -p "$HOME/work/repo/cfg/sbx/projects"
-    cat > "$HOME/work/repo/cfg/sbx/projects/$FIXTURE_PROJECT.yaml" <<'EOF'
+    mkdir -p "$HOME/work/repo/cfg/multica-sbx/projects"
+    cat > "$HOME/work/repo/cfg/multica-sbx/projects/$FIXTURE_PROJECT.yaml" <<'EOF'
 schemaVersion: "1"
 agent: shell
 env:
   CLOUDFLARE_ACCOUNT_ID: "acct-project-one"
 EOF
-    chmod 600 "$HOME/work/repo/cfg/sbx/projects/$FIXTURE_PROJECT.yaml"
+    chmod 600 "$HOME/work/repo/cfg/multica-sbx/projects/$FIXTURE_PROJECT.yaml"
     XDG_CONFIG_HOME=$HOME/work/repo/cfg MULTICA_TASK_ID=91040006 run_in "$HOME/work/repo"
     assert_status 1
     assert_err_contains "is inside the checkout"
@@ -3866,17 +3928,17 @@ EOF
     new_case project_kube_admitted
     make_repo "$HOME/work/repo"
     write_pin
-    pr_dirs=$HOME/.config/sbx/projects/$FIXTURE_PROJECT
+    pr_dirs=$HOME/.config/multica-sbx/projects/$FIXTURE_PROJECT
     mkdir -p "$pr_dirs/kube"
     : > "$pr_dirs/kube/config"
-    cat > "$HOME/.config/sbx/projects/$FIXTURE_PROJECT.yaml" <<EOF
+    cat > "$HOME/.config/multica-sbx/projects/$FIXTURE_PROJECT.yaml" <<EOF
 schemaVersion: "1"
 agent: shell
 additionalWorkspaces:
   - path: $pr_dirs/kube
     readOnly: true
 EOF
-    chmod 600 "$HOME/.config/sbx/projects/$FIXTURE_PROJECT.yaml"
+    chmod 600 "$HOME/.config/multica-sbx/projects/$FIXTURE_PROJECT.yaml"
     MULTICA_PI_SBX_KEEP=1 MULTICA_TASK_ID=91040007 run_in "$HOME/work/repo"
     assert_status 0
     assert_overlay_readonly "$pr_dirs/kube"
@@ -3884,16 +3946,16 @@ EOF
     new_case project_kube_read_write
     make_repo "$HOME/work/repo"
     write_pin
-    pr_dirs=$HOME/.config/sbx/projects/$FIXTURE_PROJECT
+    pr_dirs=$HOME/.config/multica-sbx/projects/$FIXTURE_PROJECT
     mkdir -p "$pr_dirs/kube"
-    cat > "$HOME/.config/sbx/projects/$FIXTURE_PROJECT.yaml" <<EOF
+    cat > "$HOME/.config/multica-sbx/projects/$FIXTURE_PROJECT.yaml" <<EOF
 schemaVersion: "1"
 agent: shell
 additionalWorkspaces:
   - path: $pr_dirs/kube
     readOnly: false
 EOF
-    chmod 600 "$HOME/.config/sbx/projects/$FIXTURE_PROJECT.yaml"
+    chmod 600 "$HOME/.config/multica-sbx/projects/$FIXTURE_PROJECT.yaml"
     MULTICA_TASK_ID=91040008 run_in "$HOME/work/repo"
     assert_status 1
     assert_err_contains "readOnly: true"
@@ -3903,7 +3965,7 @@ EOF
     make_repo "$HOME/work/repo"
     write_pin
     write_project_sidecar "$FIXTURE_PROJECT"
-    chmod 644 "$HOME/.config/sbx/projects/$FIXTURE_PROJECT.secrets.yaml"
+    chmod 644 "$HOME/.config/multica-sbx/projects/$FIXTURE_PROJECT.secrets.yaml"
     MULTICA_TASK_ID=91040009 run_in "$HOME/work/repo"
     assert_status 1
     assert_err_contains "is mode 644"
@@ -3912,8 +3974,8 @@ EOF
     new_case project_sidecar_in_checkout
     make_repo "$HOME/work/repo"
     write_pin
-    mkdir -p "$HOME/work/repo/cfg/sbx/projects"
-    cat > "$HOME/work/repo/cfg/sbx/projects/$FIXTURE_PROJECT.secrets.yaml" <<'EOF'
+    mkdir -p "$HOME/work/repo/cfg/multica-sbx/projects"
+    cat > "$HOME/work/repo/cfg/multica-sbx/projects/$FIXTURE_PROJECT.secrets.yaml" <<'EOF'
 schemaVersion: "1"
 custom:
   cloudflare:
@@ -3922,7 +3984,7 @@ custom:
     placeholder: sbx-cs-project
     command: security find-generic-password -s sbx-project-cf -w
 EOF
-    chmod 600 "$HOME/work/repo/cfg/sbx/projects/$FIXTURE_PROJECT.secrets.yaml"
+    chmod 600 "$HOME/work/repo/cfg/multica-sbx/projects/$FIXTURE_PROJECT.secrets.yaml"
     XDG_CONFIG_HOME=$HOME/work/repo/cfg MULTICA_TASK_ID=91040010 run_in "$HOME/work/repo"
     assert_status 1
     assert_err_contains "is inside the checkout"
@@ -4074,7 +4136,7 @@ case_credentials() {
     make_repo "$HOME/work/repo"
     write_pin
     write_layers
-    cred=$HOME/.config/sbx/credentials/miran248/multica-sandbox
+    cred=$HOME/.config/multica-sbx/credentials/miran248/multica-sandbox
     mkdir -p "$cred/kube" "$cred/aws" "$cred/gcloud"
     : > "$cred/kube/config"
     : > "$cred/aws/config"
@@ -4426,7 +4488,7 @@ EOF
     make_daemon_checkout "$CASE/source" "$CASE/cache.git" "$HOME/work/repo"
     write_pin
     write_layers
-    cat > "$HOME/.config/sbx/credentials/miran248/multica-sandbox.yaml" <<EOF
+    cat > "$HOME/.config/multica-sbx/credentials/miran248/multica-sandbox.yaml" <<EOF
 schemaVersion: "1"
 agent: shell
 additionalWorkspaces:
@@ -5122,7 +5184,7 @@ case_image_moved_tag() {
     assert_status 0
     assert_out_eq "$DIGEST_B"
     assert_file_contains "$HOME/.local/state/sbx/image.json" "$DIGEST_B"
-    assert_file_contains "$HOME/.config/sbx/rollback/image.json" "$DIGEST_A"
+    assert_file_contains "$HOME/.config/multica-sbx/rollback/image.json" "$DIGEST_A"
 }
 
 case_image_load() {
@@ -5172,7 +5234,7 @@ case_image_load() {
     assert_status 0
     assert_out_eq "$DIGEST_B"
     assert_file_contains "$HOME/.local/state/sbx/image.json" "$DIGEST_B"
-    assert_file_contains "$HOME/.config/sbx/rollback/image.json" "$DIGEST_A"
+    assert_file_contains "$HOME/.config/multica-sbx/rollback/image.json" "$DIGEST_A"
 }
 
 case_image_verify() {
@@ -5338,6 +5400,7 @@ case_stream
 case_signal
 case_gc
 case_gc_custom_secrets
+case_config_root
 case_workspace_layer
 case_workspace_custom_secrets
 case_sidecar_precedence

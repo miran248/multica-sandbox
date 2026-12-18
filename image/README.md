@@ -50,7 +50,7 @@ of pinned under a name the runtime never stored. `image build` and `image load`
 refuse to replace an existing pin with a different digest unless `--force`;
 `image load` refuses a tar that would retag the pinned image *before* it loads,
 and with `--force` the replaced digest is written to
-`$XDG_CONFIG_HOME/sbx/rollback/image.json` as rollback material.
+`$XDG_CONFIG_HOME/multica-sbx/rollback/image.json` as rollback material.
 
 The build resolves the digest from the sandbox runtime's own template store
 (`sbx template ls --all --digests --json`, whose `repository` and `tag` are
