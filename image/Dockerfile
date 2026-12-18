@@ -1,8 +1,10 @@
 # syntax=docker/dockerfile:1.7
 #
 # The one harness image. `bin/multica-pi-sbx image build` supplies every
-# version, image and checksum from image/manifest.json; nothing in this file
-# floats. The only network access is at build time: the build pins the toolchain
+# pinned version, image and checksum from image/manifest.json; the CPython
+# build prerequisites are the explicit exception, unversioned apt package names
+# from the base's Ubuntu archive asserted by command, header and library probes.
+# The only network access is at build time: the build pins the toolchain
 # manager and `just`; a run installs the toolchains its repository declares into
 # the cache, or fails before the agent, and the fallback `.tool-versions` is the
 # launcher's, written per run (spec 0008, D4).
@@ -124,6 +126,30 @@ RUN set -eux; \
 RUN set -eux; \
     os=$(. /etc/os-release; printf '%s-%s' "$ID" "$VERSION_ID"); \
     test "$os" = "$BASE_OS"
+
+# CPython build prerequisites for the `python` plugin: its `python-build`
+# compiles a declared CPython from source, so the image carries the headers and
+# libraries it needs. These are distro build prerequisites, not an owned
+# toolchain version: package names come from the base's Ubuntu archive with no
+# version pin, and the build asserts each header, library and command below.
+RUN set -eux; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends \
+        build-essential zlib1g-dev libssl-dev libbz2-dev libreadline-dev \
+        libsqlite3-dev libffi-dev liblzma-dev libncurses-dev xz-utils; \
+    rm -rf /var/lib/apt/lists/*; \
+    command -v cc >/dev/null; \
+    command -v make >/dev/null; \
+    command -v xz >/dev/null; \
+    for header in zlib.h openssl/ssl.h bzlib.h readline/readline.h \
+        sqlite3.h ffi.h lzma.h ncurses.h; do \
+        printf '#include <%s>\n' "$header" | cc -fsyntax-only -x c -; \
+    done; \
+    printf 'int main(void) { return 0; }\n' | cc -x c - \
+        -Wl,--no-as-needed \
+        -lz -lssl -lbz2 -lreadline -lsqlite3 -lffi -llzma -lncurses \
+        -o /tmp/cpython-prereq-probe; \
+    rm -f /tmp/cpython-prereq-probe
 
 # asdf, the toolchain manager a run installs through, and `just`, a task
 # runner no repository pins. Each is the project's published release artifact,
@@ -293,8 +319,10 @@ RUN set -eux; \
 # install or update.
 RUN chmod -R a-w /opt/sbx/pi /opt/sbx/pi-packages /opt/codegraph
 
-# Every version is asserted against the manifest, not assumed. A missing or
-# moved tool fails the build, so the image cannot silently lose a tool.
+# Every pinned version is asserted against the manifest, not assumed; the
+# unversioned CPython build prerequisites are asserted by the probes in their
+# layer. A missing or moved tool fails the build, so the image cannot silently
+# lose a tool.
 RUN set -eux; \
     test "$(pi --version)" = "$PI_VERSION"; \
     test "$(node --version)" = "v$NODE_VERSION"; \

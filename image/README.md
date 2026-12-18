@@ -6,13 +6,17 @@ five seats (`general`, `planner`, `implementer`, `reviewer`, `release`): Pi, the
 pinned Pi packages, the baseline agent dir and role overlays, the Linux Multica
 CLI, the infrastructure CLIs, the CodeGraph CLI, the toolchain manager and
 `just`. It owns no toolchain version: a run installs the ones its repository
-declares. There is no registry, no per-repository image and no pull; everything
-the image installs happens at build time, and a toolchain is not the harness.
+declares. It carries CPython's build prerequisites, installed at build time with
+no version pin, so the `python` plugin can compile a declared CPython from
+source; the Node and Rust plugins install prebuilt toolchains and need none.
+There is no registry, no per-repository image and no pull; everything the image
+installs happens at build time, and a toolchain is not the harness.
 
 ```
 image/
-  Dockerfile       the one build; every version arrives as a build arg
-  manifest.json    the only version source (images, digests, versions, checksums)
+  Dockerfile       the one build; pinned versions arrive as build args, and
+                   the unversioned distro prerequisites as apt package names
+  manifest.json    the only source of pinned versions, images, digests and checksums
   entrypoint.sh    daemon forwarder, agent-dir seed, gh auth, git identity, exec pi
   agent/
     baseline/      copied to /opt/sbx/agent/baseline in the image
@@ -66,7 +70,9 @@ Two kinds of thing, and the difference matters: what the build pins, and what
 the base template happens to carry. The build pins the rows it installs and
 asserts each version; a row from the template is the template's own, asserted
 and labelled as such, and asdf shadows it wherever a repository declares a
-version.
+version. The CPython build prerequisites are distro packages installed from the
+base's Ubuntu archive at build time without a version pin, asserted by header
+and library probes, and are not a toolchain version.
 
 | Path | Contents |
 | --- | --- |
@@ -81,6 +87,7 @@ version.
 | `/usr/local/bin/codegraph` | the CodeGraph CLI wrapper; index state lives in a checkout's `.codegraph/` and the run's `$HOME` |
 | `/usr/local/bin/asdf` | the toolchain manager, pinned; a run installs through it |
 | `/usr/local/bin/just` | the task runner, pinned |
+| `build-essential`, `zlib1g-dev`, `libssl-dev`, `libbz2-dev`, `libreadline-dev`, `libsqlite3-dev`, `libffi-dev`, `liblzma-dev`, `libncurses-dev`, `xz-utils` | CPython's core build prerequisites, installed at build time with no version pin and asserted by command, header and library probes; not a toolchain version |
 | `/var/lib/sbx/asdf` | the cache's guest path and the `shims` dir that leads PATH |
 | `/usr/local/go`, `/usr/bin/node`, Python | the base template's own tools, shadowed by asdf where a repository declares a version |
 | `/usr/bin/dockerd`, `/usr/bin/containerd`, `/usr/bin/runc` | the in-sandbox Docker Engine from the template |
@@ -101,7 +108,12 @@ wins over the base template's. The run adds each plugin from the asdf index,
 asserts each install, and asserts in the directory that declares it that the
 version which would run is one the file names, before the agent starts; a
 declaration it cannot satisfy fails the run, naming the tool and the version.
-The manager itself is the only toolchain the build installs.
+The `python` plugin's `python-build` compiles CPython from source and uses the
+image's CPython build prerequisites; the Node and Rust plugins install prebuilt
+toolchains and need none. The image still owns no Python version: a run
+installs and asserts the declared Python into `/var/lib/sbx/asdf` like every
+other declared toolchain. The manager itself is the only toolchain the build
+installs.
 
 The image extends the pinned `docker/sandbox-templates:shell-docker` template
 (the engine-enabled variant). It carries the non-root `agent` user with
