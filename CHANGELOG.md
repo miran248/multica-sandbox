@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.2.0](https://github.com/miran248/multica-sandbox/compare/v1.1.0...v1.2.0) (2026-12-18)
+
+
+### Features
+
+* **image:** bump the harness image pins for Multica CLI 0.17.0, MIR-940 ([#114](https://github.com/miran248/multica-sandbox/issues/114)) ([98251a1](https://github.com/miran248/multica-sandbox/commit/98251a1a614a55fde18815330b4aceca54fcac8e))
+
+
+### Bug Fixes
+
+* **launcher:** move the credential root to ~/.config/multica-sbx, MIR-943 ([#115](https://github.com/miran248/multica-sandbox/issues/115)) ([65fc795](https://github.com/miran248/multica-sandbox/commit/65fc795ac2bd799bf72d61550145edeab18e5700))
+
 ## [1.1.0](https://github.com/miran248/multica-sandbox/compare/v1.0.0...v1.1.0) (2026-12-17)
 
 
