@@ -338,10 +338,13 @@ a probe variant.
   without `MULTICA_REPO_CHECKOUT_MODE=isolated`, `multica repo checkout` returns
   the daemon's linked worktree again, with its gitdir in the unmounted cache. Do
   not clone around it; report the missing mode with the ticket.
-- Every version, image and checksum the build uses lives in
+- Every pinned version, image and checksum the build uses lives in
   `image/manifest.json`. The Dockerfile takes them as build args and asserts
   each one at the end of the build, so a missing or moved tool fails the build
-  rather than a run. Change a version there, never in the Dockerfile.
+  rather than a run. Change a pinned version there, never in the Dockerfile.
+  Unversioned distro build prerequisites (CPython's apt packages) live in
+  `image/Dockerfile` as package names — not manifest pins or toolchain
+  versions — and the build asserts them by command, header and library probes.
 - The run overlay passes `SBX_AGENT_DIR`. `image/entrypoint.sh` seeds that
   directory from `/opt/sbx/agent/baseline` whenever the image digest changes,
   clears the image's `agent/extensions` and `agent/bin` trees before copying,

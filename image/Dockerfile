@@ -1,8 +1,10 @@
 # syntax=docker/dockerfile:1.7
 #
 # The one harness image. `bin/multica-pi-sbx image build` supplies every
-# version, image and checksum from image/manifest.json; nothing in this file
-# floats. The only network access is at build time: the build pins the toolchain
+# pinned version, image and checksum from image/manifest.json; the CPython
+# build prerequisites are the explicit exception, unversioned apt package names
+# from the base's Ubuntu archive asserted by command, header and library probes.
+# The only network access is at build time: the build pins the toolchain
 # manager and `just`; a run installs the toolchains its repository declares into
 # the cache, or fails before the agent, and the fallback `.tool-versions` is the
 # launcher's, written per run (spec 0008, D4).
@@ -317,8 +319,10 @@ RUN set -eux; \
 # install or update.
 RUN chmod -R a-w /opt/sbx/pi /opt/sbx/pi-packages /opt/codegraph
 
-# Every version is asserted against the manifest, not assumed. A missing or
-# moved tool fails the build, so the image cannot silently lose a tool.
+# Every pinned version is asserted against the manifest, not assumed; the
+# unversioned CPython build prerequisites are asserted by the probes in their
+# layer. A missing or moved tool fails the build, so the image cannot silently
+# lose a tool.
 RUN set -eux; \
     test "$(pi --version)" = "$PI_VERSION"; \
     test "$(node --version)" = "v$NODE_VERSION"; \
