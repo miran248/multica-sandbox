@@ -3,9 +3,11 @@
 #
 # The launcher uses it for one thing: resolving the issue identifier and, from
 # the same answer, the project the issue belongs to. FAKE_IDENTIFIER and
-# FAKE_PROJECT_ID set the answer. FAKE_LINKED_IDENTIFIER makes the answer arrive
-# the way the real CLI prints it for a ticket that has links: blocked_by and
-# blocking serialise before the ticket's own identifier.
+# FAKE_PROJECT_ID set the answer. A projected read — `--compact --fields ...`,
+# the form Multica 0.17.0 answers server-side — returns only the requested
+# fields; the full payload serialises blocked_by and blocking before the
+# ticket's own fields, as older CLI versions did, when FAKE_LINKED_IDENTIFIER is
+# set.
 
 set -u
 
@@ -32,7 +34,25 @@ case "${1:-}:${2:-}" in
         printf '}\n'
         ;;
     issue:get)
-        if [ -n "${FAKE_LINKED_IDENTIFIER:-}" ]; then
+        compact=0
+        fields=
+        expect_fields=0
+        for arg in "$@"; do
+            if [ "$expect_fields" = 1 ]; then
+                fields=$arg
+                expect_fields=0
+                continue
+            fi
+            case "$arg" in
+                --compact) compact=1 ;;
+                --fields) expect_fields=1 ;;
+                --fields=*) fields=${arg#--fields=} ;;
+            esac
+        done
+        if [ "$compact" = 1 ] && [ "$fields" = "identifier,project_id" ]; then
+            printf '{"identifier":"%s","project_id":"%s"}\n' \
+                "${FAKE_IDENTIFIER:-MIR-334}" "${FAKE_PROJECT_ID:-}"
+        elif [ -n "${FAKE_LINKED_IDENTIFIER:-}" ]; then
             cat <<EOF
 {
   "blocked_by": [

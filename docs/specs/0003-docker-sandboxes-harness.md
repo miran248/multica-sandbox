@@ -551,7 +551,7 @@ One locally built image for every repository, pinned by digest.
   the `PI_*` session environment, truncation, `details` and `structuredContent`
   are the built-in's. The directory is per call, not session state; a call
   without it runs at the session working directory again. Pi's built-in `bash`
-  takes only `command` and `timeout` through 1.8.0, so without this input a run
+  takes only `command` and `timeout` through 1.10.0, so without this input a run
   can only name a directory with a `cd` prefix — which 87% of the sandboxed bash
   calls recorded on this host did, 33–37% of them to the directory the shell
   already started in.
