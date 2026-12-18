@@ -179,6 +179,30 @@ by the build rather than at run time" loop loses the removed args and gains one
 sentence: the build pins the manager, `just` and the fallback file; the run
 installs exactly what the repository declares, or fails.
 
+**D11 — the image carries CPython's build prerequisites (amended by MIR-945).**
+The `python` plugin (`asdf-python`, backed by `python-build`) compiles CPython
+from source; on the `ubuntu-26.04` template `asdf install python 3.15.0` failed
+at `make install` with `ensurepip requires the standard library module 'zlib'`
+because the build headers were absent. The image installs the core CPython
+prerequisites as Ubuntu 26.04 packages in `image/Dockerfile` with
+`apt-get install -y --no-install-recommends` and removes
+`/var/lib/apt/lists/*`: `build-essential`, `zlib1g-dev`, `libssl-dev`,
+`libbz2-dev`, `libreadline-dev`, `libsqlite3-dev`, `libffi-dev`, `liblzma-dev`,
+`libncurses-dev` and `xz-utils`. The build asserts `cc`, `make` and `xz` run,
+that each required header resolves by compiling a probe, and that each required
+shared library resolves by linking the probe with `-Wl,--no-as-needed`.
+`tests/image.sh` asserts the apt install command and every package name, the
+probe lines, and the absence of the excluded GUI/XML/JIT extras (`tk-dev`,
+`libxml2-dev`, `libxmlsec1-dev`, `libgdbm-dev`, `llvm`).
+
+No manifest schema, pin class or validator change is made: the package names
+live in the Dockerfile with no version pin, and the image still owns no Python
+version. The per-run `asdf install` and its assertion are unchanged,
+`image/manifest.json` and the launcher are untouched, and Node and Rust need no
+equivalent because their plugins install prebuilt toolchains. A future declared
+toolchain whose plugin builds from source gets its own prerequisites when one is
+declared.
+
 ## Testing Decisions
 
 External behaviour only: what a run has on PATH, what a run does when a
@@ -188,8 +212,10 @@ declaration cannot be satisfied, and what the build refuses to ship.
   asserted at build time; the build fails if a removed argument survives.
 - **Image test** (`tests/image.sh`): `image check` accepts the shipped manifest,
   the shims directory leads PATH, the fallback file exists with no digit in it,
-  the image carries no `cargo`/`rustc`/`pnpm`, and the manifest has no
-  `rust_image`, `rust_version` or `pnpm_version` key.
+  the image carries no `cargo`/`rustc`/`pnpm`, the manifest has no
+  `rust_image`, `rust_version` or `pnpm_version` key, and the Dockerfile
+  installs and probes the CPython build prerequisites without the excluded
+  extras.
 - **Launcher suite** (`tests/run.sh`, against `fake-sbx`): the step is skipped
   when no `.tool-versions` exists; plugin-add, install and assert are called in
   that order per pair; a failing assert removes the sandbox and exits before the

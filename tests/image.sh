@@ -219,6 +219,44 @@ check "the manager's data dir is the cache path" \
 check "the image creates the shims directory" \
     contains 'mkdir -p /var/lib/sbx/asdf/shims' "$DOCKERFILE"
 
+# CPython's build prerequisites belong to the image because the python plugin's
+# python-build compiles a declared CPython from source; they are not an owned
+# toolchain version. The build installs the core list with no recommends, cleans
+# the apt lists and asserts every header and library the plugin needs, while the
+# GUI/XML/JIT extras stay out.
+check "the build updates apt before installing CPython prerequisites" \
+    contains 'apt-get update' "$DOCKERFILE"
+check "the build installs CPython prerequisites without recommends" \
+    contains 'apt-get install -y --no-install-recommends' "$DOCKERFILE"
+for pkg in build-essential zlib1g-dev libssl-dev libbz2-dev libreadline-dev \
+    libsqlite3-dev libffi-dev liblzma-dev libncurses-dev xz-utils; do
+    check "the build installs the $pkg CPython prerequisite" \
+        contains "$pkg" "$DOCKERFILE"
+done
+check "the build cleans the apt lists after installing CPython prerequisites" \
+    contains 'rm -rf /var/lib/apt/lists/*' "$DOCKERFILE"
+for command in cc make xz; do
+    check "the build asserts the $command CPython prerequisite" \
+        contains "command -v $command >/dev/null" "$DOCKERFILE"
+done
+for header in zlib.h openssl/ssl.h bzlib.h readline/readline.h sqlite3.h \
+    ffi.h lzma.h ncurses.h; do
+    check "the build probe includes $header" \
+        contains "$header" "$DOCKERFILE"
+done
+check "the build probe compiles the CPython headers" \
+    contains 'cc -fsyntax-only -x c -' "$DOCKERFILE"
+check "the build probe links every CPython library" \
+    contains '-Wl,--no-as-needed' "$DOCKERFILE"
+for lib in z ssl bz2 readline sqlite3 ffi lzma ncurses; do
+    check "the build probe links lib$lib for CPython" \
+        contains "-l$lib" "$DOCKERFILE"
+done
+for extra in tk-dev libxml2-dev libxmlsec1-dev libgdbm-dev llvm; do
+    check "the Dockerfile excludes the $extra CPython extra" \
+        lacks "$extra" "$DOCKERFILE"
+done
+
 # The fallback for a repository that declares nothing is the launcher's now,
 # written per run and only for a run whose declaration set is empty (spec 0008,
 # D4), so the image ships no such file. The build's own assertion is the only

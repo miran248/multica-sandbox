@@ -125,6 +125,30 @@ RUN set -eux; \
     os=$(. /etc/os-release; printf '%s-%s' "$ID" "$VERSION_ID"); \
     test "$os" = "$BASE_OS"
 
+# CPython build prerequisites for the `python` plugin: its `python-build`
+# compiles a declared CPython from source, so the image carries the headers and
+# libraries it needs. These are distro build prerequisites, not an owned
+# toolchain version: package names come from the base's Ubuntu archive with no
+# version pin, and the build asserts each header, library and command below.
+RUN set -eux; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends \
+        build-essential zlib1g-dev libssl-dev libbz2-dev libreadline-dev \
+        libsqlite3-dev libffi-dev liblzma-dev libncurses-dev xz-utils; \
+    rm -rf /var/lib/apt/lists/*; \
+    command -v cc >/dev/null; \
+    command -v make >/dev/null; \
+    command -v xz >/dev/null; \
+    for header in zlib.h openssl/ssl.h bzlib.h readline/readline.h \
+        sqlite3.h ffi.h lzma.h ncurses.h; do \
+        printf '#include <%s>\n' "$header" | cc -fsyntax-only -x c -; \
+    done; \
+    printf 'int main(void) { return 0; }\n' | cc -x c - \
+        -Wl,--no-as-needed \
+        -lz -lssl -lbz2 -lreadline -lsqlite3 -lffi -llzma -lncurses \
+        -o /tmp/cpython-prereq-probe; \
+    rm -f /tmp/cpython-prereq-probe
+
 # asdf, the toolchain manager a run installs through, and `just`, a task
 # runner no repository pins. Each is the project's published release artifact,
 # verified against the manifest checksum for the target arch. No plugin code is
