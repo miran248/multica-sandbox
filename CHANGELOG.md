@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.3.0](https://github.com/miran248/multica-sandbox/compare/v1.2.0...v1.3.0) (2026-12-18)
+
+
+### Features
+
+* **image:** install CPython build prerequisites for the python plugin, MIR-945 ([#117](https://github.com/miran248/multica-sandbox/issues/117)) ([7f80547](https://github.com/miran248/multica-sandbox/commit/7f80547834ab0fb7c135ead1762f3c1323cddd6f))
+
 ## [1.2.0](https://github.com/miran248/multica-sandbox/compare/v1.1.0...v1.2.0) (2026-12-18)
 
 
