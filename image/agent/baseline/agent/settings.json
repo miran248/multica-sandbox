@@ -39,27 +39,6 @@
       },
       "cursor-agent-writer": {
         "disabled": true
-      },
-      "reviewer": {
-        "advertise": true
-      },
-      "scout": {
-        "advertise": true
-      },
-      "delegate": {
-        "advertise": true
-      },
-      "worker": {
-        "advertise": true
-      },
-      "researcher": {
-        "advertise": true
-      },
-      "evidence-auditor": {
-        "advertise": true
-      },
-      "oracle": {
-        "advertise": true
       }
     }
   }

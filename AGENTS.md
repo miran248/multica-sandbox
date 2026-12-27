@@ -119,7 +119,7 @@ it to the environment; a run never sets one (spec 0003's eleventh amendment,
 
 ## The shell a run gets
 
-Pi's built-in `bash` tool takes `command` and `timeout` — through 1.10.0 — and
+Pi's built-in `bash` tool takes `command` and `timeout` — through 1.12.0 — and
 starts a fresh shell at the session's working directory, so before this image a
 run could only name a directory with a `cd` prefix: 87% of the sandboxed bash
 calls recorded on this host start with one, and 33–37% cd to the directory the
@@ -345,6 +345,11 @@ a probe variant.
   Unversioned distro build prerequisites (CPython's apt packages) live in
   `image/Dockerfile` as package names — not manifest pins or toolchain
   versions — and the build asserts them by command, header and library probes.
+- `pi-subagents` 0.91.0 removed the `advertise` agent field and the prompt
+  catalog, and refuses settings that still carry `advertise`. The baseline
+  disables only the six external-CLI adapters with `disabled: true`; the seven
+  native agents stay enabled and `subagent_agents` lists every enabled agent.
+  Never add an `advertise` entry back.
 - The run overlay passes `SBX_AGENT_DIR`. `image/entrypoint.sh` seeds that
   directory from `/opt/sbx/agent/baseline` whenever the image digest changes,
   clears the image's `agent/extensions` and `agent/bin` trees before copying,
