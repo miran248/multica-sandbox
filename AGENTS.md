@@ -50,6 +50,13 @@ or the Dockerfile. Decision:
   build-verified here — they are an option, not a promise. Removing them is its
   own decision and ticket.
 
+## The workdir a run is given
+
+The launcher accepts a workdir anywhere under `$HOME`, including an in-place
+`local_directory` checkout under `~/projects/<owner>/<repo>`; a path outside
+`$HOME` is refused before any sandbox is created. The workdir stays bound
+read-write at its identical absolute path (spec 0003's Workdir rule).
+
 ## The checkout a run is handed
 
 The workdir's Git directory is inside the workdir: `<workdir>/.git` is a

@@ -525,11 +525,6 @@ validate_workdir() {
         "$home"|"$home"/*) ;;
         *) die "the workdir $workdir is outside \$HOME ($home); run from a workspace under \$HOME" ;;
     esac
-    case "$workdir" in
-        "$home/projects"|"$home/projects"/*)
-            die "the workdir $workdir is under ~/projects, which is off limits"
-            ;;
-    esac
 }
 
 # ------------------------------------------------------- the run's checkout ----

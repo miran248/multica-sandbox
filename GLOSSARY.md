@@ -57,10 +57,11 @@ per-run **sandbox**, and the `msbx` service box is retired.
   `image.json` and named by every run with `pullPolicy: never`. A tag is never
   the pin.
 - **Task workdir** — the directory the runtime hands a run, mounted at its
-  identical absolute host path. It must be under `$HOME` and never under
-  `~/projects`. It holds the run's checkouts rather than being one, so it is not
-  always the repository: the **run root** — where the shell, the preflight and
-  the toolchain install are placed — is the workdir when it is a checkout, the
+  identical absolute host path. It must be under `$HOME`, anywhere including
+  `~/projects/<owner>/<repo>` for an in-place `local_directory` checkout. It
+  holds the run's checkouts rather than being one, so it is not always the
+  repository: the **run root** — where the shell, the preflight and the
+  toolchain install are placed — is the workdir when it is a checkout, the
   single checkout it holds, else the workdir.
 - **Agent dir** — the persistent per-agent Pi home under
   `$XDG_STATE_HOME/sbx/agents/<agent-name>`, mounted at its identical host path

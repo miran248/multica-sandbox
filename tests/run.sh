@@ -86,6 +86,10 @@ new_case() {
     export SBX_SETTINGS_LAST
     unset XDG_STATE_HOME XDG_CONFIG_HOME XDG_CACHE_HOME SBX_PROJECT SBX_TICKET MULTICA_TASK_ID
     unset SBX_RUN
+    # The seat's entrypoint exports its git identity; fixture runs resolve one
+    # from a clean host, never inherit the seat's.
+    unset SBX_GIT_NAME SBX_GIT_EMAIL
+    unset GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL GIT_COMMITTER_NAME GIT_COMMITTER_EMAIL
     unset MULTICA_TASK_CONFIG_ROOT MULTICA_AGENT_NAME MULTICA_PI_SBX_KEEP
     unset MULTICA_TICKET MULTICA_WORKSPACE_ID MULTICA_PROJECT_ID
     unset SBX_LS_ERROR SBX_CREATE_FAIL SBX_SECRET_FAIL SBX_PREFLIGHT_STATUS SBX_EXEC_STATUS
@@ -846,6 +850,39 @@ assert_overlay_mount() {
     esac
 }
 
+# assert_overlay_workspace_mount asserts <path> is the overlay's workspace and
+# is bind-mounted read-write at its identical absolute path: its mount row has
+# no target override.
+assert_overlay_workspace_mount() {
+    awm_path=$1
+    if grep -Fq -e "workspace: \"$awm_path\"" "$CASE/overlay.yaml"; then
+        ok "overlay sets the workspace to $awm_path"
+    else
+        not_ok "overlay workspace is not $awm_path"
+    fi
+    awm_block=$(awk -v head="  - path: \"$awm_path\"" '
+        $0 == head { inblock = 1; print; next }
+        inblock {
+            if ($0 ~ /^  - path:/) exit
+            print
+        }
+    ' "$CASE/overlay.yaml")
+    case "$awm_block" in
+        *"target: "*)
+            not_ok "workdir mount $awm_path has a target override: $awm_block"
+            return
+            ;;
+    esac
+    case "$awm_block" in
+        *"readOnly: false"*)
+            ok "overlay mounts the workdir $awm_path read-write at its identical absolute path"
+            ;;
+        *)
+            not_ok "workdir mount $awm_path is not read-write: $awm_block"
+            ;;
+    esac
+}
+
 file_mode() {
     if stat -c '%a' "$1" >/dev/null 2>&1; then
         stat -c '%a' "$1"
@@ -1355,12 +1392,15 @@ case_workdir() {
     assert_sbx_not_contains "env create"
 
     new_case workdir_projects
+    make_repo "$HOME/projects/miran248/multica-sandbox"
     write_pin
-    mkdir -p "$HOME/projects/x"
-    run_in "$HOME/projects/x"
-    assert_status 1
-    assert_err_contains "off limits"
-    assert_sbx_not_contains "env create"
+    write_layers
+    MULTICA_TASK_ID=12345678 \
+        run_in "$HOME/projects/miran248/multica-sandbox"
+    assert_status 0
+    assert_sbx_contains "env create"
+    repo_real=$(cd "$HOME/projects/miran248/multica-sandbox" && pwd -P)
+    assert_overlay_workspace_mount "$repo_real"
 }
 
 case_mount_refusal() {
