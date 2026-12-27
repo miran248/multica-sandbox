@@ -219,11 +219,11 @@ what makes `system` unable to pass as a pin.
 > `python` and never the plugin's own name. Measured on the shared cache on
 > asdf 0.20.2: it refused a correct `nodejs 26.12.0` install, so it would have
 > failed every run in a repository that declares one rather than proving the
-> pin. Restoring it
-> would need a plugin-to-command table in the harness — a second carrier of
-> knowledge that the next plugin invalidates — and what it could still prove
-> where a command has no shim is D7's limit, not this decision's. `asdf
-> current`'s file and version, beside `asdf where`'s tree, are the assertion.
+> pin. Restoring it would need a plugin-to-command table in the harness — a
+> second carrier of knowledge that the next plugin invalidates — and what it
+> could still prove where a command has no shim is D7's limit, not this
+> decision's. `asdf current`'s file and version, beside `asdf where`'s tree,
+> are the assertion.
 
 **D4 — the fallback is the launcher's, per run, and absence for a declaring
 run.** The image ships no `/home/agent/.tool-versions`. After `env create` and

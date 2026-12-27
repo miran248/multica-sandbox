@@ -22,11 +22,11 @@ or a sandbox, so a change is verifiable wherever it is written. A new shell file
 is unlinted until this list names it. `shellcheck` is this repository's own
 declaration: it is `.tool-versions`' `shellcheck 0.10.0`, and a run installs it
 before the agent starts, so a local check installs nothing. `tests/image.sh`
-also parses the manifest and the baseline agent settings with `jq`, which the
-base image provides rather than this repository declaring it; a host outside
-the image needs `jq` on PATH. There is no CI
-workflow to repeat the run ([ADR 0009](docs/adr/0009-the-repository-runs-no-ci.md)):
-the local run, on the pin, is the check.
+also parses the baseline agent settings with `jq`, which the base image
+provides rather than this repository declaring it; a host outside the image
+needs `jq` on PATH. There is no CI workflow to repeat the run
+([ADR 0009](docs/adr/0009-the-repository-runs-no-ci.md)): the local run, on
+the pin, is the check.
 `bin/multica-pi-sbx --probe` and a real sandbox from the pinned image are the
 delivery and release steps, not the check.
 
