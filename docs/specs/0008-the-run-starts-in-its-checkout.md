@@ -216,9 +216,10 @@ what makes `system` unable to pass as a pin.
 > withdrawn: `asdf which` takes a *command*, never a tool, and asdf 0.20.3 — the
 > image's pin — answers `unknown command: nodejs` to it for every tool this
 > harness installs, because a plugin's shims are `node`, `cargo`, `go`,
-> `python` and never the plugin's own name. Measured on the shared cache: it
-> refused a correct `nodejs 26.12.0` install, so it would have failed every run
-> in a repository that declares one rather than proving the pin. Restoring it
+> `python` and never the plugin's own name. Measured on the shared cache on
+> asdf 0.20.2: it refused a correct `nodejs 26.12.0` install, so it would have
+> failed every run in a repository that declares one rather than proving the
+> pin. Restoring it
 > would need a plugin-to-command table in the harness — a second carrier of
 > knowledge that the next plugin invalidates — and what it could still prove
 > where a command has no shim is D7's limit, not this decision's. `asdf

@@ -415,7 +415,7 @@ check "the build refuses a writer under the baseline" \
 # Pi 1.10.0's breaking change is codemode's reachesTools; 1.11.0 and 1.12.0
 # add no breaking change, and the extension uses none of it, so it and the
 # pinned packages keep loading under the 1.12.0 pin.
-check "the extension uses no API the Pi 1.10.0-1.12.0 pins broke" \
+check "the extension uses no API Pi 1.10.0 broke" \
     lacks 'reachesTools' "$EXTENSION"
 check "the extension delegates to the built-in bash factory" \
     contains 'createBashTool(ctx.cwd' "$EXTENSION"
