@@ -2359,8 +2359,8 @@ toolchain_failed() {
 # -- `system`, another version, no version at all -- is refused, which is what
 # makes a versionless fallback unable to pass as a repository's pin. `asdf
 # current` is the whole assertion and the only read here that takes a tool:
-# `asdf which` takes a *command*, and a tool name is not one -- asdf 0.20.2's
-# shims are `node`, `cargo`, `go` and `python`, never `nodejs` -- so a `which`
+# `asdf which` takes a *command*, and a tool name is not one -- asdf's shims
+# are `node`, `cargo`, `go` and `python`, never `nodejs` -- so a `which`
 # leg on the tool refuses a correct install (D3, amended). The tree is already
 # proved by the install loop's `asdf where <tool> <version>`.
 toolchain_resolves() {

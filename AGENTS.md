@@ -21,9 +21,12 @@ The check is `shellcheck` over the shell files this repository owns —
 or a sandbox, so a change is verifiable wherever it is written. A new shell file
 is unlinted until this list names it. `shellcheck` is this repository's own
 declaration: it is `.tool-versions`' `shellcheck 0.10.0`, and a run installs it
-before the agent starts, so a local check installs nothing. There is no CI
-workflow to repeat the run ([ADR 0009](docs/adr/0009-the-repository-runs-no-ci.md)):
-the local run, on the pin, is the check.
+before the agent starts, so a local check installs nothing. `tests/image.sh`
+also parses the baseline agent settings with `jq`, which the base image
+provides rather than this repository declaring it; a host outside the image
+needs `jq` on PATH. There is no CI workflow to repeat the run
+([ADR 0009](docs/adr/0009-the-repository-runs-no-ci.md)): the local run, on
+the pin, is the check.
 `bin/multica-pi-sbx --probe` and a real sandbox from the pinned image are the
 delivery and release steps, not the check.
 
@@ -119,7 +122,7 @@ it to the environment; a run never sets one (spec 0003's eleventh amendment,
 
 ## The shell a run gets
 
-Pi's built-in `bash` tool takes `command` and `timeout` — through 1.10.0 — and
+Pi's built-in `bash` tool takes `command` and `timeout` — through 1.12.0 — and
 starts a fresh shell at the session's working directory, so before this image a
 run could only name a directory with a `cd` prefix: 87% of the sandboxed bash
 calls recorded on this host start with one, and 33–37% cd to the directory the
@@ -345,6 +348,12 @@ a probe variant.
   Unversioned distro build prerequisites (CPython's apt packages) live in
   `image/Dockerfile` as package names — not manifest pins or toolchain
   versions — and the build asserts them by command, header and library probes.
+- `pi-subagents` 0.91.0 removed the `advertise` agent field and the prompt
+  catalog, replaced the single `subagent` tool with nine small tools, and
+  refuses settings that still carry `advertise`. The baseline disables only
+  the six external-CLI adapters with `disabled: true`; the seven native agents
+  stay enabled and `subagent_agents` lists every enabled agent. Never add an
+  `advertise` entry back.
 - The run overlay passes `SBX_AGENT_DIR`. `image/entrypoint.sh` seeds that
   directory from `/opt/sbx/agent/baseline` whenever the image digest changes,
   clears the image's `agent/extensions` and `agent/bin` trees before copying,

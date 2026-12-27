@@ -80,10 +80,11 @@ same repository starts without downloading anything.
 
 ## Implementation Decisions
 
-**D1 — the image pins asdf, and no plugin.** asdf 0.20.2, the published
-`linux-{amd64,arm64}` release artifact, its sha256 in the manifest and a build
-assertion on `asdf --version`. No plugin code is vendored: the launcher adds a
-plugin from the asdf plugin index on first use and the mounted cache keeps it.
+**D1 — the image pins asdf, and no plugin.** asdf at the manifest's pin, the
+published `linux-{amd64,arm64}` release artifact, its sha256 in the manifest
+and a build assertion on `asdf --version`. No plugin code is vendored: the
+launcher adds a plugin from the asdf plugin index on first use and the mounted
+cache keeps it.
 `rust_image`, `rust_version` and `pnpm_version` leave the manifest, and
 `asdf_version` and `just_version` join it. `node_version` stays: Node is the base
 template's, the image installs none and asserts and labels the version it carries

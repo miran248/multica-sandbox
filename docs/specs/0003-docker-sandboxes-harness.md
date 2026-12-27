@@ -536,6 +536,15 @@ One locally built image for every repository, pinned by digest.
   `deepseek/deepseek-v4-pro`. With a 1M window that compacts at 800k and keeps
   100k of recent context; the 16384/20000 defaults would summarise about 963k
   and keep about 2%, which is the opposite of what the bigger window is for.
+  The settings also declare the subagent menu: the six external-CLI adapters
+  (`claude-code`, `claude-code-writer`, `codex-exec`, `codex-exec-writer`,
+  `cursor-agent`, `cursor-agent-writer`) are disabled because the image
+  installs none of their commands, and the seven native agents (`delegate`,
+  `evidence-auditor`, `oracle`, `researcher`, `reviewer`, `scout`, `worker`)
+  stay enabled with no `advertise` field. `pi-subagents` 0.91.0 removed the
+  agent `advertise` field and the prompt catalog, refuses a built-in override
+  that still carries `advertise`, and lists every enabled agent in
+  `subagent_agents`.
   The image entrypoint seeds an agent dir once (`.sbx-seed`), so an existing
   dir keeps its old settings across an image change; a release that changes the
   baseline re-seeds a stale dir (the role overlay is reapplied on every run and
@@ -551,7 +560,7 @@ One locally built image for every repository, pinned by digest.
   the `PI_*` session environment, truncation, `details` and `structuredContent`
   are the built-in's. The directory is per call, not session state; a call
   without it runs at the session working directory again. Pi's built-in `bash`
-  takes only `command` and `timeout` through 1.10.0, so without this input a run
+  takes only `command` and `timeout` through 1.12.0, so without this input a run
   can only name a directory with a `cd` prefix — which 87% of the sandboxed bash
   calls recorded on this host did, 33–37% of them to the directory the shell
   already started in.
@@ -1046,6 +1055,13 @@ about 2%, which makes the summary late, large and almost the whole run — the
 opposite of what the bigger window is for. Reserving 200k leaves room for the
 next turn and compaction's own output; keeping 100k preserves 10% as working
 context.
+
+The baseline settings also declare the subagent menu: the six external-CLI
+adapters are disabled because the image installs none of their commands, and
+the seven native agents stay enabled with no `advertise` field. `pi-subagents`
+0.91.0 removed the agent `advertise` field and the prompt catalog, refuses a
+built-in override that still carries `advertise`, and its `subagent_agents`
+tool lists every enabled agent.
 
 The baseline seeds an agent dir once: the image entrypoint copies it into
 `$SBX_AGENT_DIR` only when `.sbx-seed` is absent. An agent dir that already

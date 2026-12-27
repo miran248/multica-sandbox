@@ -143,12 +143,12 @@ settings_value() {
 # resolution assertion makes, from the workdir `-w` names. Every answer is
 # derived from that directory rather than defaulted: the mount mirrors the host
 # path, so it carries the very .tool-versions the launcher read. The row is the
-# shape asdf 0.20.2 prints -- a header, then the tool, the version that wins,
+# shape asdf 0.20.3 prints -- a header, then the tool, the version that wins,
 # its source and whether it is installed -- and a tool that directory does not
 # declare answers with asdf's own `______` in both columns.
 #
 # `asdf which` is deliberately not answered: it takes a *command*, never a tool
-# name (`asdf which nodejs` is `unknown command` on asdf 0.20.2, whose shims are
+# name (`asdf which nodejs` is `unknown command` on asdf 0.20.3, whose shims are
 # `node`/`npm`/`cargo`/`go`), and the launcher reads no answer from it. Falling
 # through to the generic path leaves it answerless, so a launcher that asked
 # again would fail on an empty answer instead of passing on a stub's.

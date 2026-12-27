@@ -56,6 +56,10 @@ matches() {
     grep -Eq -e "$1" "$2"
 }
 
+parses_json() {
+    jq -e . "$1" >/dev/null 2>&1
+}
+
 # The manifest refuses an unpinned reference before the build starts.
 if "$LAUNCHER" image check > /dev/null 2>&1; then
     ok "image check accepts the manifest"
@@ -337,15 +341,19 @@ check "the baseline settings tune deepseek-v4-pro compaction" contains 'deepseek
 check "the baseline settings keep 100k of recent context" contains '"keepRecentTokens": 100000' "$REPO/image/agent/baseline/agent/settings.json"
 
 # The subagent menu is what the image can run, not what the model remembers
-# from elsewhere (MIR-454, MIR-456). The six external-CLI adapters are disabled
-# because the pinned base image installs none of their commands; all seven
-# enabled native types are advertised, so the catalog equals the menu and the
-# parent prompt carries their names instead of a type it guessed. The settings
-# are read without layout: a name and its value sit in one string, so a renamed
-# entry, a flipped value or a revert fails here rather than in a run that cannot
-# start a child.
+# from elsewhere (MIR-454, MIR-456) and what pi-subagents 0.91.0 lists in
+# `subagent_agents`. The six external-CLI adapters are disabled because the
+# pinned base image installs none of their commands; the seven enabled native
+# types need no override, so they stay enabled and carry no removed `advertise`
+# field (0.91.0 refuses settings that still carry it). The settings are read
+# without layout: a name and its value sit in one string, so a renamed entry, a
+# flipped value or a revert fails here rather than in a run that cannot start a
+# child.
 SETTINGS=$REPO/image/agent/baseline/agent/settings.json
 FLAT=$WORK/settings.json
+# The flattened byte checks below can pass over malformed JSON; parsing the
+# file keeps a broken settings edit from reaching a run.
+check "the baseline settings parse as JSON" parses_json "$SETTINGS"
 # The file carries no significant spaces, and one name per entry, so removing
 # the layout joins each entry's name to its value.
 if tr -d ' \n' < "$SETTINGS" > "$FLAT"; then
@@ -358,17 +366,20 @@ for adapter in claude-code claude-code-writer codex-exec codex-exec-writer \
     check "the baseline hides the $adapter external-CLI adapter" \
         contains "\"$adapter\":{\"disabled\":true" "$FLAT"
 done
-# Each enabled native is asserted by name and by value, so no native stays
-# unadvertised and none of them is both advertised and disabled.
+# Each enabled native is asserted by name and by value, so no native is
+# disabled and none carries the removed `advertise` field; the list itself is
+# asserted free of `advertise` because 0.91.0 rejects a settings file that has
+# one rather than ignoring it.
 for native in reviewer scout delegate worker researcher evidence-auditor \
     oracle; do
-    check "the baseline advertises $native to the parent prompt" \
-        contains "\"$native\":{\"advertise\":true" "$FLAT"
     check "the baseline leaves $native enabled" \
         lacks "\"$native\":{\"disabled\":true" "$FLAT"
+    check "the baseline carries no advertise field for $native" \
+        lacks "\"$native\":{\"advertise\":" "$FLAT"
 done
+check "the baseline carries no advertise field" lacks '"advertise"' "$FLAT"
 # The adapters are hidden one by one: disabling every builtin would hide the
-# natives the catalog advertises along with them.
+# seven enabled natives along with them.
 check "the baseline disables no builtin wholesale" lacks '"disableBuiltins"' "$FLAT"
 
 for role in general planner implementer reviewer release; do
@@ -401,8 +412,9 @@ check "the build refuses a writer under the baseline" \
 # guideline would tell the model to use it, but this extension adds no prompt
 # text at all: a plain leading `cd DIR && CMD` is applied as the spawn directory
 # and the first such call, once per process, says where it ran.
-# Pi 1.10.0's only breaking change is codemode's reachesTools; the extension
-# uses none of it, so it and the pinned packages keep loading under the pin.
+# Pi 1.10.0's breaking change is codemode's reachesTools; 1.11.0 and 1.12.0
+# add no breaking change, and the extension uses none of it, so it and the
+# pinned packages keep loading under the 1.12.0 pin.
 check "the extension uses no API Pi 1.10.0 broke" \
     lacks 'reachesTools' "$EXTENSION"
 check "the extension delegates to the built-in bash factory" \

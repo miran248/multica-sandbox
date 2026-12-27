@@ -4,7 +4,7 @@
 # The launcher uses it for one thing: resolving the issue identifier and, from
 # the same answer, the project the issue belongs to. FAKE_IDENTIFIER and
 # FAKE_PROJECT_ID set the answer. A projected read — `--compact --fields ...`,
-# the form Multica 0.17.0 answers server-side — returns only the requested
+# the form Multica 0.17.4 answers server-side — returns only the requested
 # fields; the full payload serialises blocked_by and blocking before the
 # ticket's own fields, as older CLI versions did, when FAKE_LINKED_IDENTIFIER is
 # set.
