@@ -43,8 +43,8 @@ is `msbx`, the Rust binary built from this repository.
    gets the same values through the wrapper. Values never enter the checkout,
    the manifest or `msbx` output; `docker inspect` remains a stated exposure.
    The store is `file` today and `age` behind the same paths later.
-8. **The workdir is bind-mounted rw for v1**, with `~/projects` off limits and
-   `up` refusing a workdir outside `$HOME`.
+8. **The workdir is bind-mounted rw for v1**, accepting any workdir under
+   `$HOME` including `~/projects`, and `up` refusing a workdir outside `$HOME`.
 9. **Lifecycle is lazy**: first `up` creates, `down` stops, `rm` destroys with
    volumes, `gc` sweeps epics idle for 14 days. No background daemon in v1.
 10. **Portability is definitions plus exported volumes.** No host-bound state.

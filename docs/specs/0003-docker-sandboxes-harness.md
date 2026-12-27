@@ -244,9 +244,10 @@ The keys:
   suffix; it is refused before the pin is read and before `sbx` is asked
   anything. The suffix distinguishes retries, and the full id is recorded in
   the run record as `task_id`.
-- **Workdir** — the launcher's current directory, under `$HOME` and never under
-  `~/projects`. A path outside `$HOME` or inside `~/projects` is refused before
-  any sandbox is created.
+- **Workdir** — the launcher's current directory, anywhere under `$HOME`,
+  including `~/projects/<owner>/<repo>` for an in-place `local_directory`
+  checkout. It is bind-mounted rw at its identical absolute path, and a path
+  outside `$HOME` is refused before any sandbox is created.
 - **Name** — `sbx-<repo-key>-<ticket>-<run8>`, lowercased, dots and hyphens
   allowed, 2–63 characters. A long name is shortened by truncating the repo-key
   and ticket components while keeping the run suffix. The run record and the
@@ -695,7 +696,7 @@ orphan before it creates, so a repeated run cannot accumulate sandboxes.
 | `sbx` missing, daemon stopped | exit 1, name the install/start command, no fallback |
 | `sbx login` missing or expired | renew once from the keychain token; absent item or refused login: exit 1 naming both recoveries |
 | image pin or template missing | exit 1, name `multica-pi-sbx image build\|load\|pin` |
-| workdir outside `$HOME` or under `~/projects` | exit 1 before create |
+| workdir outside `$HOME` | exit 1 before create |
 | checkout cannot be made task-local (pointer target absent, cache unreadable, host Git below the floor) | exit 1 before create, name the boundary and the two presentations, leave the worktree untouched |
 | ticket unresolved | exit 1, name the marker, the branch and the fix |
 | run id absent, short or invalid | exit 1 before `read_pin` and `sbx ls`, print the observed `MULTICA_AGENT_NAME` and `MULTICA_TASK_CONFIG_ROOT`, name `SBX_RUN` |
