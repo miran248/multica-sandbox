@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.4.0](https://github.com/miran248/multica-sandbox/compare/v1.3.0...v1.4.0) (2026-12-27)
+
+
+### Features
+
+* **image:** bump the harness image pins for Multica CLI 0.17.4, MIR-973 ([#119](https://github.com/miran248/multica-sandbox/issues/119)) ([082ccd8](https://github.com/miran248/multica-sandbox/commit/082ccd89066911d410723eb8720775df57e4f501))
+
+
+### Bug Fixes
+
+* **launcher:** allow in-place local_directory workdirs under ~/projects, MIR-975 ([#121](https://github.com/miran248/multica-sandbox/issues/121)) ([02acfd9](https://github.com/miran248/multica-sandbox/commit/02acfd91f068ab4c499ae0cbdaad762b48c62f20))
+
 ## [1.3.0](https://github.com/miran248/multica-sandbox/compare/v1.2.0...v1.3.0) (2026-12-18)
 
 
