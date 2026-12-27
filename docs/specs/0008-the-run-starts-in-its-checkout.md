@@ -213,7 +213,7 @@ what makes `system` unable to pass as a pin.
 > **Amended in place by [MIR-670](https://multica.ai/miran248/issues/MIR-670).**
 > The assertion's first draft put `asdf which <tool>` beside `asdf current`,
 > resolving inside the tree `asdf where <tool> <version>` names. That leg is
-> withdrawn: `asdf which` takes a *command*, never a tool, and asdf 0.20.2 — the
+> withdrawn: `asdf which` takes a *command*, never a tool, and asdf 0.20.3 — the
 > image's pin — answers `unknown command: nodejs` to it for every tool this
 > harness installs, because a plugin's shims are `node`, `cargo`, `go`,
 > `python` and never the plugin's own name. Measured on the shared cache: it

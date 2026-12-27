@@ -56,6 +56,10 @@ matches() {
     grep -Eq -e "$1" "$2"
 }
 
+parses_json() {
+    jq -e . "$1" >/dev/null 2>&1
+}
+
 # The manifest refuses an unpinned reference before the build starts.
 if "$LAUNCHER" image check > /dev/null 2>&1; then
     ok "image check accepts the manifest"
@@ -347,6 +351,9 @@ check "the baseline settings keep 100k of recent context" contains '"keepRecentT
 # child.
 SETTINGS=$REPO/image/agent/baseline/agent/settings.json
 FLAT=$WORK/settings.json
+# The flattened byte checks below can pass over malformed JSON; parsing the
+# file keeps a broken settings edit from reaching a run.
+check "the baseline settings parse as JSON" parses_json "$SETTINGS"
 # The file carries no significant spaces, and one name per entry, so removing
 # the layout joins each entry's name to its value.
 if tr -d ' \n' < "$SETTINGS" > "$FLAT"; then
@@ -405,10 +412,10 @@ check "the build refuses a writer under the baseline" \
 # guideline would tell the model to use it, but this extension adds no prompt
 # text at all: a plain leading `cd DIR && CMD` is applied as the spawn directory
 # and the first such call, once per process, says where it ran.
-# Pi 1.12.0's only breaking change since the previous pin is codemode's
-# reachesTools; the extension uses none of it, so it and the pinned packages
-# keep loading under the pin.
-check "the extension uses no API Pi 1.12.0 broke" \
+# Pi 1.10.0's breaking change is codemode's reachesTools; 1.11.0 and 1.12.0
+# add no breaking change, and the extension uses none of it, so it and the
+# pinned packages keep loading under the 1.12.0 pin.
+check "the extension uses no API the Pi 1.10.0-1.12.0 pins broke" \
     lacks 'reachesTools' "$EXTENSION"
 check "the extension delegates to the built-in bash factory" \
     contains 'createBashTool(ctx.cwd' "$EXTENSION"

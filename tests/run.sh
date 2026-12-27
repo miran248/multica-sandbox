@@ -4629,7 +4629,7 @@ EOF
     assert_exec_at "$checkout" "asdf current nodejs"
     assert_exec_at "$checkout" "sh -e ./.multica/preflight"
     # No `asdf which <tool>`: it takes a command, never a tool name, and asdf
-    # 0.20.2 answers `unknown command: nodejs` to it (spec 0008, D3 as amended).
+    # 0.20.3 answers `unknown command: nodejs` to it (spec 0008, D3 as amended).
     assert_exec_not_contains "asdf which"
     assert_exec_not_contains "-w $task --"
     root_pi=$(grep -F -e ' -- pi' "$CASE/exec.log" | head -n 1)

@@ -346,10 +346,11 @@ a probe variant.
   `image/Dockerfile` as package names — not manifest pins or toolchain
   versions — and the build asserts them by command, header and library probes.
 - `pi-subagents` 0.91.0 removed the `advertise` agent field and the prompt
-  catalog, and refuses settings that still carry `advertise`. The baseline
-  disables only the six external-CLI adapters with `disabled: true`; the seven
-  native agents stay enabled and `subagent_agents` lists every enabled agent.
-  Never add an `advertise` entry back.
+  catalog, replaced the single `subagent` tool with nine small tools, and
+  refuses settings that still carry `advertise`. The baseline disables only
+  the six external-CLI adapters with `disabled: true`; the seven native agents
+  stay enabled and `subagent_agents` lists every enabled agent. Never add an
+  `advertise` entry back.
 - The run overlay passes `SBX_AGENT_DIR`. `image/entrypoint.sh` seeds that
   directory from `/opt/sbx/agent/baseline` whenever the image digest changes,
   clears the image's `agent/extensions` and `agent/bin` trees before copying,
