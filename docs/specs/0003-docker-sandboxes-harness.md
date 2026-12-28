@@ -39,6 +39,15 @@ the launcher's `sbx` invocations one durable temporary root, so a daemon
 auto-started from a run cannot inherit a directory that dies with the task that
 started it — see
 [Amendment](#amendment--the-launchers-sbx-calls-carry-a-durable-temp-root).
+The twelfth amendment ([MIR-982](https://multica.ai/miran248/issues/MIR-982))
+keeps the shared `sandboxd` outside run cleanup: every launcher command that
+calls `sbx` runs one ensure before its first `sbx` call, `sbx daemon status
+--json` is the only liveness/readiness probe, a stopped daemon is started only
+through an OS-supervised path outside the run's lineage (a bootstrap-owned
+macOS LaunchAgent or Linux `setsid` with the run environment scrubbed), and a
+running daemon is never stopped, restarted, booted out or force-kickstarted —
+see
+[Amendment](#amendment--the-shared-sandboxd-outlives-every-run).
 Epic: [MIR-332](https://multica.ai/miran248/issues/MIR-332); the first
 amendment's epic is [MIR-340](https://multica.ai/miran248/issues/MIR-340); the
 second amendment's epic is [MIR-357](https://multica.ai/miran248/issues/MIR-357);
@@ -50,7 +59,8 @@ and [MIR-477](https://multica.ai/miran248/issues/MIR-477); the seventh
 amendment's epic is [MIR-483](https://multica.ai/miran248/issues/MIR-483); the
 eighth amendment's epic is [MIR-504](https://multica.ai/miran248/issues/MIR-504);
 the ninth amendment's epic is [MIR-523](https://multica.ai/miran248/issues/MIR-523);
-the tenth amendment's epic is [MIR-509](https://multica.ai/miran248/issues/MIR-509).
+the tenth amendment's epic is [MIR-509](https://multica.ai/miran248/issues/MIR-509);
+the twelfth amendment's epic is [MIR-982](https://multica.ai/miran248/issues/MIR-982).
 integration: MIR-332. Integration branch: MIR-332. First amendment integration:
 MIR-340; branch MIR-340. Second amendment integration: MIR-357; branch MIR-357.
 Third amendment integration: MIR-409; branch MIR-409. Fourth amendment
@@ -693,14 +703,16 @@ orphan before it creates, so a repeated run cannot accumulate sandboxes.
 
 | Situation | Result |
 | --- | --- |
-| `sbx` missing, daemon stopped | exit 1, name the install/start command, no fallback |
+| `sbx` missing | exit 1, name the install command, no fallback |
+| `sbx` daemon stopped | one ensure starts it through the OS supervisor (launchd LaunchAgent on macOS, `setsid` in a scrubbed host environment on Linux), waits for `sbx daemon status --json` to report running and verifies ownership; an unavailable or failed start, unreadable status or an in-scope daemon exits 1 clear before create without stopping or restarting a running daemon |
+| `sbx` daemon running | never stopped, restarted, booted out or force-kickstarted; verified outside this run's process group and carrying no `MULTICA_RUN_SCOPE` token of this run |
 | `sbx login` missing or expired | renew once from the keychain token; absent item or refused login: exit 1 naming both recoveries |
 | image pin or template missing | exit 1, name `multica-pi-sbx image build\|load\|pin` |
 | workdir outside `$HOME` | exit 1 before create |
 | checkout cannot be made task-local (pointer target absent, cache unreadable, host Git below the floor) | exit 1 before create, name the boundary and the two presentations, leave the worktree untouched |
 | ticket unresolved | exit 1, name the marker, the branch and the fix |
-| run id absent, short or invalid | exit 1 before `read_pin` and `sbx ls`, print the observed `MULTICA_AGENT_NAME` and `MULTICA_TASK_CONFIG_ROOT`, name `SBX_RUN` |
-| workspace identity absent or not a UUID | exit 1 before `read_pin` and `sbx ls`, name `MULTICA_WORKSPACE_ID` and `--workspace <uuid>` |
+| run id absent, short or invalid | exit 1 before `read_pin` and any `sbx` verb, print the observed `MULTICA_AGENT_NAME` and `MULTICA_TASK_CONFIG_ROOT`, name `SBX_RUN` |
+| workspace identity absent or not a UUID | exit 1 before `read_pin` and any `sbx` verb, name `MULTICA_WORKSPACE_ID` and `--workspace <uuid>` |
 | name already live | exit 1 before create |
 | `sbx env create` fails | remove a partial sandbox, exit 1 |
 | preflight non-zero | remove the sandbox, exit 1, Pi never starts |
@@ -801,10 +813,16 @@ delivery ticket and the release, with the result recorded on the ticket.
 layer's wins; name derivation and truncation; ticket resolution from the
 marker, the branch and `SBX_TICKET`; the probe from a stub pin; workdir refusal;
 credential group resolution (proxy/dir/env); missing-file and missing-value
-errors; the failure-mode table; the run key from a task id's tail and the run
-record keyed by name; the orphan sweep's run record check. A fake `sbx`
-and a fake `multica` are on `PATH`; fixtures are tiny repositories with a
-`.multica/preflight` and a manifest.
+errors; the failure-mode table; the daemon ensure (status probe first, Linux
+`setsid` start with the run environment scrubbed and the durable `TMPDIR`, macOS
+LaunchAgent plist shape/load/kickstart and missing-job failure, read-only
+`bootstrap --check` on a stopped daemon, no lifecycle call on a running daemon,
+in-scope process-group and token refusals before `env create` or `rm`, and
+fail-closed status/start failures); the run key from a task id's tail and the run
+record keyed by name; the orphan sweep's run record check. Fake `sbx`,
+`multica`, `docker`, `launchctl`, `setsid`, `env`, `pgrep`, `ps` and `uname`
+are on `PATH`; fixtures are tiny repositories with a `.multica/preflight` and
+a manifest.
 
 **Integration tests** (recorded on the delivery tickets and the release):
 
@@ -2308,10 +2326,12 @@ belongs in the launcher: `bootstrap` writes, `--check` reports, and a repeat run
 writes nothing.
 
 What makes the four worth declaring is that the evidence is not a preference but
-the launcher's own surface. The whole `sbx` surface the launcher uses is
+the launcher's own surface. The `sbx` surface then was
 `login`, `env create|exec`, `template load`, `secret`, `policy`, `ls`, `rm` and
-`prune`; `sbx daemon start` appears only inside an error hint and is never
-invoked. No `run` verb, no browser URL, no SSH verb and no
+`prune`; `sbx daemon start` appeared only inside an error hint and was never
+invoked. (Amended in place by the twelfth amendment: the launcher now calls
+`sbx daemon status --json` and starts a stopped daemon through the
+OS-supervised path described there.) No `run` verb, no browser URL, no SSH verb and no
 telemetry read appears anywhere in the launcher, and the `--model` in the test
 suite is Pi's flag passed inside the sandbox, not `sbx run --model`. A run
 reaches the model provider through the sandbox's egress proxy with a custom
@@ -3014,11 +3034,11 @@ exit the layout's other checks share. A missing root is the same class of drift
 as a missing credential file, not a run's accident.
 
 A run does not create it. The launcher resolves the root and exports it as
-`TMPDIR` for its own process before its first `sbx` call — the call that can
-auto-start the daemon — and a run that finds the root absent stops there, naming
-`multica-pi-sbx bootstrap`, before any `sbx` verb runs. Exporting an absent
-directory, or falling back to the inherited `TMPDIR`, would hand over the very
-path this amendment removes; a run that cannot name a durable root has nothing
+`TMPDIR` for its own process before its first `sbx` call — the read-only
+`sbx daemon status --json` probe the twelfth amendment records — and a run that
+finds the root absent stops there, naming `multica-pi-sbx bootstrap`, before any
+`sbx` verb runs. Exporting an absent directory, or falling back to the inherited
+`TMPDIR`, would hand over the very path this amendment removes; a run that cannot name a durable root has nothing
 better to hand a daemon. The export reaches no sandbox: the run overlay carries
 the `MULTICA_*` allowlist and nothing else, so a sandbox's own temporary
 directory stays the sandbox's.
@@ -3050,6 +3070,12 @@ sandbox was applied at `18:29:18Z` and its first resolve failed at
 ([MIR-509](https://multica.ai/miran248/issues/MIR-509)).
 
 ### No daemon lifecycle in code
+
+> **Superseded in part by the twelfth amendment.** The launcher now starts a
+> stopped daemon through an OS-supervised path outside the run's lineage before
+> its first `sbx` call (a macOS LaunchAgent or Linux `setsid` with the run
+> environment scrubbed). A running daemon is still never stopped or
+> restarted, and the reason stands unchanged.
 
 No code path in this repository starts, stops or restarts the daemon — not the
 launcher, not `bootstrap`, not a test — because a restart kills every live
@@ -3110,9 +3136,10 @@ does not exist.
   This amendment writes no credential and moves no layer.
 - **The mount set and the sandbox's isolation.** No path joins the closed set,
   and the root is reachable from neither direction.
-- **`sbx`'s own lifecycle.** Its state directory, its daemon and its resolve
-  path are untouched; the launcher still calls no `daemon start`, `stop` or
-  `restart`.
+- **A running daemon's lifecycle.** Its state directory, its daemon and its
+  resolve path are untouched; the launcher never calls `daemon stop` or
+  `daemon restart`. The twelfth amendment supersedes the no-start half: a
+  stopped daemon is started through the OS-supervised path it records.
 - **The image.** The launcher is not in the image, so nothing is rebuilt or
   re-pinned.
 - **The launcher's install.** `~/bin/multica-pi-sbx` stays the operator's
@@ -3146,8 +3173,9 @@ The seam is the existing one: `tests/fake-sbx` on `PATH`, a fixture `$HOME` and
 cases, not a level.
 
 - Every `sbx` invocation the launcher makes carries the durable root as
-  `TMPDIR` — the auto-start path (`sbx_state`'s `sbx ls`) included — asserted
-  from the fake's per-invocation environment record rather than from the source.
+  `TMPDIR` — the daemon status probe and any OS-supervised daemon start
+  included — asserted from the fake's per-invocation environment record rather
+  than from the source.
 - A run with the root absent stops before any `sbx` verb runs, names
   `multica-pi-sbx bootstrap` and exits non-zero; the fake records no invocation.
 - No run creates a per-task root and no run removes the durable root.
@@ -3184,8 +3212,11 @@ acceptance:
 - **How `sbx` resolves a credential.** Its workdir derivation, its state
   directory and its daemon are its own; the request above is the whole of this
   repository's part.
-- **Daemon lifecycle.** No start, stop or restart in the launcher, no scheduler
-  or cron keeping one running, and no wrapper that restarts one on failure.
+- **Daemon lifecycle for that amendment.** No stop or restart in the launcher,
+  no scheduler or cron keeping one running, and no wrapper that restarts one on
+  failure. The twelfth amendment supersedes the no-start half: a stopped daemon
+  is ensured through the OS-supervised path it records, and a running one is
+  still never stopped or restarted.
 - **The proxied credential, the sidecars and the mount set.** The `github`
   source stays `command: gh auth token`; the closed mount set gains nothing; the
   per-run `set-custom` registration is unchanged.
@@ -3289,3 +3320,120 @@ the four standard Git identity variables before it execs Pi, so the account's
 pair outranks a `git -c user.*` or worktree config override, and keeps the
 global config write as the fallback. The resolver, the precedence and the
 `SBX_GIT_*` names above are unchanged.
+
+## Amendment — the shared sandboxd outlives every run
+
+Twelfth amendment, from [MIR-982](https://multica.ai/miran248/issues/MIR-982),
+where [ADR 0003](../adr/0003-docker-sandboxes-harness.md) revision 10 records
+the decision and its rejected alternatives. Approved when this amendment's
+pull request merges. It supersedes the tenth amendment's no-start clause.
+
+`multica-pi-sbx` shares one host `sandboxd` across runs, but when `sandboxd` was
+not already running, `sbx` auto-started it inside the current run's process
+tree. Multica's daemon cleanup then SIGTERMs the run's leftover processes on
+exit, killing the shared `sandboxd`, and every concurrent run fails with
+`dial unix .../sandboxd/sandboxd.sock: connect: no such file or directory` and
+`pi RPC exited before agent_settled`. On 2026-12-27 the long-running `sandboxd`
+stopped at 20:32:25 local and every later run auto-started it under its own
+tree; the runtime cleanup log matched `sandboxd`'s SIGTERM to the millisecond.
+
+### The ensure
+
+One ensure runs before the first `sbx` call of every launcher command that calls
+`sbx` — a normal run, `gc`, `image build/load/verify` and write-mode
+`bootstrap`. `bootstrap --check` is read-only and never starts, stops or
+restarts the daemon.
+
+- **The probe is `sbx daemon status --json` alone.** It parses the `status`
+  field; any error, empty answer or other status is a fail-closed error, never
+  a fallback to `sbx ls` or `sbx settings`, which can start a stopped daemon.
+  `sbx ls` stays only for the login check and sandbox listing after a verified
+  running daemon.
+- **A stopped daemon is started only outside the run's lineage.** On Linux:
+  `setsid env -i HOME=<home> TMPDIR=<durable root> PATH=<path> [XDG_*=<value>]
+  sbx daemon start --detach </dev/null >/dev/null 2>&1`, carrying only the host
+  allowlist `HOME`, the durable `TMPDIR` root, `XDG_*` when set and `PATH`, with
+  no `MULTICA_*`, and failing closed when `setsid` is unavailable or the command
+  fails. On macOS: kickstart the bootstrap-owned per-user LaunchAgent
+  `com.miran.multica-pi-sbx.sandboxd` at
+  `~/Library/LaunchAgents/com.miran.multica-pi-sbx.sandboxd.plist` (mode 0644,
+  loaded in `gui/$(id -u)`), which runs `env -u MULTICA_RUN_SCOPE sbx daemon
+  start` in the foreground with `WorkingDirectory` `HOME`, `RunAtLoad` and
+  `KeepAlive` off, and `EnvironmentVariables` carrying `HOME`, the durable
+  `TMPDIR` root, `XDG_*` when set and `PATH`, with no `MULTICA_*`. A transient
+  per-start `launchctl submit` job is not used.
+- **After a start it waits for running, bounded to 15 s at a 0.5 s poll.** Then
+  it verifies ownership: resolve the `sandboxd` PID
+  (`pgrep -u "$(id -u)" -x sandboxd`), compare `ps -o pgid= -p <pid>` with the
+  launcher's own process group, and when `MULTICA_RUN_SCOPE` is set inspect
+  `ps eww -p <pid>` for `MULTICA_RUN_SCOPE=<this run's value>`. An unreadable
+  process or attribute fails closed.
+- **A running daemon is never touched.** No ensuring command starts, stops,
+  restarts, boots out or force-kickstarts a running out-of-scope daemon. A
+  running daemon in this run's process group or carrying this run's
+  `MULTICA_RUN_SCOPE` token, an unreadable status, or a failed or unavailable
+  start exits 1 with a clear error before a sandbox is created, without stopping
+  or restarting the daemon.
+- **The durable `TMPDIR` reaches the probe and the start.** `require_tmp_root`
+  runs before every `sbx` call, so the status probe and any OS-supervised start
+  inherit the durable root rather than a per-task directory.
+
+### What `bootstrap` owns
+
+`bootstrap` installs and loads the macOS LaunchAgent: it writes the
+deterministic plist only when its content differs, reports `ok`/`created`/
+`fixed`, loads it with `launchctl bootstrap gui/$UID <plist>` only when
+`launchctl print gui/$UID/<label>` shows it is not loaded, and never boots out or
+reloads a loaded job. `bootstrap --check` reports the daemon and LaunchAgent
+state read-only with `ok`/`missing`/`fix` and a failing exit for a missing,
+differing or unloaded plist/job or a stopped daemon; it calls only the status
+probe about the daemon, skips policy and settings reads when the daemon is
+stopped, and keeps the layout, wrapper and pin reports. The macOS ensure fails
+closed naming `multica-pi-sbx bootstrap` when the plist or loaded job is
+missing, and never restarts a running daemon.
+
+### What this amendment does not change
+
+- **No `sbx daemon stop` or `restart`.** A running daemon is never stopped,
+  restarted, booted out or force-kickstarted, and there is no `KeepAlive`
+  supervision or transient `launchctl submit` job. The pending-restart rule for
+  the three restart-class settings stands unchanged.
+- **The tenth amendment's durable temp root.** The root, its creation by
+  `bootstrap` and its export as `TMPDIR` for every `sbx` call are unchanged;
+  the ensure's probe and start inherit it.
+- **The mount set, credentials, overlay, image, pin, `env`, `--version`,
+  `--probe`, `--list-models`, model discovery and Multica itself.** None of
+  these changes; the `env` and pin-only probes still call no `sbx` verb.
+
+### Testing this amendment
+
+`tests/run.sh` covers the daemon lifecycle over `tests/fake-sbx` and inline
+`launchctl`, `setsid`, `env`, `pgrep`, `ps` and `uname` fixtures, with no Docker
+and no daemon:
+
+- every ensuring path (`run`, `gc`, `image build/load/verify`, write-mode
+  `bootstrap`) probes `sbx daemon status --json` first and starts a stopped
+  daemon;
+- Linux `setsid` start runs with a scrubbed host environment (host `HOME`,
+  durable `TMPDIR`, `XDG_*` when set, `PATH`, no `MULTICA_*`), so a fake
+  `MULTICA_TOKEN` is absent from the daemon-start environment;
+- macOS LaunchAgent plist shape, load, kickstart, missing-job failure and
+  `bootstrap --check` reporting;
+- `bootstrap --check` with a stopped daemon calls only the status probe and
+  skips policy/settings reads;
+- a running out-of-scope daemon sees no start, stop, restart, bootout or
+  force-kickstart;
+- an in-scope process-group or token daemon is refused exit 1 before `sbx env
+  create` or `sbx rm` and before `template load` or policy/settings reads;
+- status probe failure, unavailable start and start failure exit 1 clear.
+
+### Out of scope
+
+- **Any daemon lifecycle beyond starting a stopped daemon.** No `stop`, no
+  `restart`, no `KeepAlive`, no transient per-start job, no scheduler or wrapper
+  restarting on failure.
+- **`sbx`'s own resolution and state.** Its state directory, daemon socket and
+  credential resolution are untouched.
+- **The image, mount set, credentials and Multica.** No image rebuild or
+  re-pin, no mount-set or credential change, and no change outside this
+  repository.

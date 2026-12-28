@@ -17,6 +17,159 @@ WRAPPER=${MULTICA_DSH_WRAPPER:-$HERE/../bin/multica-dsh}
 ROOT=$(mktemp -d "${TMPDIR:-/tmp}/multica-pi-sbx-tests.XXXXXX") || exit 1
 trap 'rm -rf "$ROOT"' 0
 
+# The platform doubles every case shares. They stay inline instead of adding a
+# top-level shell file the repository's shellcheck list would not cover.
+REAL_UNAME=$(command -v uname)
+REAL_ENV=$(command -v env)
+FAKES=$ROOT/fakes
+mkdir -p "$FAKES"
+cat > "$FAKES/uname" <<EOF
+#!/bin/sh
+if [ -n "\${SBX_FAKE_UNAME:-}" ]; then
+    case "\${1:--s}" in
+        -s) printf '%s\\n' "\$SBX_FAKE_UNAME" ;;
+        -m)
+            if [ "\$SBX_FAKE_UNAME" = Darwin ]; then
+                printf 'arm64\\n'
+            else
+                printf 'aarch64\\n'
+            fi
+            ;;
+        *) printf '%s\\n' "\$SBX_FAKE_UNAME" ;;
+    esac
+    exit 0
+fi
+exec "$REAL_UNAME" "\$@"
+EOF
+cat > "$FAKES/setsid" <<'EOF'
+#!/bin/sh
+printf '%s\n' "$*" >> "${SBX_SETSID_LOG:-/dev/null}"
+if [ "${SBX_SETSID_FAIL:-0}" = 1 ]; then
+    printf 'setsid failed\n' >&2
+    exit 1
+fi
+exec "$@"
+EOF
+cat > "$FAKES/pgrep" <<'EOF'
+#!/bin/sh
+if [ "${SBX_FAKE_PGREP_EMPTY:-0}" = 1 ]; then exit 1; fi
+printf '%s\n' "${SBX_FAKE_SANDBOXD_PID:-424242}"
+EOF
+cat > "$FAKES/env" <<EOF
+#!/bin/sh
+if [ "\${1:-}" != "-i" ]; then
+    exec "$REAL_ENV" "\$@"
+fi
+shift
+ef_assign=\$(mktemp "\${TMPDIR:-/tmp}/fake-env-assign.XXXXXX") || exit 1
+ef_cmd=\$(mktemp "\${TMPDIR:-/tmp}/fake-env-cmd.XXXXXX") || exit 1
+while [ "\$#" -gt 0 ]; do
+    case "\$1" in
+        *=*)
+            if [ -n "\${SBX_START_ENV_LOG:-}" ]; then
+                printf '%s\n' "\$1" >> "\$SBX_START_ENV_LOG"
+            fi
+            printf '%s\n' "\$1" >> "\$ef_assign"
+            shift
+            ;;
+        *) break ;;
+    esac
+done
+for ef_arg in "\$@"; do
+    printf '%s\n' "\$ef_arg" >> "\$ef_cmd"
+done
+set --
+while IFS= read -r ef_line; do set -- "\$@" "\$ef_line"; done < "\$ef_assign"
+if [ -n "\${SBX_LOG+set}" ]; then set -- "\$@" "SBX_LOG=\$SBX_LOG"; fi
+if [ -n "\${SBX_ENV_LOG+set}" ]; then set -- "\$@" "SBX_ENV_LOG=\$SBX_ENV_LOG"; fi
+if [ -n "\${SBX_DAEMON_STATE+set}" ]; then set -- "\$@" "SBX_DAEMON_STATE=\$SBX_DAEMON_STATE"; fi
+if [ -n "\${SBX_DAEMON_START_ERROR+set}" ]; then set -- "\$@" "SBX_DAEMON_START_ERROR=\$SBX_DAEMON_START_ERROR"; fi
+if [ -n "\${SBX_DAEMON_START_STUCK+set}" ]; then set -- "\$@" "SBX_DAEMON_START_STUCK=\$SBX_DAEMON_START_STUCK"; fi
+while IFS= read -r ef_line; do set -- "\$@" "\$ef_line"; done < "\$ef_cmd"
+rm -f "\$ef_assign" "\$ef_cmd"
+exec "$REAL_ENV" -i "\$@"
+EOF
+cat > "$FAKES/ps" <<'EOF'
+#!/bin/sh
+if [ "${SBX_FAKE_PS_ERROR:-0}" = 1 ]; then exit 1; fi
+if [ "${SBX_FAKE_PS_EMPTY:-0}" = 1 ]; then exit 0; fi
+ps_mode=
+ps_pid=
+ps_prev=
+for ps_arg in "$@"; do
+    case "$ps_arg" in
+        pgid=*) ps_mode=pgid ;;
+        eww) ps_mode=env ;;
+        -p) ;;
+        -p*) ps_pid=${ps_arg#-p} ;;
+    esac
+    if [ "$ps_prev" = "-p" ]; then ps_pid=$ps_arg; fi
+    ps_prev=$ps_arg
+done
+case "$ps_mode" in
+    pgid)
+        if [ "$ps_pid" = "${SBX_FAKE_SANDBOXD_PID:-424242}" ]; then
+            if [ "${SBX_FAKE_SANDBOXD_PGID_EMPTY:-0}" = 1 ]; then exit 0; fi
+            printf '%s\n' "${SBX_FAKE_SANDBOXD_PGID:-1}"
+        else
+            printf '%s\n' "${SBX_FAKE_LAUNCHER_PGID:-77777}"
+        fi
+        ;;
+    env)
+        if [ "${SBX_FAKE_SANDBOXD_ENV_EMPTY:-0}" = 1 ]; then exit 0; fi
+        ps_line="USER=agent HOME=${HOME:-/tmp}"
+        if [ -n "${SBX_FAKE_SANDBOXD_ENV:-}" ]; then
+            ps_line="$ps_line ${SBX_FAKE_SANDBOXD_ENV}"
+        fi
+        printf '%s\n' "$ps_line sandboxd --listen"
+        ;;
+    *)
+        exit 1
+        ;;
+esac
+EOF
+cat > "$FAKES/launchctl" <<'EOF'
+#!/bin/sh
+printf '%s\n' "$*" >> "${SBX_LAUNCHCTL_LOG:-/dev/null}"
+loaded=${SBX_LAUNCHD_LOADED:-}
+label=com.miran.multica-pi-sbx.sandboxd
+case "${1:-}" in
+    print)
+        if [ -n "$loaded" ] && [ -f "$loaded" ]; then
+            printf 'gui/%s/%s = { state = running }\n' "$(id -u)" "$label"
+            exit 0
+        fi
+        exit 113
+        ;;
+    bootstrap)
+        plist=${3:-}
+        if [ -n "$loaded" ] && [ -f "$loaded" ]; then exit 5; fi
+        if [ -z "$plist" ] || [ ! -f "$plist" ]; then
+            printf 'Bootstrap failed: plist missing\n' >&2
+            exit 5
+        fi
+        : > "$loaded"
+        exit 0
+        ;;
+    kickstart)
+        if [ "${SBX_LAUNCHCTL_KICKSTART_FAIL:-0}" = 1 ]; then
+            printf 'kickstart failed\n' >&2
+            exit 1
+        fi
+        if [ -n "${SBX_DAEMON_STATE:-}" ]; then
+            printf 'running\n' > "$SBX_DAEMON_STATE"
+        fi
+        exit 0
+        ;;
+    bootout)
+        if [ -n "$loaded" ]; then rm -f "$loaded"; fi
+        exit 0
+        ;;
+esac
+exit 0
+EOF
+chmod 755 "$FAKES/uname" "$FAKES/setsid" "$FAKES/pgrep" "$FAKES/ps" "$FAKES/env" "$FAKES/launchctl"
+
 PASS=0
 FAIL=0
 CASE_NAME=
@@ -53,6 +206,9 @@ new_case() {
     ln -s "$HERE/fake-multica" "$CASE/bin/multica"
     ln -s "$HERE/fake-docker" "$CASE/bin/docker"
     ln -s "$HERE/fake-security" "$CASE/bin/security"
+    for fake in uname setsid pgrep ps env launchctl; do
+        ln -s "$FAKES/$fake" "$CASE/bin/$fake"
+    done
     HOME=$CASE/home
     export HOME
     # The durable temporary root `bootstrap` owns and every `sbx` invocation
@@ -93,6 +249,16 @@ new_case() {
     unset MULTICA_TASK_CONFIG_ROOT MULTICA_AGENT_NAME MULTICA_PI_SBX_KEEP
     unset MULTICA_TICKET MULTICA_WORKSPACE_ID MULTICA_PROJECT_ID
     unset SBX_LS_ERROR SBX_CREATE_FAIL SBX_SECRET_FAIL SBX_PREFLIGHT_STATUS SBX_EXEC_STATUS
+    unset SBX_DAEMON_STATE SBX_DAEMON_STATUS_ERROR SBX_DAEMON_STATUS_RAW
+    unset SBX_DAEMON_START_ERROR SBX_DAEMON_START_STUCK
+    unset SBX_LAUNCHD_LOADED SBX_LAUNCHCTL_LOG SBX_LAUNCHCTL_KICKSTART_FAIL
+    unset SBX_SETSID_LOG SBX_SETSID_FAIL SBX_FAKE_UNAME
+    unset SBX_FAKE_SANDBOXD_PID SBX_FAKE_SANDBOXD_PGID SBX_FAKE_LAUNCHER_PGID
+    unset SBX_FAKE_SANDBOXD_ENV SBX_FAKE_PGREP_EMPTY
+    unset SBX_FAKE_PS_ERROR SBX_FAKE_PS_EMPTY
+    unset SBX_FAKE_SANDBOXD_PGID_EMPTY SBX_FAKE_SANDBOXD_ENV_EMPTY
+    unset SBX_START_ENV_LOG MULTICA_TOKEN
+    unset MULTICA_RUN_SCOPE
     unset SBX_TOOLCHAIN_FAIL
     unset SBX_ASDF_RESOLVE
     unset SBX_EXEC_SLEEP SBX_RM_FAIL FAKE_IDENTIFIER FAKE_LINKED_IDENTIFIER FAKE_PROJECT_ID
@@ -109,6 +275,14 @@ new_case() {
     unset MULTICA_PI_SBX_KEYCHAIN_SERVICE MULTICA_PI_SBX_KEYCHAIN_ACCOUNT
     FAKE_KEYCHAIN_LOG=$CASE/keychain.log
     export FAKE_KEYCHAIN_LOG
+    SBX_DAEMON_STATE=$CASE/daemon.state
+    printf 'running\n' > "$SBX_DAEMON_STATE"
+    SBX_LAUNCHD_LOADED=$CASE/launchd.loaded
+    SBX_LAUNCHCTL_LOG=$CASE/launchctl.log
+    SBX_SETSID_LOG=$CASE/setsid.log
+    export SBX_DAEMON_STATE SBX_LAUNCHD_LOADED SBX_LAUNCHCTL_LOG SBX_SETSID_LOG
+    : > "$CASE/launchctl.log"
+    : > "$CASE/setsid.log"
     MULTICA_WORKSPACE_ID=$FIXTURE_WORKSPACE
     export MULTICA_WORKSPACE_ID
     FAKE_PROJECT_ID=$FIXTURE_PROJECT
@@ -137,6 +311,12 @@ new_case() {
     : > "$CASE/out"
     : > "$CASE/err"
     RUN_STDIN=/dev/null
+}
+
+# set_daemon_state writes the state the fake sbx daemon reports: running or
+# stopped. A case starts running from new_case; a start transitions it.
+set_daemon_state() {
+    printf '%s\n' "$1" > "$CASE/daemon.state"
 }
 
 write_pin() {
@@ -414,7 +594,8 @@ assert_status_clean() {
 
 # assert_sbx_tmpdir asserts every `sbx` invocation the launcher made carried
 # the durable root as TMPDIR, read from the fake's per-invocation record so the
-# auto-start `sbx ls` is asserted the same way the run's own calls are.
+# daemon status probe and any start are asserted the same way the run's own
+# calls are.
 assert_sbx_tmpdir() {
     ast_want=${1:-$HOME/.local/state/sbx/tmp}
     if [ ! -s "$CASE/sbx.env" ]; then
@@ -486,6 +667,9 @@ run_in() {
     : > "$CASE/out"
     : > "$CASE/err"
     : > "$CASE/sbx.env"
+    : > "$CASE/start.env"
+    : > "$CASE/launchctl.log"
+    : > "$CASE/setsid.log"
     rm -f "$CASE/overlay.yaml"
     (
         cd "$run_dir" || exit 99
@@ -509,6 +693,29 @@ run_in() {
         SBX_SETTINGS_SET_FAIL="${SBX_SETTINGS_SET_FAIL:-0}" \
         SBX_SETTINGS_SET_FAIL_KEY="${SBX_SETTINGS_SET_FAIL_KEY:-}" \
         SBX_LS_ERROR="${SBX_LS_ERROR:-}" \
+        MULTICA_RUN_SCOPE="${MULTICA_RUN_SCOPE:-}" \
+        SBX_DAEMON_STATE="${SBX_DAEMON_STATE:-$CASE/daemon.state}" \
+        SBX_DAEMON_STATUS_ERROR="${SBX_DAEMON_STATUS_ERROR:-}" \
+        SBX_DAEMON_STATUS_RAW="${SBX_DAEMON_STATUS_RAW:-}" \
+        SBX_DAEMON_START_ERROR="${SBX_DAEMON_START_ERROR:-}" \
+        SBX_DAEMON_START_STUCK="${SBX_DAEMON_START_STUCK:-0}" \
+        SBX_LAUNCHD_LOADED="${SBX_LAUNCHD_LOADED:-$CASE/launchd.loaded}" \
+        SBX_LAUNCHCTL_LOG="${SBX_LAUNCHCTL_LOG:-$CASE/launchctl.log}" \
+        SBX_LAUNCHCTL_KICKSTART_FAIL="${SBX_LAUNCHCTL_KICKSTART_FAIL:-0}" \
+        SBX_SETSID_LOG="${SBX_SETSID_LOG:-$CASE/setsid.log}" \
+        SBX_SETSID_FAIL="${SBX_SETSID_FAIL:-0}" \
+        SBX_FAKE_UNAME="${SBX_FAKE_UNAME:-}" \
+        SBX_FAKE_SANDBOXD_PID="${SBX_FAKE_SANDBOXD_PID:-424242}" \
+        SBX_FAKE_SANDBOXD_PGID="${SBX_FAKE_SANDBOXD_PGID:-1}" \
+        SBX_FAKE_LAUNCHER_PGID="${SBX_FAKE_LAUNCHER_PGID:-77777}" \
+        SBX_FAKE_SANDBOXD_ENV="${SBX_FAKE_SANDBOXD_ENV:-}" \
+        SBX_FAKE_SANDBOXD_PGID_EMPTY="${SBX_FAKE_SANDBOXD_PGID_EMPTY:-0}" \
+        SBX_FAKE_SANDBOXD_ENV_EMPTY="${SBX_FAKE_SANDBOXD_ENV_EMPTY:-0}" \
+        SBX_FAKE_PGREP_EMPTY="${SBX_FAKE_PGREP_EMPTY:-0}" \
+        SBX_FAKE_PS_ERROR="${SBX_FAKE_PS_ERROR:-0}" \
+        SBX_FAKE_PS_EMPTY="${SBX_FAKE_PS_EMPTY:-0}" \
+        SBX_START_ENV_LOG="$CASE/start.env" \
+        MULTICA_TOKEN="${MULTICA_TOKEN:-}" \
         SBX_CREATE_FAIL="${SBX_CREATE_FAIL:-0}" \
         SBX_SECRET_FAIL="${SBX_SECRET_FAIL:-0}" \
         SBX_PREFLIGHT_STATUS="${SBX_PREFLIGHT_STATUS:-0}" \
@@ -983,6 +1190,76 @@ assert_sbx_order() {
         prev=$n
     done
     ok "sbx order: $*"
+}
+
+# assert_sbx_first asserts the first `sbx` invocation in this run's log: the
+# daemon ensure's `daemon status --json` probe.
+assert_sbx_first() {
+    asf_first=$(head -n 1 "$CASE/sbx.log")
+    if [ "$asf_first" = "$1" ]; then
+        ok "first sbx call is [$1]"
+    else
+        not_ok "first sbx call (want [$1], got [$asf_first])"
+    fi
+}
+
+# assert_no_daemon_lifecycle asserts no ensuring command started, stopped,
+# restarted, booted out or kickstarted the shared daemon.
+assert_no_daemon_lifecycle() {
+    if grep -Eq 'daemon (start|stop|restart)' "$CASE/sbx.log"; then
+        not_ok "sbx log has a daemon lifecycle call: $(grep -E 'daemon (start|stop|restart)' "$CASE/sbx.log")"
+    else
+        ok "sbx log has no daemon start, stop or restart"
+    fi
+    if [ -s "$CASE/setsid.log" ]; then
+        not_ok "setsid was invoked: $(cat "$CASE/setsid.log")"
+    else
+        ok "setsid was not invoked"
+    fi
+    if grep -Fq -e 'bootout' "$CASE/launchctl.log" 2>/dev/null; then
+        not_ok "launchctl bootout was invoked"
+    else
+        ok "launchctl bootout was not invoked"
+    fi
+    if grep -Fq -e 'kickstart' "$CASE/launchctl.log" 2>/dev/null; then
+        not_ok "launchctl kickstart was invoked: $(grep -F 'kickstart' "$CASE/launchctl.log")"
+    else
+        ok "launchctl kickstart was not invoked"
+    fi
+}
+
+# assert_sbx_start_clean_env asserts the one OS-supervised start invocation
+# ran under setsid with a scrubbed host environment: durable TMPDIR, no
+# MULTICA_* variable (MULTICA_RUN_SCOPE and MULTICA_TOKEN included), and only
+# the host allowlist HOME, TMPDIR, PATH and any set XDG_*.
+assert_sbx_start_clean_env() {
+    asce_root=$1
+    asce_count=$(grep -c -F -e ' cmd=daemon start' "$CASE/sbx.env")
+    asce_line=$(grep -F -e ' cmd=daemon start' "$CASE/sbx.env" | head -n 1)
+    if [ "$asce_count" = "1" ] \
+        && printf '%s' "$asce_line" | grep -Fq -e "TMPDIR=$asce_root " \
+        && printf '%s' "$asce_line" | grep -Fq -e 'scope=<unset> token=<unset>'; then
+        ok "the daemon start ran with MULTICA_RUN_SCOPE and MULTICA_TOKEN absent and TMPDIR=$asce_root"
+    else
+        not_ok "the daemon start environment is not clean: $(cat "$CASE/sbx.env")"
+    fi
+    if grep -Fq 'env -i ' "$CASE/setsid.log" \
+        && grep -Fq "TMPDIR=$asce_root" "$CASE/setsid.log" \
+        && grep -Fq 'sbx daemon start --detach' "$CASE/setsid.log" \
+        && ! grep -Eq 'MULTICA_[A-Za-z0-9_]*=' "$CASE/setsid.log"; then
+        ok "the daemon start ran under setsid with a scrubbed host environment"
+    else
+        not_ok "the setsid start command is not scrubbed: $(cat "$CASE/setsid.log")"
+    fi
+    if [ -s "$CASE/start.env" ] \
+        && grep -Fq "HOME=$HOME" "$CASE/start.env" \
+        && grep -Fq "TMPDIR=$asce_root" "$CASE/start.env" \
+        && grep -Eq '^PATH=' "$CASE/start.env" \
+        && ! grep -Evq '^(HOME|TMPDIR|PATH|XDG_[A-Za-z0-9_]*)=' "$CASE/start.env"; then
+        ok "the daemon start environment carries only host allowlist variables"
+    else
+        not_ok "the daemon start environment allowlist is wrong: $(cat "$CASE/start.env" 2>/dev/null)"
+    fi
 }
 
 # ---------------------------------------------------------------- cases ----
@@ -1971,7 +2248,7 @@ EOF
 printf 'Darwin\n'
 EOF
     chmod +x "$CASE/install/uname"
-    PATH="$CASE/install:/usr/bin:/bin:/usr/sbin:/sbin" run_in "$HOME" bootstrap
+    PATH="$CASE/install:$CASE/bin:/usr/bin:/bin:/usr/sbin:/sbin" run_in "$HOME" bootstrap
     assert_status 1
     assert_out_contains "sbx: not installed"
     assert_out_contains "brew install docker/tap/sbx"
@@ -2131,8 +2408,9 @@ case_durable_tmp_root() {
     MULTICA_PI_SBX_KEEP=1 MULTICA_TASK_ID=abcd1234-0000-1111 \
         run_in "$HOME/work/repo" --model deepseek/deepseek-v4-flash
     assert_status 0
-    # The auto-start path is the verb that hands a daemon its environment, so it
-    # is asserted like every other call rather than trusted from the source.
+    # The first `sbx` call is the status probe that precedes the login check,
+    # so the durable root reaches the daemon probe and every call after it.
+    assert_sbx_first "daemon status --json"
     assert_sbx_contains "ls --json"
     assert_sbx_tmpdir "$run_root"
     assert_scratch_under_root "$run_root"
@@ -4171,6 +4449,8 @@ case_environment_failures() {
     SBX_LS_ERROR="cannot connect to the sbx daemon" MULTICA_TASK_ID=cdcdcdcd run_in "$HOME/work/repo"
     assert_status 1
     assert_err_contains "daemon is not reachable"
+    assert_sbx_first "daemon status --json"
+    assert_sbx_order "daemon status --json" "ls --json"
 }
 
 case_credentials() {
@@ -5417,6 +5697,682 @@ case_discovery() {
     assert_file_exists "$CASE/overlay.yaml"
 }
 
+# ---------------------------------------------------------- daemon lifecycle ----
+
+case_daemon_ensure() {
+    # Every ensuring command starts a stopped daemon through setsid on Linux,
+    # before any sbx verb that can touch a sandbox.
+    new_case daemon_ensure_run
+    make_repo "$HOME/work/repo"
+    write_pin
+    write_layers
+    set_daemon_state stopped
+    MULTICA_TASK_ID=abcd1234-0000-1111 MULTICA_RUN_SCOPE=runscope123 \
+    MULTICA_TOKEN=run-secret-token SBX_FAKE_UNAME=Linux \
+        run_in "$HOME/work/repo" --model deepseek/deepseek-v4-flash
+    assert_status 0
+    assert_sbx_first "daemon status --json"
+    assert_sbx_order "daemon status --json" "daemon start --detach" "ls --json" "env create --name"
+    assert_sbx_start_clean_env "$HOME/.local/state/sbx/tmp"
+    assert_sbx_tmpdir "$HOME/.local/state/sbx/tmp"
+    assert_file_contains "$CASE/daemon.state" "running"
+
+    new_case daemon_ensure_gc
+    write_pin
+    set_daemon_state stopped
+    MULTICA_RUN_SCOPE=gcscope MULTICA_TOKEN=gc-secret-token \
+    SBX_FAKE_UNAME=Linux run_in "$HOME" gc --dry-run
+    assert_status 0
+    assert_sbx_first "daemon status --json"
+    assert_sbx_order "daemon status --json" "daemon start --detach" "ls --json"
+    assert_sbx_start_clean_env "$HOME/.local/state/sbx/tmp"
+    assert_file_contains "$CASE/daemon.state" "running"
+
+    new_case daemon_ensure_image_build
+    set_daemon_state stopped
+    SBX_FAKE_UNAME=Linux \
+    SBX_TEMPLATE_TAG=sbx-pi:$RELEASE_VERSION \
+    SBX_TEMPLATE_DIGEST=$DIGEST_A \
+    SBX_PI_VERSION=$PI_VERSION \
+    SBX_PI_MODELS="$MODELS_TABLE" \
+        run_in "$HOME" image build
+    assert_status 0
+    assert_sbx_first "daemon status --json"
+    assert_sbx_order "daemon status --json" "daemon start --detach" "template load"
+    assert_sbx_start_clean_env "$HOME/.local/state/sbx/tmp"
+    assert_file_contains "$CASE/daemon.state" "running"
+
+    new_case daemon_ensure_image_load
+    mkdir -p "$CASE/tar"
+    printf '[{"Config":"config.json","RepoTags":["sbx-pi:%s"],"Layers":[]}]\n' "$RELEASE_VERSION" \
+        > "$CASE/tar/manifest.json"
+    tar -cf "$CASE/template.tar" -C "$CASE/tar" manifest.json
+    set_daemon_state stopped
+    SBX_FAKE_UNAME=Linux \
+    SBX_TEMPLATE_TAG=sbx-pi:$RELEASE_VERSION \
+    SBX_TEMPLATE_DIGEST=$DIGEST_A \
+    SBX_PI_VERSION=$PI_VERSION \
+    SBX_PI_MODELS="$MODELS_TABLE" \
+        run_in "$HOME" image load "$CASE/template.tar"
+    assert_status 0
+    assert_sbx_first "daemon status --json"
+    assert_sbx_order "daemon status --json" "daemon start --detach" "template load"
+    assert_sbx_start_clean_env "$HOME/.local/state/sbx/tmp"
+    assert_file_contains "$CASE/daemon.state" "running"
+
+    new_case daemon_ensure_image_verify
+    write_image_pin "sbx-pi:$PI_VERSION-1" "$DIGEST_A"
+    set_daemon_state stopped
+    SBX_FAKE_UNAME=Linux \
+    SBX_PI_VERSION=$PI_VERSION \
+    SBX_PI_MODELS="$MODELS_TABLE" \
+        run_in "$HOME" image verify
+    assert_status 0
+    assert_sbx_first "daemon status --json"
+    assert_sbx_order "daemon status --json" "daemon start --detach" "env create --name sbx-pi-probe-"
+    assert_sbx_start_clean_env "$HOME/.local/state/sbx/tmp"
+    assert_file_contains "$CASE/daemon.state" "running"
+
+    new_case daemon_ensure_bootstrap
+    printf 'allow|global|**|net:connect:tcp|network\n' > "$CASE/policy.rules"
+    set_daemon_state stopped
+    MULTICA_RUN_SCOPE=bootscope MULTICA_TOKEN=boot-secret-token \
+    SBX_FAKE_UNAME=Linux run_in "$HOME" bootstrap
+    assert_status 0
+    assert_sbx_first "daemon status --json"
+    assert_sbx_order "daemon status --json" "daemon start --detach" "ls --json" "policy ls --json"
+    assert_sbx_start_clean_env "$HOME/.local/state/sbx/tmp"
+    assert_file_contains "$CASE/daemon.state" "running"
+
+    # bootstrap --check with a stopped daemon is read-only: only the status
+    # probe runs, and every policy/settings read is skipped.
+    new_case bootstrap_check_stopped
+    printf 'allow|global|**|net:connect:tcp|network\n' > "$CASE/policy.rules"
+    set_daemon_state stopped
+    SBX_FAKE_UNAME=Linux run_in "$HOME" bootstrap --check
+    assert_status 1
+    assert_sbx_first "daemon status --json"
+    lines=$(wc -l < "$CASE/sbx.log" | tr -d ' ')
+    if [ "$lines" = "1" ]; then
+        ok "only the daemon status probe ran"
+    else
+        not_ok "sbx calls with a stopped daemon: $(cat "$CASE/sbx.log")"
+    fi
+    assert_sbx_not_contains "daemon start"
+    assert_sbx_not_contains "ls --json"
+    assert_sbx_not_contains "policy"
+    assert_sbx_not_contains "settings"
+    assert_file_empty "$CASE/setsid.log"
+    assert_out_contains "sbx daemon: stopped"
+    assert_out_contains "until sbx is installed, the daemon is running and signed in"
+    assert_out_not_contains "until sbx is installed and signed in"
+
+    # With a running daemon, --check probes status first and then reads login,
+    # policy and settings without any lifecycle call.
+    new_case bootstrap_check_running_probe_order
+    printf 'allow|global|**|net:connect:tcp|network\n' > "$CASE/policy.rules"
+    SBX_FAKE_UNAME=Linux run_in "$HOME" bootstrap --check
+    assert_status 1
+    assert_sbx_first "daemon status --json"
+    assert_sbx_order "daemon status --json" "ls --json" "policy ls --json" "settings get model.server.enabled"
+    assert_no_daemon_lifecycle
+    assert_file_contains "$CASE/daemon.state" "running"
+
+    # A running out-of-scope daemon is never started, stopped, restarted, booted
+    # out or force-kickstarted by any ensuring command.
+    new_case daemon_running_untouched
+    make_repo "$HOME/work/repo"
+    write_pin
+    write_layers
+    write_image_pin "sbx-pi:$PI_VERSION-1" "$DIGEST_A"
+    mkdir -p "$HOME/.local/state/sbx/runs"
+    printf 'sbx-proj-mir-334-deadbeef\n' > "$CASE/sandboxes.list"
+    mkdir -p "$CASE/tar"
+    printf '[{"Config":"config.json","RepoTags":["sbx-pi:%s"],"Layers":[]}]\n' "$RELEASE_VERSION" \
+        > "$CASE/tar/manifest.json"
+    tar -cf "$CASE/template.tar" -C "$CASE/tar" manifest.json
+    printf 'allow|global|**|net:connect:tcp|network\n' > "$CASE/policy.rules"
+
+    MULTICA_TASK_ID=abcd1234-0000-1111 SBX_FAKE_UNAME=Linux \
+        run_in "$HOME/work/repo" --model deepseek/deepseek-v4-flash
+    assert_status 0
+    assert_sbx_first "daemon status --json"
+    assert_no_daemon_lifecycle
+
+    SBX_FAKE_UNAME=Linux run_in "$HOME" gc --dry-run
+    assert_status 0
+    assert_sbx_first "daemon status --json"
+    assert_no_daemon_lifecycle
+
+    SBX_FAKE_UNAME=Linux \
+    SBX_TEMPLATE_TAG=sbx-pi:$RELEASE_VERSION \
+    SBX_TEMPLATE_DIGEST=$DIGEST_A \
+    SBX_PI_VERSION=$PI_VERSION \
+    SBX_PI_MODELS="$MODELS_TABLE" \
+        run_in "$HOME" image build --force
+    assert_status 0
+    assert_sbx_first "daemon status --json"
+    assert_no_daemon_lifecycle
+
+    SBX_FAKE_UNAME=Linux \
+    SBX_TEMPLATE_TAG=sbx-pi:$RELEASE_VERSION \
+    SBX_TEMPLATE_DIGEST=$DIGEST_A \
+    SBX_PI_VERSION=$PI_VERSION \
+    SBX_PI_MODELS="$MODELS_TABLE" \
+        run_in "$HOME" image load "$CASE/template.tar" --force
+    assert_status 0
+    assert_sbx_first "daemon status --json"
+    assert_no_daemon_lifecycle
+
+    SBX_FAKE_UNAME=Linux \
+    SBX_PI_VERSION=$PI_VERSION \
+    SBX_PI_MODELS="$MODELS_TABLE" \
+        run_in "$HOME" image verify
+    assert_status 0
+    assert_sbx_first "daemon status --json"
+    assert_no_daemon_lifecycle
+
+    SBX_FAKE_UNAME=Linux run_in "$HOME" bootstrap
+    assert_status 0
+    assert_sbx_first "daemon status --json"
+    assert_no_daemon_lifecycle
+    assert_file_contains "$CASE/daemon.state" "running"
+}
+
+case_daemon_launchd() {
+    # bootstrap owns the LaunchAgent: deterministic plist shape, mode 0644,
+    # loaded only when absent, and a stopped daemon started by kickstart alone.
+    new_case launchd_bootstrap_write
+    printf 'allow|global|**|net:connect:tcp|network\n' > "$CASE/policy.rules"
+    set_daemon_state stopped
+    XDG_CACHE_HOME=$CASE/xdg-cache
+    export XDG_CACHE_HOME
+    SBX_FAKE_UNAME=Darwin run_in "$HOME" bootstrap
+    assert_status 0
+    plist=$HOME/Library/LaunchAgents/com.miran.multica-pi-sbx.sandboxd.plist
+    assert_file_exists "$plist"
+    assert_mode "$plist" 644
+    assert_file_contains "$plist" "<string>com.miran.multica-pi-sbx.sandboxd</string>"
+    assert_file_contains "$plist" "<string>/usr/bin/env</string>"
+    assert_file_contains "$plist" "<string>-u</string>"
+    assert_file_contains "$plist" "<string>MULTICA_RUN_SCOPE</string>"
+    assert_file_contains "$plist" "<string>sbx</string>"
+    assert_file_contains "$plist" "<string>daemon</string>"
+    assert_file_contains "$plist" "<string>start</string>"
+    assert_file_contains "$plist" "<key>WorkingDirectory</key>"
+    assert_file_contains "$plist" "<string>$HOME</string>"
+    assert_file_contains "$plist" "<string>$HOME/.local/state/sbx/tmp</string>"
+    assert_file_contains "$plist" "<key>XDG_CACHE_HOME</key>"
+    assert_file_contains "$plist" "<string>$CASE/xdg-cache</string>"
+    assert_file_contains "$plist" "<key>PATH</key>"
+    assert_file_not_contains "$plist" "<key>MULTICA_"
+    false_keys=$(grep -c -F '<false/>' "$plist")
+    if [ "$false_keys" = "2" ]; then
+        ok "RunAtLoad and KeepAlive are off"
+    else
+        not_ok "false keys (want 2, got $false_keys)"
+    fi
+    assert_file_contains "$CASE/launchctl.log" "bootstrap gui/$(id -u) $plist"
+    assert_file_contains "$CASE/launchctl.log" "kickstart gui/$(id -u)/com.miran.multica-pi-sbx.sandboxd"
+    assert_file_not_contains "$CASE/launchctl.log" "bootout"
+    assert_file_not_contains "$CASE/launchctl.log" "kickstart -k"
+    assert_sbx_first "daemon status --json"
+    assert_sbx_order "daemon status --json" "ls --json" "policy ls --json"
+    assert_sbx_not_contains "daemon start"
+    assert_file_empty "$CASE/setsid.log"
+    assert_file_contains "$CASE/daemon.state" "running"
+
+    # A repeat bootstrap reports the plist and loaded job ok and loads or
+    # kickstarts nothing.
+    SBX_FAKE_UNAME=Darwin run_in "$HOME" bootstrap
+    unset XDG_CACHE_HOME
+    assert_status 0
+    assert_report ok "$plist 0644"
+    assert_report ok "LaunchAgent com.miran.multica-pi-sbx.sandboxd loaded"
+    assert_file_contains "$CASE/launchctl.log" "print gui/$(id -u)/com.miran.multica-pi-sbx.sandboxd"
+    assert_file_not_contains "$CASE/launchctl.log" "bootstrap"
+    assert_file_not_contains "$CASE/launchctl.log" "kickstart"
+
+    # --check reports a missing plist and loaded job read-only and fails.
+    new_case launchd_check_missing
+    printf 'allow|global|**|net:connect:tcp|network\n' > "$CASE/policy.rules"
+    SBX_FAKE_UNAME=Darwin run_in "$HOME" bootstrap --check
+    assert_status 1
+    plist=$HOME/Library/LaunchAgents/com.miran.multica-pi-sbx.sandboxd.plist
+    assert_file_absent "$plist"
+    assert_out_contains "$plist"
+    assert_out_contains "not loaded"
+    assert_file_contains "$CASE/launchctl.log" "print gui/$(id -u)/com.miran.multica-pi-sbx.sandboxd"
+    assert_file_not_contains "$CASE/launchctl.log" "bootstrap"
+    assert_file_not_contains "$CASE/launchctl.log" "kickstart"
+    assert_file_not_contains "$CASE/launchctl.log" "bootout"
+    assert_sbx_first "daemon status --json"
+
+    # --check reports a differing plist and a bootstrap fixes it.
+    new_case launchd_check_differs
+    printf 'allow|global|**|net:connect:tcp|network\n' > "$CASE/policy.rules"
+    SBX_FAKE_UNAME=Darwin run_in "$HOME" bootstrap
+    assert_status 0
+    plist=$HOME/Library/LaunchAgents/com.miran.multica-pi-sbx.sandboxd.plist
+    printf '<!-- drift -->\n' >> "$plist"
+    SBX_FAKE_UNAME=Darwin run_in "$HOME" bootstrap --check
+    assert_status 1
+    assert_out_contains "$plist content differs"
+    assert_file_not_contains "$CASE/launchctl.log" "bootstrap"
+    assert_file_not_contains "$CASE/launchctl.log" "kickstart"
+    SBX_FAKE_UNAME=Darwin run_in "$HOME" bootstrap
+    assert_status 0
+    assert_report fixed "$plist 0644"
+
+    # --check reports a plist mode drift read-only and fails; bootstrap fixes
+    # the mode to 0644 without reloading a loaded job.
+    new_case launchd_mode_drift
+    printf 'allow|global|**|net:connect:tcp|network\n' > "$CASE/policy.rules"
+    SBX_FAKE_UNAME=Darwin run_in "$HOME" bootstrap
+    assert_status 0
+    plist=$HOME/Library/LaunchAgents/com.miran.multica-pi-sbx.sandboxd.plist
+    chmod 600 "$plist"
+    SBX_FAKE_UNAME=Darwin run_in "$HOME" bootstrap --check
+    assert_status 1
+    assert_out_contains "$plist mode 600, want 0644"
+    assert_file_not_contains "$CASE/launchctl.log" "bootstrap"
+    assert_file_not_contains "$CASE/launchctl.log" "kickstart"
+    assert_mode "$plist" 600
+    SBX_FAKE_UNAME=Darwin run_in "$HOME" bootstrap
+    assert_status 0
+    assert_report fixed "$plist 0644"
+    assert_mode "$plist" 644
+    assert_file_not_contains "$CASE/launchctl.log" "bootstrap"
+    assert_file_not_contains "$CASE/launchctl.log" "kickstart"
+
+    # --check reports a missing loaded job read-only and fails.
+    new_case launchd_check_unloaded
+    printf 'allow|global|**|net:connect:tcp|network\n' > "$CASE/policy.rules"
+    SBX_FAKE_UNAME=Darwin run_in "$HOME" bootstrap
+    assert_status 0
+    rm -f "$CASE/launchd.loaded"
+    SBX_FAKE_UNAME=Darwin run_in "$HOME" bootstrap --check
+    assert_status 1
+    assert_out_contains "not loaded"
+    assert_file_contains "$CASE/launchctl.log" "print gui/$(id -u)/com.miran.multica-pi-sbx.sandboxd"
+    assert_file_not_contains "$CASE/launchctl.log" "bootstrap"
+    assert_file_not_contains "$CASE/launchctl.log" "kickstart"
+
+    # --check with a stopped daemon reports the stopped daemon and fails without
+    # kickstarting or loading anything.
+    new_case launchd_check_stopped
+    printf 'allow|global|**|net:connect:tcp|network\n' > "$CASE/policy.rules"
+    SBX_FAKE_UNAME=Darwin run_in "$HOME" bootstrap
+    assert_status 0
+    set_daemon_state stopped
+    SBX_FAKE_UNAME=Darwin run_in "$HOME" bootstrap --check
+    assert_status 1
+    assert_out_contains "sbx daemon: stopped"
+    assert_sbx_first "daemon status --json"
+    lines=$(wc -l < "$CASE/sbx.log" | tr -d ' ')
+    if [ "$lines" = "1" ]; then
+        ok "only the daemon status probe ran"
+    else
+        not_ok "sbx calls with a stopped daemon: $(cat "$CASE/sbx.log")"
+    fi
+    assert_file_not_contains "$CASE/launchctl.log" "bootstrap"
+    assert_file_not_contains "$CASE/launchctl.log" "kickstart"
+    assert_file_not_contains "$CASE/launchctl.log" "bootout"
+
+    # The mac ensure fails closed naming bootstrap when the plist is missing.
+    new_case launchd_ensure_missing_plist
+    make_repo "$HOME/work/repo"
+    write_pin
+    write_layers
+    set_daemon_state stopped
+    SBX_FAKE_UNAME=Darwin MULTICA_TASK_ID=abcd1234-0000-1111 \
+        run_in "$HOME/work/repo" --model deepseek/deepseek-v4-flash
+    assert_status 1
+    assert_err_contains "LaunchAgent"
+    assert_err_contains "multica-pi-sbx bootstrap"
+    assert_sbx_first "daemon status --json"
+    assert_sbx_not_contains "env create"
+    assert_file_contains "$CASE/daemon.state" "stopped"
+    assert_no_daemon_lifecycle
+
+    # The mac ensure fails closed naming bootstrap when the job is not loaded.
+    new_case launchd_ensure_unloaded
+    make_repo "$HOME/work/repo"
+    write_pin
+    write_layers
+    mkdir -p "$HOME/Library/LaunchAgents"
+    printf '<plist/>\n' > "$HOME/Library/LaunchAgents/com.miran.multica-pi-sbx.sandboxd.plist"
+    set_daemon_state stopped
+    SBX_FAKE_UNAME=Darwin MULTICA_TASK_ID=abcd1234-0000-1111 \
+        run_in "$HOME/work/repo" --model deepseek/deepseek-v4-flash
+    assert_status 1
+    assert_err_contains "not loaded"
+    assert_err_contains "multica-pi-sbx bootstrap"
+    assert_sbx_first "daemon status --json"
+    assert_sbx_not_contains "env create"
+    assert_file_not_contains "$CASE/launchctl.log" "kickstart"
+    assert_file_not_contains "$CASE/launchctl.log" "bootstrap"
+    assert_file_contains "$CASE/daemon.state" "stopped"
+
+    # A running out-of-scope daemon is not kickstarted or booted out on macOS.
+    new_case launchd_ensure_running
+    make_repo "$HOME/work/repo"
+    write_pin
+    write_layers
+    SBX_FAKE_UNAME=Darwin MULTICA_TASK_ID=abcd1234-0000-1111 \
+        run_in "$HOME/work/repo" --model deepseek/deepseek-v4-flash
+    assert_status 0
+    assert_sbx_first "daemon status --json"
+    assert_no_daemon_lifecycle
+    assert_file_empty "$CASE/launchctl.log"
+    assert_file_contains "$CASE/daemon.state" "running"
+}
+
+case_daemon_refusals() {
+    # An in-scope daemon (same process group) is refused by every ensuring
+    # command before env create, rm, template load or policy/settings reads.
+    new_case daemon_in_scope_pgid
+    make_repo "$HOME/work/repo"
+    write_pin
+    write_layers
+    write_image_pin "sbx-pi:$PI_VERSION-1" "$DIGEST_A"
+    mkdir -p "$HOME/.local/state/sbx/runs"
+    printf 'sbx-proj-mir-334-deadbeef\n' > "$CASE/sandboxes.list"
+    mkdir -p "$CASE/tar"
+    printf '[{"Config":"config.json","RepoTags":["sbx-pi:%s"],"Layers":[]}]\n' "$RELEASE_VERSION" \
+        > "$CASE/tar/manifest.json"
+    tar -cf "$CASE/template.tar" -C "$CASE/tar" manifest.json
+    printf 'allow|global|**|net:connect:tcp|network\n' > "$CASE/policy.rules"
+
+    SBX_FAKE_UNAME=Linux SBX_FAKE_SANDBOXD_PGID=77777 \
+    MULTICA_TASK_ID=abcd1234-0000-1111 \
+        run_in "$HOME/work/repo" --model deepseek/deepseek-v4-flash
+    assert_status 1
+    assert_err_contains "process group"
+    assert_sbx_first "daemon status --json"
+    assert_sbx_not_contains "env create"
+    assert_sbx_not_contains "daemon start"
+    assert_file_empty "$CASE/setsid.log"
+
+    SBX_FAKE_UNAME=Linux SBX_FAKE_SANDBOXD_PGID=77777 run_in "$HOME" gc
+    assert_status 1
+    assert_err_contains "process group"
+    assert_sbx_first "daemon status --json"
+    assert_sbx_not_contains "rm --force"
+    assert_sbx_not_contains "prune"
+    assert_file_empty "$CASE/setsid.log"
+
+    SBX_FAKE_UNAME=Linux SBX_FAKE_SANDBOXD_PGID=77777 \
+    SBX_TEMPLATE_TAG=sbx-pi:$RELEASE_VERSION \
+    SBX_TEMPLATE_DIGEST=$DIGEST_A SBX_PI_VERSION=$PI_VERSION \
+    SBX_PI_MODELS="$MODELS_TABLE" \
+        run_in "$HOME" image build --force
+    assert_status 1
+    assert_err_contains "process group"
+    assert_sbx_first "daemon status --json"
+    assert_sbx_not_contains "template load"
+    assert_sbx_not_contains "env create"
+    assert_file_empty "$CASE/docker.log"
+    assert_file_empty "$CASE/setsid.log"
+
+    SBX_FAKE_UNAME=Linux SBX_FAKE_SANDBOXD_PGID=77777 \
+    SBX_TEMPLATE_TAG=sbx-pi:$RELEASE_VERSION \
+    SBX_TEMPLATE_DIGEST=$DIGEST_A SBX_PI_VERSION=$PI_VERSION \
+    SBX_PI_MODELS="$MODELS_TABLE" \
+        run_in "$HOME" image load "$CASE/template.tar"
+    assert_status 1
+    assert_err_contains "process group"
+    assert_sbx_first "daemon status --json"
+    assert_sbx_not_contains "template load"
+    assert_sbx_not_contains "env create"
+    assert_file_empty "$CASE/setsid.log"
+
+    SBX_FAKE_UNAME=Linux SBX_FAKE_SANDBOXD_PGID=77777 \
+    SBX_PI_VERSION=$PI_VERSION SBX_PI_MODELS="$MODELS_TABLE" \
+        run_in "$HOME" image verify
+    assert_status 1
+    assert_err_contains "process group"
+    assert_sbx_first "daemon status --json"
+    assert_sbx_not_contains "env create"
+    assert_file_empty "$CASE/setsid.log"
+
+    SBX_FAKE_UNAME=Linux SBX_FAKE_SANDBOXD_PGID=77777 run_in "$HOME" bootstrap
+    assert_status 1
+    assert_err_contains "process group"
+    assert_sbx_first "daemon status --json"
+    assert_sbx_not_contains "policy"
+    assert_sbx_not_contains "settings"
+    assert_sbx_not_contains "ls --json"
+    assert_file_empty "$CASE/setsid.log"
+
+    # A daemon carrying this run's MULTICA_RUN_SCOPE token is refused too, and
+    # a different token is not this run's.
+    new_case daemon_in_scope_token
+    make_repo "$HOME/work/repo"
+    write_pin
+    write_layers
+    mkdir -p "$HOME/.local/state/sbx/runs"
+    printf 'sbx-proj-mir-334-deadbeef\n' > "$CASE/sandboxes.list"
+    MULTICA_RUN_SCOPE=thistoken123 SBX_FAKE_UNAME=Linux \
+    SBX_FAKE_SANDBOXD_ENV="MULTICA_RUN_SCOPE=thistoken123" \
+    MULTICA_TASK_ID=abcd1234-0000-1111 \
+        run_in "$HOME/work/repo" --model deepseek/deepseek-v4-flash
+    assert_status 1
+    assert_err_contains "MULTICA_RUN_SCOPE token"
+    assert_sbx_first "daemon status --json"
+    assert_sbx_not_contains "env create"
+    assert_sbx_not_contains "daemon start"
+    assert_file_empty "$CASE/setsid.log"
+
+    MULTICA_RUN_SCOPE=thistoken123 SBX_FAKE_UNAME=Linux \
+    SBX_FAKE_SANDBOXD_ENV="MULTICA_RUN_SCOPE=thistoken123" \
+        run_in "$HOME" gc
+    assert_status 1
+    assert_err_contains "MULTICA_RUN_SCOPE token"
+    assert_sbx_first "daemon status --json"
+    assert_sbx_not_contains "rm --force"
+    assert_file_empty "$CASE/setsid.log"
+
+    new_case daemon_other_token_ok
+    make_repo "$HOME/work/repo"
+    write_pin
+    write_layers
+    MULTICA_RUN_SCOPE=thistoken123 SBX_FAKE_UNAME=Linux \
+    SBX_FAKE_SANDBOXD_ENV="MULTICA_RUN_SCOPE=othertoken456" \
+    MULTICA_TASK_ID=abcd1234-0000-1111 \
+        run_in "$HOME/work/repo" --model deepseek/deepseek-v4-flash
+    assert_status 0
+    assert_sbx_contains "env create"
+
+    # An unreadable process attribute fails closed.
+    new_case daemon_pgrep_empty
+    make_repo "$HOME/work/repo"
+    write_pin
+    write_layers
+    SBX_FAKE_UNAME=Linux SBX_FAKE_PGREP_EMPTY=1 MULTICA_TASK_ID=abcd1234-0000-1111 \
+        run_in "$HOME/work/repo" --model deepseek/deepseek-v4-flash
+    assert_status 1
+    assert_err_contains "cannot locate the running sandboxd process"
+    assert_sbx_first "daemon status --json"
+    assert_sbx_not_contains "env create"
+    assert_file_empty "$CASE/setsid.log"
+
+    new_case daemon_ps_error
+    make_repo "$HOME/work/repo"
+    write_pin
+    write_layers
+    SBX_FAKE_UNAME=Linux SBX_FAKE_PS_ERROR=1 MULTICA_TASK_ID=abcd1234-0000-1111 \
+        run_in "$HOME/work/repo" --model deepseek/deepseek-v4-flash
+    assert_status 1
+    assert_err_contains "cannot read this run's process group"
+    assert_sbx_first "daemon status --json"
+    assert_sbx_not_contains "env create"
+    assert_file_empty "$CASE/setsid.log"
+
+    new_case daemon_ps_empty
+    make_repo "$HOME/work/repo"
+    write_pin
+    write_layers
+    SBX_FAKE_UNAME=Linux SBX_FAKE_PS_EMPTY=1 MULTICA_TASK_ID=abcd1234-0000-1111 \
+        run_in "$HOME/work/repo" --model deepseek/deepseek-v4-flash
+    assert_status 1
+    assert_err_contains "cannot read this run's process group"
+    assert_sbx_first "daemon status --json"
+    assert_sbx_not_contains "env create"
+    assert_file_empty "$CASE/setsid.log"
+
+    new_case daemon_sandboxd_pgid_empty
+    make_repo "$HOME/work/repo"
+    write_pin
+    write_layers
+    SBX_FAKE_UNAME=Linux SBX_FAKE_SANDBOXD_PGID_EMPTY=1 \
+    MULTICA_TASK_ID=abcd1234-0000-1111 \
+        run_in "$HOME/work/repo" --model deepseek/deepseek-v4-flash
+    assert_status 1
+    assert_err_contains "cannot read the process group of sandboxd pid"
+    assert_sbx_first "daemon status --json"
+    assert_sbx_not_contains "env create"
+    assert_file_empty "$CASE/setsid.log"
+
+    new_case daemon_sandboxd_env_empty
+    make_repo "$HOME/work/repo"
+    write_pin
+    write_layers
+    MULTICA_RUN_SCOPE=thistoken123 SBX_FAKE_UNAME=Linux \
+    SBX_FAKE_SANDBOXD_ENV_EMPTY=1 MULTICA_TASK_ID=abcd1234-0000-1111 \
+        run_in "$HOME/work/repo" --model deepseek/deepseek-v4-flash
+    assert_status 1
+    assert_err_contains "cannot read the environment of sandboxd pid"
+    assert_sbx_first "daemon status --json"
+    assert_sbx_not_contains "env create"
+    assert_file_empty "$CASE/setsid.log"
+
+    # The status probe is the only liveness probe: an error, an unknown status
+    # or an empty answer exits 1 clear without starting anything.
+    new_case daemon_status_error
+    make_repo "$HOME/work/repo"
+    write_pin
+    write_layers
+    SBX_FAKE_UNAME=Linux SBX_DAEMON_STATUS_ERROR="daemon socket gone" \
+    MULTICA_TASK_ID=abcd1234-0000-1111 \
+        run_in "$HOME/work/repo" --model deepseek/deepseek-v4-flash
+    assert_status 1
+    assert_err_contains "cannot read the sbx daemon status"
+    assert_err_contains "daemon socket gone"
+    assert_sbx_first "daemon status --json"
+    assert_sbx_not_contains "env create"
+    assert_sbx_not_contains "daemon start"
+    assert_file_empty "$CASE/setsid.log"
+
+    new_case daemon_status_unknown
+    make_repo "$HOME/work/repo"
+    write_pin
+    write_layers
+    SBX_FAKE_UNAME=Linux SBX_DAEMON_STATUS_RAW='{"status":"starting"}' \
+    MULTICA_TASK_ID=abcd1234-0000-1111 \
+        run_in "$HOME/work/repo" --model deepseek/deepseek-v4-flash
+    assert_status 1
+    assert_err_contains "cannot read the sbx daemon status"
+    assert_err_contains "starting"
+    assert_sbx_first "daemon status --json"
+    assert_sbx_not_contains "env create"
+    assert_file_empty "$CASE/setsid.log"
+
+    new_case daemon_status_empty
+    make_repo "$HOME/work/repo"
+    write_pin
+    write_layers
+    SBX_FAKE_UNAME=Linux SBX_DAEMON_STATUS_RAW='{"status":""}' \
+    MULTICA_TASK_ID=abcd1234-0000-1111 \
+        run_in "$HOME/work/repo" --model deepseek/deepseek-v4-flash
+    assert_status 1
+    assert_err_contains "cannot read the sbx daemon status"
+    assert_err_contains "answered no status"
+    assert_sbx_first "daemon status --json"
+    assert_sbx_not_contains "env create"
+    assert_file_empty "$CASE/setsid.log"
+
+    # A start failure and an unavailable setsid both exit 1 clear.
+    new_case daemon_start_error
+    make_repo "$HOME/work/repo"
+    write_pin
+    write_layers
+    set_daemon_state stopped
+    SBX_FAKE_UNAME=Linux SBX_DAEMON_START_ERROR="daemon refused" \
+    MULTICA_TASK_ID=abcd1234-0000-1111 \
+        run_in "$HOME/work/repo" --model deepseek/deepseek-v4-flash
+    assert_status 1
+    assert_err_contains "cannot start the sbx daemon"
+    assert_sbx_first "daemon status --json"
+    assert_sbx_not_contains "env create"
+    assert_file_contains "$CASE/daemon.state" "stopped"
+    assert_sbx_not_contains "daemon stop"
+    assert_sbx_not_contains "daemon restart"
+
+    new_case daemon_setsid_unavailable
+    set_daemon_state stopped
+    mkdir -p "$CASE/minbin"
+    for tool in mktemp awk rm cat tr; do
+        ln -s "$(command -v "$tool")" "$CASE/minbin/$tool"
+    done
+    ln -s "$HERE/fake-sbx" "$CASE/minbin/sbx"
+    ln -s "$FAKES/uname" "$CASE/minbin/uname"
+    PATH="$CASE/minbin" SBX_FAKE_UNAME=Linux run_in "$HOME" gc --dry-run
+    assert_status 1
+    assert_err_contains "setsid"
+    assert_err_contains "not on PATH"
+    assert_sbx_first "daemon status --json"
+    assert_sbx_not_contains "rm --force"
+    assert_file_empty "$CASE/setsid.log"
+    assert_file_contains "$CASE/daemon.state" "stopped"
+
+    new_case daemon_setsid_fail
+    set_daemon_state stopped
+    SBX_FAKE_UNAME=Linux SBX_SETSID_FAIL=1 run_in "$HOME" gc --dry-run
+    assert_status 1
+    assert_err_contains "cannot start the sbx daemon"
+    assert_sbx_first "daemon status --json"
+    assert_sbx_not_contains "rm --force"
+    assert_sbx_not_contains "daemon stop"
+    assert_sbx_not_contains "daemon restart"
+    assert_file_contains "$CASE/daemon.state" "stopped"
+
+    # A start that never reports running times out after the bounded wait.
+    new_case daemon_start_stuck
+    make_repo "$HOME/work/repo"
+    write_pin
+    write_layers
+    set_daemon_state stopped
+    SBX_FAKE_UNAME=Linux SBX_DAEMON_START_STUCK=1 \
+    MULTICA_TASK_ID=abcd1234-0000-1111 \
+        run_in "$HOME/work/repo" --model deepseek/deepseek-v4-flash
+    assert_status 1
+    assert_err_contains "did not report running"
+    assert_sbx_first "daemon status --json"
+    assert_sbx_not_contains "env create"
+    assert_file_contains "$CASE/daemon.state" "stopped"
+
+    # A failed kickstart on macOS fails closed without bootout or restart.
+    new_case launchd_kickstart_fails
+    make_repo "$HOME/work/repo"
+    write_pin
+    write_layers
+    printf 'allow|global|**|net:connect:tcp|network\n' > "$CASE/policy.rules"
+    SBX_FAKE_UNAME=Darwin run_in "$HOME" bootstrap
+    assert_status 0
+    set_daemon_state stopped
+    SBX_FAKE_UNAME=Darwin SBX_LAUNCHCTL_KICKSTART_FAIL=1 \
+    MULTICA_TASK_ID=abcd1234-0000-1111 \
+        run_in "$HOME/work/repo" --model deepseek/deepseek-v4-flash
+    assert_status 1
+    assert_err_contains "kickstart"
+    assert_err_contains "cannot start the sbx daemon"
+    assert_sbx_not_contains "env create"
+    assert_file_not_contains "$CASE/launchctl.log" "bootout"
+    assert_file_not_contains "$CASE/launchctl.log" "kickstart -k"
+    assert_file_contains "$CASE/daemon.state" "stopped"
+}
+
 # ---------------------------------------------------------------- dispatch --
 
 case_probes
@@ -5478,6 +6434,9 @@ case_image_verify
 case_image_probe_quiet
 case_image_no_catalog
 case_discovery
+case_daemon_ensure
+case_daemon_launchd
+case_daemon_refusals
 
 printf '# %s passed, %s failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]

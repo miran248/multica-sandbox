@@ -382,9 +382,31 @@ a probe variant.
   value, and the wrapper exports no proxied name at all: there is no proxy on the
   host to substitute one. Raw `sbx` state reads stay allowed for
   `sbx`-lifecycle diagnosis, which is a different question.
-- Nothing restarts the `sbx` daemon — not `bootstrap`, not a test, not the
-  launcher — because a restart kills every live sandbox on the host. Three of
-  the four declared settings (`model.server.enabled`,
+- **The shared `sbx` daemon is ensured outside the run's lineage, and a running
+  daemon is never stopped or restarted.** Before its first `sbx` call — a
+  normal run, `gc`, `image build/load/verify` and write-mode `bootstrap` — the
+  launcher runs one ensure: `sbx daemon status --json` is the only liveness and
+  readiness probe (`sbx ls` stays only for the login check and sandbox listing
+  after a verified running daemon), a stopped daemon is started through
+  `setsid env -i` with only the host `HOME`, durable `TMPDIR`, `XDG_*` when set
+  and `PATH` on Linux (no `MULTICA_*`, so a run's credentials never enter the
+  shared daemon) or by kickstarting the bootstrap-owned LaunchAgent
+  `com.miran.multica-pi-sbx.sandboxd`
+  (`~/Library/LaunchAgents/com.miran.multica-pi-sbx.sandboxd.plist`, foreground
+  `env -u MULTICA_RUN_SCOPE sbx daemon start`, `RunAtLoad` and `KeepAlive` off,
+  `EnvironmentVariables` carrying `HOME`, the durable `TMPDIR`, `XDG_*` when
+  set and `PATH`, with no `MULTICA_*`) on macOS, then waits (bounded to 15 s at
+  a 0.5 s poll) for status to report `running` and verifies the daemon's
+  process group differs from the launcher's and it carries no
+  `MULTICA_RUN_SCOPE` token of this run. `bootstrap` installs and loads the
+  job; `bootstrap --check` is read-only, reports daemon and LaunchAgent state,
+  skips policy and settings reads when the daemon is stopped, and fails on a
+  missing, differing or unloaded plist/job or a stopped daemon. An unreadable
+  status, a failed or unavailable start, or a running daemon in this run's
+  process group or carrying this run's token exits 1 with a clear error before
+  a sandbox is created, without stopping or restarting a running daemon. Never
+  stop or restart `sbx daemon` — a restart kills every live sandbox on the
+  host. Three of the four declared settings (`model.server.enabled`,
   `ssh.agentForwardingEnabled`, `telemetry.disabled`) take effect only at the
   next daemon start, so `bootstrap` reports the pending restart as the
   operator's step instead of taking it; only `browser.enabled` applies
@@ -397,12 +419,13 @@ a probe variant.
   created by `bootstrap` alone. Never point it back at `/tmp` or at a per-task
   directory, and never create it from a run: `sbx` derives a `command:`
   credential's workdir from the resolving process's `$TMPDIR` and stats it
-  without creating it, so a daemon auto-started from a run that handed over a
-  per-task directory fails every `github` resolve once that directory is
-  deleted. A run with no root stops and names `bootstrap` rather than falling
-  back. A restart you take by hand inherits your shell's `TMPDIR`, so export the
-  root in that shell first; the launcher still runs no `daemon start`, `stop` or
-  `restart`.
+  without creating it, so a daemon started with a per-task directory fails
+  every `github` resolve once that directory is deleted. A run with no root
+  stops and names `bootstrap` rather than falling back. The ensure's status
+  probe and OS-supervised start run under this exported `TMPDIR`, so the shared
+  daemon inherits the durable root. A restart you take by hand inherits your
+  shell's `TMPDIR`, so export the root in that shell first; the launcher never
+  runs `sbx daemon stop` or `sbx daemon restart`.
 
 ## Review classes
 
