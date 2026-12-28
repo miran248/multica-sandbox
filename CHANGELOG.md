@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.4.1](https://github.com/miran248/multica-sandbox/compare/v1.4.0...v1.4.1) (2026-12-28)
+
+
+### Bug Fixes
+
+* **launcher:** ensure the shared sandboxd outside run cleanup, MIR-982 ([a37892b](https://github.com/miran248/multica-sandbox/commit/a37892b26139f19695a48cd51b50a0a8f304f224))
+
 ## [1.4.0](https://github.com/miran248/multica-sandbox/compare/v1.3.0...v1.4.0) (2026-12-27)
 
 
