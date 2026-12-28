@@ -4,8 +4,8 @@ Status: accepted. Revision 10 (2026-12-28) keeps the shared `sandboxd` outside
 run cleanup: every launcher command that calls `sbx` runs one ensure before its
 first `sbx` call, probes `sbx daemon status --json`, starts a stopped daemon
 only through an OS-supervised path outside the run's lineage (a bootstrap-owned
-macOS LaunchAgent or Linux `setsid` with `MULTICA_RUN_SCOPE` removed), and never
-stops, restarts, boots out or force-kickstarts a running daemon, as
+macOS LaunchAgent or Linux `setsid` with the run environment scrubbed), and
+never stops, restarts, boots out or force-kickstarts a running daemon, as
 "Daemon-supervision revision" records. It rides
 [MIR-982](https://multica.ai/miran248/issues/MIR-982) and the contract is spec
 0003's twelfth amendment. Revision 9 (2026-12-13) makes the run's stdin and stdout the
@@ -751,9 +751,11 @@ only, reports daemon and LaunchAgent state, and skips policy and settings reads
 when the daemon is stopped.
 
 **A stopped daemon is started only through the OS supervisor.** On Linux the
-ensure runs `setsid env -u MULTICA_RUN_SCOPE sbx daemon start --detach` and
-fails closed when `setsid` is unavailable or the command fails. On macOS
-`bootstrap` owns a per-user LaunchAgent at
+ensure runs `setsid env -i HOME=<home> TMPDIR=<durable root> PATH=<path>
+[XDG_*=<value>] sbx daemon start --detach`, carrying only the host allowlist
+`HOME`, the durable `TMPDIR` root, `XDG_*` when set and `PATH`, with no
+`MULTICA_*`, and fails closed when `setsid` is unavailable or the command
+fails. On macOS `bootstrap` owns a per-user LaunchAgent at
 `~/Library/LaunchAgents/com.miran.multica-pi-sbx.sandboxd.plist` (label
 `com.miran.multica-pi-sbx.sandboxd`, mode 0644, loaded in `gui/$(id -u)`) that
 runs `env -u MULTICA_RUN_SCOPE sbx daemon start` in the foreground with

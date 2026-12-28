@@ -17,7 +17,7 @@
   `gc`, `image build/load/verify` or write-mode `bootstrap`, it ensures the
   shared `sandboxd` is running outside the run's lineage: `sbx daemon status
   --json` is the only liveness/readiness probe, a stopped daemon is started
-  through `setsid` with `MULTICA_RUN_SCOPE` removed on Linux or by kickstarting
+  through `setsid` with the run environment scrubbed on Linux or by kickstarting
   the bootstrap-owned LaunchAgent `com.miran.multica-pi-sbx.sandboxd` on macOS,
   and a running daemon is never stopped, restarted, booted out or
   force-kickstarted. An unreadable status, an unavailable or failed start, or a
@@ -81,8 +81,8 @@
   resolved for the ids it was given; with no id it reports the directory alone
   and names the input it lacks.
 - Tests: [tests/run.sh](../tests/run.sh) — the launcher's external behaviour
-  against a fake `sbx`, `multica`, `docker`, `launchctl`, `setsid`, `pgrep`,
-  `ps` and `uname`; [tests/image.sh](../tests/image.sh)
+  against a fake `sbx`, `multica`, `docker`, `launchctl`, `setsid`, `env`,
+  `pgrep`, `ps` and `uname`; [tests/image.sh](../tests/image.sh)
   — the manifest and Dockerfile checks and the seed rule driven through the real
   entrypoint; no Docker, no microVM and no network.
 - Previous records: [adr/0001](adr/0001-per-epic-sandbox.md) is superseded by

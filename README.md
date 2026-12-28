@@ -361,8 +361,10 @@ call — a normal run, `gc`, `image build/load/verify` and write-mode `bootstrap
 and readiness probe, and a stopped daemon is started only through an
 OS-supervised path outside this run's lineage:
 
-- On Linux: `setsid env -u MULTICA_RUN_SCOPE sbx daemon start --detach`, then
-  wait for status to report `running`.
+- On Linux: `setsid env -i HOME=… TMPDIR=… PATH=… [XDG_*=…] sbx daemon start
+  --detach` with only the host allowlist `HOME`, the durable `TMPDIR`, `XDG_*`
+  when set and `PATH`, and no `MULTICA_*`, then wait for status to report
+  `running`.
 - On macOS: kickstart the bootstrap-owned LaunchAgent
   `com.miran.multica-pi-sbx.sandboxd` at
   `~/Library/LaunchAgents/com.miran.multica-pi-sbx.sandboxd.plist`. The plist

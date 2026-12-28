@@ -8,11 +8,13 @@
 #   SBX_LOG, SBX_EXEC_LOG, SBX_RM_LOG, SBX_PRUNE_LOG   invocation logs
 #   SBX_ENV_LOG      one line per invocation recording the environment the
 #                    launcher handed sbx: `TMPDIR=<value> scratch=<path|->
-#                    scope=<value|->`, the path being the launcher's own scratch
-#                    file it left in TMPDIR while this verb ran, so the durable
-#                    root is read from the process boundary rather than from
-#                    the source, and the scope what MULTICA_RUN_SCOPE the
-#                    invocation carried (an OS-supervised start carries none)
+#                    scope=<value|-> token=<value|->`, the path being the
+#                    launcher's own scratch file it left in TMPDIR while this
+#                    verb ran, so the durable root is read from the process
+#                    boundary rather than from the source; the scope and token
+#                    are what MULTICA_RUN_SCOPE and MULTICA_TOKEN the invocation
+#                    carried (a scrubbed OS-supervised start carries neither)
+#                    and `cmd` names the verb and subcommand (daemon start)
 #   SBX_SECRET_LOG    `sbx secret` invocations, registration and removal
 #   SBX_LIST          names printed by `sbx ls`
 #   SBX_LS_ERROR      if set, `sbx ls` fails with this stderr
@@ -83,7 +85,8 @@ printf '%s\n' "$*" >> "$log"
 # invocation sees them. The first `sbx` verb a run makes is the daemon status
 # probe, and it runs while the launcher's scratch files exist, so the scratch
 # path is what proves the launcher's mktemp ran under the exported root; the
-# scope proves an OS-supervised start ran with MULTICA_RUN_SCOPE removed.
+# scope and token prove an OS-supervised start ran with the run environment
+# scrubbed.
 if [ -n "${SBX_ENV_LOG:-}" ]; then
     scratch=-
     for cand in "${TMPDIR:-/tmp}"/multica-pi-sbx.*; do
@@ -92,7 +95,7 @@ if [ -n "${SBX_ENV_LOG:-}" ]; then
             break
         fi
     done
-    printf 'TMPDIR=%s scratch=%s scope=%s\n' "${TMPDIR:-<unset>}" "$scratch" "${MULTICA_RUN_SCOPE:-<unset>}" >> "$SBX_ENV_LOG"
+    printf 'TMPDIR=%s scratch=%s scope=%s token=%s cmd=%s\n' "${TMPDIR:-<unset>}" "$scratch" "${MULTICA_RUN_SCOPE:-<unset>}" "${MULTICA_TOKEN:-<unset>}" "${1:-}${2:+ $2}" >> "$SBX_ENV_LOG"
 fi
 
 # The canned model catalog `pi --mode rpc` answers with: the two responses the

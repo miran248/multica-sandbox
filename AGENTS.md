@@ -388,8 +388,9 @@ a probe variant.
   launcher runs one ensure: `sbx daemon status --json` is the only liveness and
   readiness probe (`sbx ls` stays only for the login check and sandbox listing
   after a verified running daemon), a stopped daemon is started through
-  `setsid env -u MULTICA_RUN_SCOPE sbx daemon start --detach` on Linux or by
-  kickstarting the bootstrap-owned LaunchAgent
+  `setsid env -i` with only the host `HOME`, durable `TMPDIR`, `XDG_*` when set
+  and `PATH` on Linux (no `MULTICA_*`, so a run's credentials never enter the
+  shared daemon) or by kickstarting the bootstrap-owned LaunchAgent
   `com.miran.multica-pi-sbx.sandboxd`
   (`~/Library/LaunchAgents/com.miran.multica-pi-sbx.sandboxd.plist`, foreground
   `env -u MULTICA_RUN_SCOPE sbx daemon start`, `RunAtLoad` and `KeepAlive` off,

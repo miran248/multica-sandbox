@@ -68,8 +68,8 @@ edit.
   ones its own status line records. Revision 10 keeps the shared `sandboxd`
   outside run cleanup: one ensure before the first `sbx` call, `sbx daemon
   status --json` as the only probe, a stopped daemon started only through the
-  bootstrap-owned macOS LaunchAgent or Linux `setsid` with `MULTICA_RUN_SCOPE`
-  removed, and a running daemon never stopped, restarted, booted out or
+  bootstrap-owned macOS LaunchAgent or Linux `setsid` with the run environment
+  scrubbed, and a running daemon never stopped, restarted, booted out or
   force-kickstarted. Supersedes ADR 0001 and ADR 0002; the
   contract is [spec 0003](../specs/0003-docker-sandboxes-harness.md), the
   toolchain revision's is [spec 0005](../specs/0005-declared-toolchains.md), the

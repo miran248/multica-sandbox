@@ -187,8 +187,8 @@ require_tmp_root() {
 # `sbx` therefore runs one ensure before its first `sbx` call: probe
 # `sbx daemon status --json` (never `sbx ls`, which starts a stopped daemon),
 # start a stopped daemon only through an OS-supervised path outside this run's
-# lineage (a bootstrap-owned launchd job on macOS, `setsid` with the token
-# removed on Linux), wait for status to report running, then verify the daemon
+# lineage (a bootstrap-owned launchd job on macOS, `setsid` in a scrubbed host
+# environment on Linux), wait for status to report running, then verify the daemon
 # is outside this run's process group and carries no MULTICA_RUN_SCOPE token of
 # this run. A running daemon is never stopped, restarted, booted out or
 # force-kickstarted; a failure or an in-scope daemon exits 1 before a sandbox
@@ -203,9 +203,9 @@ launchd_plist_path() {
 }
 
 # launchd_plist prints the deterministic LaunchAgent bootstrap owns: the daemon
-# runs in the foreground under launchd with MULTICA_RUN_SCOPE removed and the
-# host environment it needs. RunAtLoad and KeepAlive stay off, so launchd
-# starts nothing at login and restarts nothing after a stop or crash.
+# runs in the foreground under launchd with the host environment it needs and
+# no MULTICA_* variable. RunAtLoad and KeepAlive stay off, so launchd starts
+# nothing at login and restarts nothing after a stop or crash.
 launchd_plist() {
     lp_home=$(xml_escape "$HOME")
     lp_tmpdir=$(xml_escape "$(tmp_root)")
@@ -417,11 +417,24 @@ daemon_start_launchd() {
     fi
 }
 
+# daemon_start_linux starts a stopped daemon under setsid in the host
+# environment the macOS LaunchAgent plist allows: HOME, the durable TMPDIR,
+# XDG_* when set and PATH, with no MULTICA_* variable. A long-lived shared
+# daemon must not keep a run's credentials in its environment after the run
+# exits, so it never inherits the rest of the launcher's environment.
 daemon_start_linux() {
     command -v setsid >/dev/null 2>&1 \
         || die "cannot start the sbx daemon: \`setsid\` is not on PATH"
-    if ! setsid env -u MULTICA_RUN_SCOPE sbx daemon start --detach </dev/null >/dev/null 2>&1; then
-        die "cannot start the sbx daemon: \`setsid env -u MULTICA_RUN_SCOPE sbx daemon start --detach\` failed"
+    dsl_names=$(make_temp) || die "cannot create a temporary file"
+    env | sed -n 's/^\(XDG_[A-Za-z0-9_]*\)=.*/\1/p' | LC_ALL=C sort > "$dsl_names"
+    set -- "HOME=$HOME" "TMPDIR=$TMPDIR" "PATH=${PATH:-}"
+    while IFS= read -r dsl_name; do
+        [ -n "$dsl_name" ] || continue
+        set -- "$@" "$dsl_name=$(printenv "$dsl_name")"
+    done < "$dsl_names"
+    rm -f "$dsl_names"
+    if ! setsid env -i "$@" sbx daemon start --detach </dev/null >/dev/null 2>&1; then
+        die "cannot start the sbx daemon: \`setsid env -i HOME TMPDIR PATH sbx daemon start --detach\` failed"
     fi
 }
 
@@ -3810,8 +3823,8 @@ cmd_bootstrap() {
         bootstrap_settings
         report human 'sbx login - the one interactive host step (already signed in)'
     else
-        report missing "egress: cannot read the sbx policy until sbx is installed and signed in"
-        report missing "settings: cannot read the sbx settings until sbx is installed and signed in"
+        report missing "egress: cannot read the sbx policy until sbx is installed, the daemon is running and signed in"
+        report missing "settings: cannot read the sbx settings until sbx is installed, the daemon is running and signed in"
     fi
 
     pin=$(state_root)/image.json
