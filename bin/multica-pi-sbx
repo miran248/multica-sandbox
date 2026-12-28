@@ -68,6 +68,10 @@ ASDF_LOCK=$ASDF_MOUNT/install.lock
 # the launcher owns it per run: cleared for every run, and written with the
 # three versionless lines only for a run whose declaration set is empty.
 TOOL_VERSIONS_HOME=/home/agent/.tool-versions
+# The per-user LaunchAgent that owns the shared sandboxd on macOS (spec 0003's
+# twelfth amendment). `bootstrap` installs and loads it; a stopped daemon is
+# started by kickstarting this job, never from inside a run's lineage.
+LAUNCHD_LABEL=com.miran.multica-pi-sbx.sandboxd
 
 : "${HOME:?multica-pi-sbx: HOME is not set}"
 
@@ -117,15 +121,18 @@ project is optional: MULTICA_PROJECT_ID, else the marker issue's project, else
 --project <uuid> for a run started by hand; a run with none starts normally and
 carries no project layer.
 
-bootstrap installs sbx when it is missing, verifies the login, installs the one
-global ** TCP egress rule, declares the four sbx settings a run never uses --
-model.server.enabled, browser.enabled, ssh.agentForwardingEnabled and
+bootstrap installs sbx when it is missing, installs and loads the macOS
+LaunchAgent that supervises the shared sandboxd, verifies the login, installs
+the one global ** TCP egress rule, declares the four sbx settings a run never
+uses -- model.server.enabled, browser.enabled, ssh.agentForwardingEnabled and
 telemetry.disabled -- and creates the global, workspace, project and
 per-repository credential layout, with the durable temporary root every sbx
-call runs under. --check reports the same host state without
-changing it. The only interactive step is `sbx login`; every other host step is
-scriptable. Three of the four settings apply at the next `sbx daemon start` and
-bootstrap reports that rather than restarting a daemon that runs live sandboxes.
+call runs under. --check reports the same host state without changing it. The
+only interactive step is `sbx login`; every other host step is scriptable. A
+run ensures the shared daemon is running outside its process tree before its
+first sbx call; a running daemon is never stopped or restarted. Three of the
+four settings apply at the next `sbx daemon start` and bootstrap reports that
+rather than restarting a daemon that runs live sandboxes.
 
 env prints the credential group one scope resolves -- the global, workspace,
 project and repository `env:` values, the four tool configuration paths at the
@@ -168,6 +175,301 @@ require_tmp_root() {
         || die "no durable TMPDIR at $rtr_root; run \`$NAME bootstrap\` to create the host layout (a run neither creates nor removes it)"
     TMPDIR=$rtr_root
     export TMPDIR
+}
+
+# ------------------------------------------------------------ the daemon ----
+#
+# `multica-pi-sbx` shares one host sandboxd across runs, and that daemon has to
+# outlive every run's cleanup. Multica SIGTERMs the run's process group, every
+# process carrying the run's MULTICA_RUN_SCOPE token and the run's lineage, so
+# an auto-started sandboxd dies when the run that started it exits and every
+# concurrent run loses the sandboxd socket. Every launcher command that calls
+# `sbx` therefore runs one ensure before its first `sbx` call: probe
+# `sbx daemon status --json` (never `sbx ls`, which starts a stopped daemon),
+# start a stopped daemon only through an OS-supervised path outside this run's
+# lineage (a bootstrap-owned launchd job on macOS, `setsid` with the token
+# removed on Linux), wait for status to report running, then verify the daemon
+# is outside this run's process group and carries no MULTICA_RUN_SCOPE token of
+# this run. A running daemon is never stopped, restarted, booted out or
+# force-kickstarted; a failure or an in-scope daemon exits 1 before a sandbox
+# is created.
+
+xml_escape() {
+    printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g'
+}
+
+launchd_plist_path() {
+    printf '%s/Library/LaunchAgents/%s.plist' "$HOME" "$LAUNCHD_LABEL"
+}
+
+# launchd_plist prints the deterministic LaunchAgent bootstrap owns: the daemon
+# runs in the foreground under launchd with MULTICA_RUN_SCOPE removed and the
+# host environment it needs. RunAtLoad and KeepAlive stay off, so launchd
+# starts nothing at login and restarts nothing after a stop or crash.
+launchd_plist() {
+    lp_home=$(xml_escape "$HOME")
+    lp_tmpdir=$(xml_escape "$(tmp_root)")
+    lp_path=$(xml_escape "${PATH:-}")
+    printf '%s\n' '<?xml version="1.0" encoding="UTF-8"?>'
+    printf '%s\n' '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">'
+    printf '%s\n' '<plist version="1.0">'
+    printf '%s\n' '<dict>'
+    printf '  <key>Label</key>\n  <string>%s</string>\n' "$LAUNCHD_LABEL"
+    printf '%s\n' '  <key>ProgramArguments</key>'
+    printf '%s\n' '  <array>'
+    printf '%s\n' '    <string>/usr/bin/env</string>'
+    printf '%s\n' '    <string>-u</string>'
+    printf '%s\n' '    <string>MULTICA_RUN_SCOPE</string>'
+    printf '%s\n' '    <string>sbx</string>'
+    printf '%s\n' '    <string>daemon</string>'
+    printf '%s\n' '    <string>start</string>'
+    printf '%s\n' '  </array>'
+    printf '  <key>WorkingDirectory</key>\n  <string>%s</string>\n' "$lp_home"
+    printf '%s\n' '  <key>RunAtLoad</key>'
+    printf '%s\n' '  <false/>'
+    printf '%s\n' '  <key>KeepAlive</key>'
+    printf '%s\n' '  <false/>'
+    printf '%s\n' '  <key>EnvironmentVariables</key>'
+    printf '%s\n' '  <dict>'
+    printf '    <key>HOME</key>\n    <string>%s</string>\n' "$lp_home"
+    printf '    <key>TMPDIR</key>\n    <string>%s</string>\n' "$lp_tmpdir"
+    env | sed -n 's/^\(XDG_[A-Za-z0-9_]*\)=.*/\1/p' | LC_ALL=C sort | while IFS= read -r lp_name; do
+        lp_value=$(printenv "$lp_name") || lp_value=
+        printf '    <key>%s</key>\n    <string>%s</string>\n' "$lp_name" "$(xml_escape "$lp_value")"
+    done
+    printf '    <key>PATH</key>\n    <string>%s</string>\n' "$lp_path"
+    printf '%s\n' '  </dict>'
+    printf '%s\n' '</dict>'
+    printf '%s\n' '</plist>'
+}
+
+launchd_loaded() {
+    launchctl print "gui/$(id -u)/$LAUNCHD_LABEL" >/dev/null 2>&1
+}
+
+# bootstrap_launchagent installs, loads and reports the macOS LaunchAgent the
+# ensure kickstarts. Write mode writes the plist only when its content differs,
+# reports ok/created/fixed, and loads the job only when it is not loaded;
+# --check reports ok/missing/fix and fails on a missing, differing or unloaded
+# job without ever loading, booting out or kickstarting one.
+bootstrap_launchagent() {
+    bla_plist=$(launchd_plist_path)
+    if ! command -v launchctl >/dev/null 2>&1; then
+        report missing "LaunchAgent $LAUNCHD_LABEL: \`launchctl\` is not on PATH"
+        BOOTSTRAP_FAIL=1
+        return 0
+    fi
+    bla_dir=$(dirname "$bla_plist")
+    if [ ! -d "$bla_dir" ] && [ "$CHECK" != 1 ]; then
+        mkdir -p "$bla_dir" || die "cannot create $bla_dir"
+    fi
+    bla_tmp=$(make_temp) || die "cannot create a temporary file"
+    launchd_plist > "$bla_tmp"
+    if [ -f "$bla_plist" ] && cmp -s "$bla_tmp" "$bla_plist" 2>/dev/null; then
+        bla_mode=$(portable_mode "$bla_plist" 2>/dev/null) || bla_mode=
+        if [ "$bla_mode" = "644" ]; then
+            report ok "$bla_plist 0644"
+        elif [ "$CHECK" = 1 ]; then
+            report fix "$bla_plist mode $bla_mode, want 0644"
+            BOOTSTRAP_FAIL=1
+        else
+            chmod 644 "$bla_plist" || die "cannot set mode 0644 on $bla_plist"
+            report fixed "$bla_plist 0644"
+        fi
+    elif [ -f "$bla_plist" ]; then
+        if [ "$CHECK" = 1 ]; then
+            report fix "$bla_plist content differs; run \`$NAME bootstrap\`"
+            BOOTSTRAP_FAIL=1
+        else
+            cp "$bla_tmp" "$bla_plist" || die "cannot write $bla_plist"
+            chmod 644 "$bla_plist" || die "cannot set mode 0644 on $bla_plist"
+            report fixed "$bla_plist 0644"
+        fi
+    else
+        if [ "$CHECK" = 1 ]; then
+            report missing "$bla_plist"
+            BOOTSTRAP_FAIL=1
+        else
+            cp "$bla_tmp" "$bla_plist" || die "cannot write $bla_plist"
+            chmod 644 "$bla_plist" || die "cannot set mode 0644 on $bla_plist"
+            report created "$bla_plist 0644"
+        fi
+    fi
+    rm -f "$bla_tmp"
+
+    if launchd_loaded; then
+        report ok "LaunchAgent $LAUNCHD_LABEL loaded"
+    elif [ "$CHECK" = 1 ]; then
+        report missing "LaunchAgent $LAUNCHD_LABEL: not loaded; run \`$NAME bootstrap\`"
+        BOOTSTRAP_FAIL=1
+    elif launchctl bootstrap "gui/$(id -u)" "$bla_plist" >/dev/null 2>&1; then
+        report created "LaunchAgent $LAUNCHD_LABEL loaded"
+    else
+        report missing "LaunchAgent $LAUNCHD_LABEL: could not be loaded; run \`$NAME bootstrap\`"
+        BOOTSTRAP_FAIL=1
+    fi
+}
+
+# daemon_status sets DAEMON_STATE to running, stopped or error and
+# DAEMON_STATE_ERROR to the reason on error. `sbx daemon status --json` is the
+# only liveness and readiness probe: an error, empty answer or other status is
+# fail-closed, never a fallback to `sbx ls` or `sbx settings`, which can start
+# a stopped daemon.
+daemon_status() {
+    DAEMON_STATE=
+    DAEMON_STATE_ERROR=
+    ds_out=$(make_temp) || {
+        DAEMON_STATE=error
+        DAEMON_STATE_ERROR="cannot create a temporary file"
+        return 0
+    }
+    ds_err=$(make_temp) || {
+        rm -f "$ds_out"
+        DAEMON_STATE=error
+        DAEMON_STATE_ERROR="cannot create a temporary file"
+        return 0
+    }
+    if ! sbx daemon status --json >"$ds_out" 2>"$ds_err"; then
+        DAEMON_STATE_ERROR=$(cat "$ds_err")
+        [ -n "$DAEMON_STATE_ERROR" ] || DAEMON_STATE_ERROR="sbx daemon status exited non-zero"
+        rm -f "$ds_out" "$ds_err"
+        DAEMON_STATE=error
+        return 0
+    fi
+    ds_status=$(json_top_string "$ds_out" status)
+    rm -f "$ds_out" "$ds_err"
+    case "$ds_status" in
+        running) DAEMON_STATE=running ;;
+        stopped) DAEMON_STATE=stopped ;;
+        "")
+            DAEMON_STATE=error
+            DAEMON_STATE_ERROR="sbx daemon status answered no status"
+            ;;
+        *)
+            DAEMON_STATE=error
+            DAEMON_STATE_ERROR="sbx daemon status answered status '$ds_status'"
+            ;;
+    esac
+    return 0
+}
+
+# require_daemon_out_of_scope refuses a running sandboxd this run's cleanup
+# would claim: one in this launcher's own process group, or carrying this run's
+# MULTICA_RUN_SCOPE token. It never stops or restarts the daemon, and an
+# unreadable process or attribute fails closed.
+require_daemon_out_of_scope() {
+    rdo_pgid_self=$(ps -o pgid= -p "$$" 2>/dev/null) || rdo_pgid_self=
+    rdo_pgid_self=$(printf '%s' "$rdo_pgid_self" | tr -d '[:space:]')
+    [ -n "$rdo_pgid_self" ] \
+        || die "cannot read this run's process group; refusing to trust the sbx daemon"
+    if ! command -v pgrep >/dev/null 2>&1; then
+        die "cannot verify the running sbx daemon is outside this run's process group: \`pgrep\` is not on PATH"
+    fi
+    rdo_pids=$(pgrep -u "$(id -u)" -x sandboxd 2>/dev/null) || rdo_pids=
+    [ -n "$rdo_pids" ] \
+        || die "cannot locate the running sandboxd process; refusing to continue without verifying it is outside this run's process group"
+    rdo_checked=0
+    # shellcheck disable=SC2086
+    set -- $rdo_pids
+    for rdo_pid in "$@"; do
+        case "$rdo_pid" in
+            ''|*[!0-9]*) continue ;;
+        esac
+        rdo_pgid=$(ps -o pgid= -p "$rdo_pid" 2>/dev/null) || rdo_pgid=
+        rdo_pgid=$(printf '%s' "$rdo_pgid" | tr -d '[:space:]')
+        [ -n "$rdo_pgid" ] \
+            || die "cannot read the process group of sandboxd pid $rdo_pid; refusing to continue without verifying it is outside this run's process group"
+        if [ "$rdo_pgid" = "$rdo_pgid_self" ]; then
+            die "the running sandboxd (pid $rdo_pid) is in this run's process group ($rdo_pgid_self); it would be killed when this run exits. Refusing to continue; no daemon was stopped or restarted"
+        fi
+        if [ -n "${MULTICA_RUN_SCOPE:-}" ]; then
+            if ! rdo_env=$(ps eww -p "$rdo_pid" 2>/dev/null); then
+                die "cannot read the environment of sandboxd pid $rdo_pid; refusing to continue without verifying it carries no MULTICA_RUN_SCOPE token of this run"
+            fi
+            [ -n "$rdo_env" ] \
+                || die "cannot read the environment of sandboxd pid $rdo_pid; refusing to continue without verifying it carries no MULTICA_RUN_SCOPE token of this run"
+            if printf '%s' "$rdo_env" | awk -v want="MULTICA_RUN_SCOPE=$MULTICA_RUN_SCOPE" '
+                {
+                    n = split($0, f, /[ \t]+/)
+                    for (i = 1; i <= n; i++) if (f[i] == want) found = 1
+                }
+                END { exit found ? 0 : 1 }
+            '; then
+                die "the running sandboxd (pid $rdo_pid) carries this run's MULTICA_RUN_SCOPE token; it would be killed when this run exits. Refusing to continue; no daemon was stopped or restarted"
+            fi
+        fi
+        rdo_checked=1
+    done
+    [ "$rdo_checked" = 1 ] \
+        || die "cannot locate the running sandboxd process; refusing to continue without verifying it is outside this run's process group"
+}
+
+daemon_start_launchd() {
+    command -v launchctl >/dev/null 2>&1 \
+        || die "cannot start the sbx daemon: \`launchctl\` is not on PATH; run \`$NAME bootstrap\` on the host"
+    dsl_plist=$(launchd_plist_path)
+    [ -f "$dsl_plist" ] \
+        || die "cannot start the sbx daemon: the LaunchAgent plist $dsl_plist is missing; run \`$NAME bootstrap\` on the host"
+    launchd_loaded \
+        || die "cannot start the sbx daemon: the LaunchAgent $LAUNCHD_LABEL is not loaded; run \`$NAME bootstrap\` on the host"
+    if ! launchctl kickstart "gui/$(id -u)/$LAUNCHD_LABEL" >/dev/null 2>&1; then
+        die "cannot start the sbx daemon: launchctl kickstart $LAUNCHD_LABEL failed"
+    fi
+}
+
+daemon_start_linux() {
+    command -v setsid >/dev/null 2>&1 \
+        || die "cannot start the sbx daemon: \`setsid\` is not on PATH"
+    if ! setsid env -u MULTICA_RUN_SCOPE sbx daemon start --detach </dev/null >/dev/null 2>&1; then
+        die "cannot start the sbx daemon: \`setsid env -u MULTICA_RUN_SCOPE sbx daemon start --detach\` failed"
+    fi
+}
+
+# daemon_wait_running polls the status probe after a start, bounded to 15 s at a
+# 0.5 s interval; an unreadable status stops at once.
+daemon_wait_running() {
+    dwl_count=0
+    while :; do
+        daemon_status
+        case "$DAEMON_STATE" in
+            running) return 0 ;;
+            stopped) ;;
+            *) return 1 ;;
+        esac
+        [ "$dwl_count" -lt 30 ] || return 1
+        sleep 0.5
+        dwl_count=$((dwl_count + 1))
+    done
+}
+
+# ensure_daemon is the one ensure every launcher command that calls `sbx` runs
+# before its first `sbx` call: sbx present, status probe, start a stopped daemon
+# through the platform's supervisor, wait for running, then verify ownership.
+ensure_daemon() {
+    require_tmp_root
+    if ! command -v sbx >/dev/null 2>&1; then
+        die "sbx is not installed; run \`$NAME bootstrap\` (it installs sbx) and \`sbx login\`"
+    fi
+    daemon_status
+    case "$DAEMON_STATE" in
+        running) ;;
+        stopped)
+            case "$(uname -s)" in
+                Darwin) daemon_start_launchd ;;
+                Linux) daemon_start_linux ;;
+                *)
+                    die "cannot start the sbx daemon on $(uname -s): no OS-supervised start mechanism is available"
+                    ;;
+            esac
+            if ! daemon_wait_running; then
+                die "the sbx daemon did not report running after start: ${DAEMON_STATE_ERROR:-status stayed $DAEMON_STATE}"
+            fi
+            ;;
+        *)
+            die "cannot read the sbx daemon status; run \`sbx daemon status --json\` on the host to diagnose: $DAEMON_STATE_ERROR"
+            ;;
+    esac
+    require_daemon_out_of_scope
 }
 
 config_root() {
@@ -364,9 +666,12 @@ read_pin() {
 }
 
 # sbx_state sets SBX_STATE to ok, missing, login or daemon: whether sbx is
-# installed and whether its login and daemon answer. SBX_STATE_ERROR carries
-# the failure text. It sets globals rather than printing, so the error text
-# survives the call and require_sbx does not need a second probe.
+# installed and whether its login answers. It runs only after a verified
+# running daemon (ensure_daemon, or `bootstrap --check`'s read-only status
+# probe), so `sbx ls` here is a login check and never the daemon probe.
+# SBX_STATE_ERROR carries the failure text. It sets globals rather than
+# printing, so the error text survives the call and require_sbx does not need a
+# second probe.
 sbx_state() {
     SBX_STATE_ERROR=
     if ! command -v sbx >/dev/null 2>&1; then
@@ -444,6 +749,7 @@ keychain_signin() {
 }
 
 require_sbx() {
+    ensure_daemon
     sbx_state
     if [ "$SBX_STATE" = "login" ]; then
         if keychain_signin && sbx_state && [ "$SBX_STATE" = "ok" ]; then
@@ -2436,9 +2742,9 @@ cmd_run() {
     resolve_workspace
     extract_session "$@"
     # Before the checkout is prepared and before `sbx` is asked anything: every
-    # `sbx` call this run makes -- the `sbx ls` that can auto-start the daemon
-    # first -- carries a temporary root that outlives this task, and the
-    # launcher's own scratch files land in it (spec 0003's tenth amendment).
+    # `sbx` call this run makes -- the status probe and any daemon start first --
+    # carries a temporary root that outlives this task, and the launcher's own
+    # scratch files land in it (spec 0003's tenth amendment).
     require_tmp_root
     # The checkout a run is handed is made task-local here, on the host and before
     # anything else reads that workdir: the ticket and origin reads below, the run
@@ -3311,8 +3617,8 @@ EOF
 
 # bootstrap_tmp_root creates the durable temporary root every `sbx` call runs
 # under, in the write/report/no-op shape the rest of the layout uses, and exports
-# it before the first `sbx` verb -- that verb can start the daemon, which
-# inherits this process's TMPDIR (spec 0003's tenth amendment).
+# it before the first `sbx` verb -- the daemon status probe and any supervised
+# daemon start inherit this process's TMPDIR (spec 0003's tenth amendment).
 #
 # Under --check with the root absent the report is the whole of what this run can
 # say: it writes nothing, and it runs no `sbx` verb, because there is no durable
@@ -3384,33 +3690,96 @@ cmd_bootstrap() {
     fi
 
     bootstrap_tmp_root
-    sbx_state
-    if [ "$SBX_STATE" = "missing" ] && [ "$CHECK" != 1 ]; then
+
+    BOOT_SBX_PRESENT=0
+    if command -v sbx >/dev/null 2>&1; then
+        BOOT_SBX_PRESENT=1
+    elif [ "$CHECK" != 1 ]; then
         report fix "sbx: not installed; installing with \`$(sbx_install_hint)\`"
         if ! sbx_install; then
             note "the install did not finish; run the command above, then re-run \`$NAME bootstrap\`"
         fi
-        sbx_state
+        if command -v sbx >/dev/null 2>&1; then
+            BOOT_SBX_PRESENT=1
+        fi
     fi
+
     SBX_READY=0
-    case "$SBX_STATE" in
-        ok)
-            SBX_READY=1
-            report ok "sbx $(sbx_version) (signed in)"
-            ;;
-        missing)
+    if [ "$CHECK" = 1 ]; then
+        # --check is read-only: only the status probe speaks to sbx about the
+        # daemon, never a start path, and a stopped daemon skips every later
+        # sbx read. The macOS LaunchAgent is reported without loading it.
+        if [ "$BOOT_SBX_PRESENT" = 1 ]; then
+            daemon_status
+            case "$DAEMON_STATE" in
+                running)
+                    report ok "sbx daemon: running"
+                    sbx_state
+                    case "$SBX_STATE" in
+                        ok)
+                            SBX_READY=1
+                            report ok "sbx $(sbx_version) (signed in)"
+                            ;;
+                        login)
+                            report missing "sbx login: missing or expired; run \`sbx login\` (the one interactive host step)"
+                            BOOTSTRAP_FAIL=1
+                            ;;
+                        *)
+                            report missing "sbx daemon: not reachable; run \`sbx daemon start\`: $SBX_STATE_ERROR"
+                            BOOTSTRAP_FAIL=1
+                            ;;
+                    esac
+                    ;;
+                stopped)
+                    report missing "sbx daemon: stopped; run \`sbx daemon start\` (or run \`$NAME bootstrap\` on the host)"
+                    BOOTSTRAP_FAIL=1
+                    ;;
+                *)
+                    report missing "sbx daemon: status unreadable: $DAEMON_STATE_ERROR"
+                    BOOTSTRAP_FAIL=1
+                    ;;
+            esac
+        else
             report missing "sbx: not installed; install with \`$(sbx_install_hint)\`, then run \`sbx login\`"
             BOOTSTRAP_FAIL=1
-            ;;
-        login)
-            report missing "sbx login: missing or expired; run \`sbx login\` (the one interactive host step)"
+        fi
+        if [ "$(uname -s)" = "Darwin" ]; then
+            bootstrap_launchagent
+        fi
+    else
+        if [ "$BOOT_SBX_PRESENT" = 1 ]; then
+            if [ "$(uname -s)" = "Darwin" ]; then
+                bootstrap_launchagent
+            fi
+            ensure_daemon
+            sbx_state
+            if [ "$SBX_STATE" = "login" ]; then
+                if keychain_signin && sbx_state && [ "$SBX_STATE" = "ok" ]; then
+                    note "the sbx session was missing or expired; signed in from the keychain"
+                fi
+            fi
+            case "$SBX_STATE" in
+                ok)
+                    SBX_READY=1
+                    report ok "sbx $(sbx_version) (signed in)"
+                    ;;
+                login)
+                    report missing "sbx login: missing or expired; run \`sbx login\` (the one interactive host step)"
+                    BOOTSTRAP_FAIL=1
+                    ;;
+                *)
+                    report missing "sbx daemon: not reachable; run \`sbx daemon start\`: $SBX_STATE_ERROR"
+                    BOOTSTRAP_FAIL=1
+                    ;;
+            esac
+        else
+            report missing "sbx: not installed; install with \`$(sbx_install_hint)\`, then run \`sbx login\`"
             BOOTSTRAP_FAIL=1
-            ;;
-        daemon)
-            report missing "sbx daemon: not reachable; run \`sbx daemon start\`: $SBX_STATE_ERROR"
-            BOOTSTRAP_FAIL=1
-            ;;
-    esac
+            if [ "$(uname -s)" = "Darwin" ]; then
+                bootstrap_launchagent
+            fi
+        fi
+    fi
 
     # Without --repo, lay out the checkout bootstrap was run from. A host with
     # no checkout gets the global layer only; --repo is repeatable for the rest.

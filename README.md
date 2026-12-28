@@ -40,6 +40,7 @@ repository's own documents replace them.
 
 ```
 daemon → multica-pi-sbx (host)
+       → ensure the shared sbx daemon is running outside this run's process tree
        → renew an expired sbx session from the keychain
        → resolve repo key + project + ticket + run + workspace
        → resolve the run root and the declaration set it reads
@@ -253,7 +254,7 @@ multica-pi-sbx --version | --probe | --list-models
 multica-pi-sbx --mode rpc --no-session ...  # model discovery, answered from the pin
 multica-pi-sbx image build|load|pin|show  # build, load, pin, print the pin
 multica-pi-sbx bootstrap [--check] [--workspace <uuid>] [--project <uuid>] [--repo <owner>/<repo>]...
-                                          # host setup and the credential layout
+                                          # host setup, the macOS LaunchAgent and the credential layout
 multica-pi-sbx env [--print] [--json|--export] [--workspace <uuid>] [--project <uuid>] \
                    [--repo <owner>/<repo>] [--role kube|aws|gcloud]
                                           # the group a run of this scope would carry, with no sandbox and no sbx call
@@ -266,9 +267,11 @@ multica-pi-sbx gc [--dry-run]             # sweep orphaned sandboxes
 On a fresh host:
 
 1. `multica-pi-sbx bootstrap` — install `sbx` when it is missing (the one
-   privileged host step), create the credential layout and report the image
-   pin. When its installer or the privilege it needs is unavailable, bootstrap
-   prints the platform command and exits 1 instead of prompting:
+   privileged host step), install and load the macOS LaunchAgent
+   `com.miran.multica-pi-sbx.sandboxd` under `~/Library/LaunchAgents` that owns
+   the shared daemon's start path, create the credential layout and report the
+   image pin. When its installer or the privilege it needs is unavailable,
+   bootstrap prints the platform command and exits 1 instead of prompting:
    - macOS: `brew trust docker/tap && brew install docker/tap/sbx`
    - Ubuntu: `curl -fsSL https://get.docker.com | sudo SBX=1 sh`
 2. `sbx login` — the one interactive host step; it stores the Docker account
@@ -286,7 +289,11 @@ On a fresh host:
    three directories, and `--project <uuid>` (or set `MULTICA_PROJECT_ID`) to
    scaffold a project's.
    `--check` reports every scope path it resolved — a typo'd id shows up here
-   rather than in a run that silently merged nothing.
+   rather than in a run that silently merged nothing. It is read-only: it
+   probes `sbx daemon status --json` once, reports the daemon and LaunchAgent
+   state, skips policy and settings reads when the daemon is stopped, and fails
+   on a missing, differing or unloaded LaunchAgent plist/job or a stopped
+   daemon.
 4. `~/bin/multica-dsh` — written by every `bootstrap` run from the launcher's
    own directory, mode 0755, and only when the installed content differs;
    `--check` reports it `[ok]` or `[missing]` with the path, beside the other
@@ -331,24 +338,52 @@ diagnostics to Docker, so restore that row when you are chasing a support
 thread.
 
 Three of the four take effect at the next daemon start, so the run that writes
-one prints a `[human]` line naming them. Nothing here restarts the daemon — a
-restart kills every live sandbox — so the moment is yours. `--check` stays green
-through it: `sbx settings get` reads the stored state, so a green check means the
-host's declared sbx state matches, and whether the running daemon has picked it
-up is the restart you have not taken yet.
+one prints a `[human]` line naming them. No code path here stops or restarts a
+running daemon — a restart kills every live sandbox — so the moment is yours.
+`--check` stays green through it: `sbx settings get` reads the stored state, so a
+green check means the host's declared sbx state matches, and whether the running
+daemon has picked it up is the restart you have not taken yet.
 
 Every `sbx` invocation the launcher makes runs under one durable temporary root,
 `$XDG_STATE_HOME/sbx/tmp` (`~/.local/state/sbx/tmp` by default), mode 0700.
 `bootstrap` creates it and `--check` reports it `[ok]`, `[missing]` or `[fix]`;
 every run reuses it and no run removes it, and a run that finds it absent stops
 before any `sbx` verb and names `multica-pi-sbx bootstrap`. It is the `TMPDIR`
-the launcher hands `sbx`, so a daemon auto-started from a run inherits a
-directory that outlives the task: `sbx` derives a `command:` credential's
-workdir from the resolving process's `$TMPDIR` and never creates it, so a
-per-task directory there breaks every `github` resolve once that task ends. The
-restart you take by hand inherits your shell's `TMPDIR`, so take it with the root
-exported (`TMPDIR="${XDG_STATE_HOME:-$HOME/.local/state}/sbx/tmp" sbx daemon
-restart`); nothing starts, stops or restarts the daemon for you. The launcher's
+the launcher hands `sbx`, including the daemon status probe and any
+OS-supervised daemon start, so the shared daemon inherits a directory that
+outlives the task: `sbx` derives a `command:` credential's workdir from the
+resolving process's `$TMPDIR` and never creates it, so a per-task directory
+there breaks every `github` resolve once that task ends.
+
+The shared `sandboxd` has to outlive every run's cleanup. Before its first `sbx`
+call — a normal run, `gc`, `image build/load/verify` and write-mode `bootstrap`
+— the launcher runs one ensure: `sbx daemon status --json` is the only liveness
+and readiness probe, and a stopped daemon is started only through an
+OS-supervised path outside this run's lineage:
+
+- On Linux: `setsid env -u MULTICA_RUN_SCOPE sbx daemon start --detach`, then
+  wait for status to report `running`.
+- On macOS: kickstart the bootstrap-owned LaunchAgent
+  `com.miran.multica-pi-sbx.sandboxd` at
+  `~/Library/LaunchAgents/com.miran.multica-pi-sbx.sandboxd.plist`. The plist
+  runs `env -u MULTICA_RUN_SCOPE sbx daemon start` in the foreground with
+  `RunAtLoad` and `KeepAlive` off and `EnvironmentVariables` for `HOME`, the
+  durable `TMPDIR`, `XDG_*` when set and `PATH`, with no `MULTICA_*`. `bootstrap`
+  installs and loads the job; `bootstrap --check` reports it read-only, and a
+  missing job fails the check and makes the ensure fail closed naming
+  `multica-pi-sbx bootstrap`.
+
+After a start the ensure waits up to 15 s (0.5 s poll) for `sbx daemon status
+--json` to report `running`, then verifies the daemon's process group differs
+from this launcher's and, when `MULTICA_RUN_SCOPE` is set, that the daemon's
+environment carries no `MULTICA_RUN_SCOPE` token of this run. An unreadable
+status, a failed or unavailable start, or a running in-scope daemon exits 1 with
+a clear error before a sandbox is created. A running out-of-scope daemon is never
+stopped, restarted, booted out or force-kickstarted; `bootstrap --check` is a
+read-only status probe and skips policy and settings reads when the daemon is
+stopped. A restart you take by hand inherits your shell's `TMPDIR`, so take it
+with the root exported (`TMPDIR="${XDG_STATE_HOME:-$HOME/.local/state}/sbx/tmp" sbx
+daemon restart`); no code path stops or restarts a running daemon. The launcher's
 own scratch files (`multica-pi-sbx.XXXXXX`) live under that root too and are
 still removed on exit and on a signal — the removal, not the location, is what
 keeps them temporary.

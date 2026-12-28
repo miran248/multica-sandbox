@@ -1,6 +1,14 @@
 # 0003 — One Docker Sandbox per run, Pi inside, and the `msbx` box retired
 
-Status: accepted. Revision 9 (2026-12-13) makes the run's stdin and stdout the
+Status: accepted. Revision 10 (2026-12-28) keeps the shared `sandboxd` outside
+run cleanup: every launcher command that calls `sbx` runs one ensure before its
+first `sbx` call, probes `sbx daemon status --json`, starts a stopped daemon
+only through an OS-supervised path outside the run's lineage (a bootstrap-owned
+macOS LaunchAgent or Linux `setsid` with `MULTICA_RUN_SCOPE` removed), and never
+stops, restarts, boots out or force-kickstarts a running daemon, as
+"Daemon-supervision revision" records. It rides
+[MIR-982](https://multica.ai/miran248/issues/MIR-982) and the contract is spec
+0003's twelfth amendment. Revision 9 (2026-12-13) makes the run's stdin and stdout the
 agent's alone and requires a pre-agent step's effect to be read back, as
 "Run-input revision" records. It rides
 [MIR-677](https://multica.ai/miran248/issues/MIR-677) and the contract is
@@ -467,9 +475,12 @@ preflight, the probes and the orphan sweep are unchanged.
 
 **Four sbx capabilities no run reaches become declared state.** The model server
 (llmman, serving `sbx run --model`), a host browser, SSH agent forwarding, and
-`sbx`'s own telemetry. The launcher's whole `sbx` surface is `login`,
+`sbx`'s own telemetry. The launcher's whole `sbx` surface then was `login`,
 `env create|exec`, `template load`, `secret`, `policy`, `ls`, `rm` and `prune`
-— `sbx daemon start` appears only in an error hint, never as an invocation —
+— `sbx daemon start` appeared only in an error hint, never as an invocation
+(revision 10 supersedes the no-start half: the launcher now calls `sbx daemon
+status --json` and starts a stopped daemon through the OS-supervised path it
+records) —
 and no `run`, no browser URL, no SSH verb and no telemetry read exists in it.
 Decision 12's list of host facts gains them: `bootstrap` now asserts four
 settings and `--check` reports them, on the same terms as the egress rule and
@@ -719,3 +730,94 @@ By the time Pi is waiting, the launcher has exec'd and holds no stream. The only
 process that can see the silence is the daemon, whose idle watchdog is the
 platform's; a harness that killed its own exec would be a second, disagreeing
 timeout.
+
+## Daemon-supervision revision
+
+Revision 10, from [MIR-982](https://multica.ai/miran248/issues/MIR-982), where
+spec 0003's twelfth amendment carries the contract. It supersedes the tenth
+amendment's no-start clause and changes the launcher's shared-daemon lifecycle
+and `bootstrap`'s LaunchAgent ownership; the mount set, credentials, overlay,
+image, pin, probes, `env` readback and the running daemon's settings-restart
+rule stand as written.
+
+**One ensure before the first `sbx` call.** A normal run, `gc`, `image
+build/load/verify` and write-mode `bootstrap` all ensure the shared `sandboxd`
+is running outside the run's process tree before their first `sbx` call. A
+`running` out-of-scope daemon is never stopped, restarted, booted out or
+force-kickstarted. `sbx daemon status --json` is the only liveness and readiness
+probe; `sbx ls` stays only for the login check and sandbox listing after a
+verified running daemon. `bootstrap --check` is read-only: it probes status
+only, reports daemon and LaunchAgent state, and skips policy and settings reads
+when the daemon is stopped.
+
+**A stopped daemon is started only through the OS supervisor.** On Linux the
+ensure runs `setsid env -u MULTICA_RUN_SCOPE sbx daemon start --detach` and
+fails closed when `setsid` is unavailable or the command fails. On macOS
+`bootstrap` owns a per-user LaunchAgent at
+`~/Library/LaunchAgents/com.miran.multica-pi-sbx.sandboxd.plist` (label
+`com.miran.multica-pi-sbx.sandboxd`, mode 0644, loaded in `gui/$(id -u)`) that
+runs `env -u MULTICA_RUN_SCOPE sbx daemon start` in the foreground with
+`WorkingDirectory` `HOME`, `RunAtLoad` and `KeepAlive` off, and
+`EnvironmentVariables` carrying `HOME`, the durable `TMPDIR` root, `XDG_*` when
+set and `PATH`, with no `MULTICA_*`. `bootstrap` writes the deterministic plist
+only when its content differs, loads it with `launchctl bootstrap gui/$UID
+<plist>` only when `launchctl print gui/$UID/<label>` shows it is not loaded,
+and never boots out or reloads a loaded job. The ensure kickstarts the loaded
+job only when status reports stopped and fails closed naming
+`multica-pi-sbx bootstrap` when the plist or job is missing.
+
+**Ownership is verified, or the command refuses.** After a start the ensure waits
+up to 15 s at a 0.5 s poll for status to report `running`, then resolves the
+`sandboxd` PID with `pgrep -u "$(id -u)" -x sandboxd`, compares `ps -o pgid= -p
+<pid>` with the launcher's own process group, and when `MULTICA_RUN_SCOPE` is
+set checks `ps eww -p <pid>` for `MULTICA_RUN_SCOPE=<this run's value>`. An
+unreadable status or process attribute, an unavailable or failed start, or a
+running daemon in this run's process group or carrying this run's token exits 1
+with a clear error before a sandbox is created, without touching the running
+daemon. `require_tmp_root` runs before every `sbx` call, so the probe and start
+inherit the durable `TMPDIR`.
+
+### Rejected alternative — a direct `sbx daemon start --detach` inside the run
+
+Clearing the token is not enough: the process still forks inside the run's
+lineage, which macOS's kqueue lineage tracker claims, so the daemon can still
+die with the run that started it. The start path has to leave the run's lineage,
+which is why launchd on macOS and `setsid` on Linux are required.
+
+### Rejected alternative — a transient `launchctl submit` job per start
+
+A transient job needs its own label and cleanup on every start, carries
+keep-alive behavior, and leaves the host with no declared job `bootstrap --check`
+can report. A bootstrap-owned LaunchAgent with `RunAtLoad` and `KeepAlive` off
+starts nothing at login, restarts nothing after a stop or crash, and gives
+`--check` one deterministic host state to verify.
+
+### Rejected alternative — probing with `sbx ls` or `sbx settings`
+
+Both calls can auto-start a stopped daemon inside the calling run, which is the
+defect this revision closes. `sbx daemon status --json` is read-only and returns
+the `status` field the ensure parses; `sbx ls` remains only for login and
+sandbox listing after a verified running daemon.
+
+### Rejected alternative — trusting a running daemon without an ownership check
+
+A daemon can report `running` while still belonging to this run's process group
+or carrying this run's `MULTICA_RUN_SCOPE` token; the runtime would then kill it
+when the run exits and concurrent runs would lose the socket. Failing closed
+before creating a sandbox names the problem while the fix is still cheap.
+
+### Rejected alternative — stopping or restarting a running daemon on ensure
+
+A restart kills every live sandbox on the host, and the running daemon may be
+serving concurrent runs. The ensure starts only a stopped daemon and leaves a
+running one alone; an in-scope daemon exits 1 instead of being stopped or
+restarted. Three of the four declared settings still take effect only at the
+next daemon start, so `bootstrap` keeps reporting the pending restart as the
+operator's step.
+
+### Rejected alternative — a manual host `sbx daemon start`
+
+The reduced manual-start scope (grilling Q5) was withdrawn by the human on
+2026-12-28. It leaves the `sbx ls` auto-start trap unless the probe is swapped,
+and the accepted design keeps the read-only probe and adds the OS-supervised
+start so a stopped daemon starts before any sandbox is created.
